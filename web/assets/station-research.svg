@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="sciSaucer" cx="40%" cy="38%" r="65%">
+      <stop offset="0%" stop-color="#f2f8ff"/>
+      <stop offset="50%" stop-color="#8ab0d6"/>
+      <stop offset="100%" stop-color="#273e5e"/>
+    </radialGradient>
+    <radialGradient id="sensorGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="40%" stop-color="#9fa8ff"/>
+      <stop offset="75%" stop-color="#5ce1e6" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#1e3a8a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Subspace Sensor Array Arms -->
+  <g stroke="#c9e2fa" stroke-width="8" stroke-linecap="round">
+    <line x1="256" y1="24" x2="256" y2="488"/>
+    <line x1="24" y1="256" x2="488" y2="256"/>
+  </g>
+  <g fill="#5ce1e6">
+    <circle cx="256" cy="24" r="9"/>
+    <circle cx="256" cy="488" r="9"/>
+    <circle cx="24" cy="256" r="9"/>
+    <circle cx="488" cy="256" r="9"/>
+  </g>
+
+  <!-- Twin Luminous Science Rings -->
+  <circle cx="256" cy="256" r="190" fill="none" stroke="url(#sciSaucer)" stroke-width="20"/>
+  <circle cx="256" cy="256" r="190" fill="none" stroke="#9fa8ff" stroke-width="4" stroke-dasharray="16 14"/>
+  <circle cx="256" cy="256" r="130" fill="none" stroke="url(#sciSaucer)" stroke-width="24"/>
+  <circle cx="256" cy="256" r="130" fill="none" stroke="#5ce1e6" stroke-width="4" stroke-dasharray="10 12"/>
+
+  <!-- Central Science Dome & Subspace Dish -->
+  <circle cx="256" cy="256" r="84" fill="url(#sciSaucer)" stroke="#ffffff" stroke-width="3"/>
+  <circle cx="256" cy="256" r="58" fill="url(#sensorGlow)"/>
+  <circle cx="256" cy="256" r="22" fill="#0d1b30" stroke="#9fa8ff" stroke-width="3"/>
+  <circle cx="256" cy="256" r="9" fill="#ffffff"/>
+</svg>

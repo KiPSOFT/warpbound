@@ -1,0 +1,2152 @@
+pub mod economy;
+pub mod exploration;
+pub mod flight;
+pub mod json;
+pub mod math;
+pub mod render;
+pub mod ships;
+pub mod universe;
+
+use std::collections::BTreeMap;
+
+use economy::{Commodity, EconomyState, Mission};
+use exploration::{
+    compute_exploration_stats, deliver_pending_discoveries, make_discovery_for_body,
+    PendingDiscovery, PersonalExploration, SharedDiscoveryRecord, SharedExploration,
+};
+use flight::{preview_route, step_free_flight, AutopilotStage, AutopilotState, FlightInput, FlightStatus};
+use json::{escape_json, parse_json};
+use math::{Basis, Vec3};
+use render::{build_render_frame_json, generate_starfield, RemoteShipRender, StarPoint};
+use ships::{ShipClass, ShipConfig, ShipUpgrades};
+use universe::Universe;
+
+#[derive(Clone, Debug)]
+pub struct PilotState {
+    pub pilot_name: String,
+    pub system_id: String,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub basis: Basis,
+    pub ship: ShipConfig,
+    pub fuel: f64,
+    pub credits: i64,
+    pub cargo: BTreeMap<Commodity, u32>,
+    pub active_missions: Vec<Mission>,
+    pub docked_station_id: Option<String>,
+    pub target_id: Option<String>,
+    pub autopilot: Option<AutopilotState>,
+    pub warp_intensity: f64,
+    pub mining_active: bool,
+    pub mining_accum: f64,
+    pub exploration: PersonalExploration,
+    pub scan_active: bool,
+    pub scan_target_id: Option<String>,
+    pub scan_progress: f64,
+    pub last_notice: String,
+}
+
+impl PilotState {
+    pub fn new(pilot_name: String) -> Self {
+        let ship = ShipConfig::default();
+        let fuel = ship.max_fuel();
+        let starter = EconomyState::starter_courier_mission();
+        let mut cargo = BTreeMap::new();
+        cargo.insert(starter.commodity, starter.amount);
+        Self {
+            pilot_name,
+            system_id: "merkez".into(),
+            // Start in free flight directly facing Merkez Limanı (0,0,2200)
+            // with Yörünge Pazarı nearby for the starter courier job!
+            pos: Vec3::new(0.0, 20.0, 1120.0),
+            vel: Vec3::ZERO,
+            basis: Basis::identity(),
+            ship,
+            fuel,
+            credits: 1200,
+            cargo,
+            active_missions: vec![starter],
+            docked_station_id: None,
+            target_id: Some("merkez_limani".into()),
+            autopilot: None,
+            warp_intensity: 0.0,
+            mining_active: false,
+            mining_accum: 0.0,
+            exploration: PersonalExploration::default(),
+            scan_active: false,
+            scan_target_id: None,
+            scan_progress: 0.0,
+            last_notice: "İlk kurye görevi hazır: 4t Tıbbi Malzeme -> Yörünge Pazarı (560 Kr). Ok tuşlarıyla uçun veya M ile rota seçin.".into(),
+        }
+    }
+
+    pub fn cargo_used(&self) -> u32 {
+        self.cargo.values().copied().sum()
+    }
+
+    pub fn cargo_free(&self) -> u32 {
+        self.ship.cargo_capacity().saturating_sub(self.cargo_used())
+    }
+
+    pub fn cargo_qty(&self, c: Commodity) -> u32 {
+        self.cargo.get(&c).copied().unwrap_or(0)
+    }
+
+    pub fn add_cargo(&mut self, c: Commodity, amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        *self.cargo.entry(c).or_insert(0) += amount;
+    }
+
+    pub fn remove_cargo(&mut self, c: Commodity, amount: u32) -> bool {
+        let cur = self.cargo_qty(c);
+        if cur < amount {
+            return false;
+        }
+        if cur == amount {
+            self.cargo.remove(&c);
+        } else {
+            self.cargo.insert(c, cur - amount);
+        }
+        true
+    }
+
+    pub fn flight_status(&self) -> FlightStatus {
+        if self.docked_station_id.is_some() {
+            return FlightStatus::Docked;
+        }
+        if let Some(ap) = &self.autopilot {
+            return match ap.stage {
+                AutopilotStage::Aligning | AutopilotStage::Cruising => FlightStatus::Autopilot,
+                AutopilotStage::WarpCharging => FlightStatus::WarpCharging,
+                AutopilotStage::WarpTransit => FlightStatus::WarpTransit,
+                AutopilotStage::WarpArrival => FlightStatus::WarpArrival,
+                AutopilotStage::Docking => FlightStatus::Docking,
+            };
+        }
+        FlightStatus::FreeFlight
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RemotePlayer {
+    pub pilot_name: String,
+    pub ship_name: String,
+    pub system_id: String,
+    pub pos: Vec3,
+    pub docked_station_id: Option<String>,
+}
+
+pub struct Simulation {
+    pub universe: Universe,
+    pub economy: EconomyState,
+    pub shared_exploration: SharedExploration,
+    pub pilot: PilotState,
+    pub remote_players: Vec<RemotePlayer>,
+    pub stars: Vec<StarPoint>,
+    pub time_sec: f64,
+    pub input: FlightInput,
+}
+
+impl Simulation {
+    pub fn new() -> Self {
+        let universe = Universe::new();
+        let economy = EconomyState::new(&universe);
+        Self {
+            universe,
+            economy,
+            shared_exploration: SharedExploration::default(),
+            pilot: PilotState::new("Pilot-01".into()),
+            remote_players: Vec::new(),
+            stars: generate_starfield(),
+            time_sec: 0.0,
+            input: FlightInput::default(),
+        }
+    }
+
+    pub fn set_input(&mut self, thrust_fwd: f64, strafe_right: f64, yaw: f64, pitch: f64, roll: f64) {
+        self.input.thrust_fwd = thrust_fwd.clamp(-1.0, 1.0);
+        self.input.strafe_right = strafe_right.clamp(-1.0, 1.0);
+        self.input.yaw_input = yaw.clamp(-1.0, 1.0);
+        self.input.pitch_input = pitch.clamp(-1.0, 1.0);
+        self.input.roll_input = roll.clamp(-1.0, 1.0);
+    }
+
+    pub fn set_boost(&mut self, active: bool) {
+        self.input.boost = active;
+    }
+
+    pub fn set_mining(&mut self, active: bool) {
+        self.pilot.mining_active = active;
+    }
+
+    pub fn step(&mut self, dt_raw: f64) {
+        let dt = dt_raw.clamp(0.001, 0.25);
+        self.time_sec += dt;
+
+        // Tick background economy & NPC freighters
+        self.economy.step(&self.universe, dt);
+
+        // Tick player active mission timers & apply timeout penalty when expired
+        let mut expired_missions = Vec::new();
+        for m in &mut self.pilot.active_missions {
+            m.time_remaining = (m.time_remaining - dt).max(0.0);
+            if m.time_remaining <= 0.0 {
+                expired_missions.push(m.clone());
+            }
+        }
+        if !expired_missions.is_empty() {
+            self.pilot.active_missions.retain(|m| m.time_remaining > 0.0);
+            for em in expired_missions {
+                let penalty = ((em.reward as f64) * 0.25).round().max(50.0) as i64;
+                self.pilot.credits = (self.pilot.credits - penalty).max(0);
+                if em.cargo_provided {
+                    let reclaim = self.pilot.cargo_qty(em.commodity).min(em.amount);
+                    if reclaim > 0 {
+                        self.pilot.remove_cargo(em.commodity, reclaim);
+                    }
+                }
+                self.pilot.last_notice = format!(
+                    "Sözleşme süresi doldu: {} (-{} Kr ceza)!",
+                    em.title, penalty
+                );
+            }
+        }
+
+        // If player presses manual flight controls while docked, automatically undock!
+        if self.pilot.docked_station_id.is_some() {
+            if self.input.thrust_fwd.abs() > 0.15 || self.input.strafe_right.abs() > 0.15 {
+                self.undock();
+            } else {
+                self.pilot.vel = Vec3::ZERO;
+                self.pilot.warp_intensity = 0.0;
+                self.pilot.mining_active = false;
+                return;
+            }
+        }
+
+        if self.pilot.autopilot.is_some() {
+            self.pilot.mining_active = false;
+            let was_docked = self.pilot.docked_station_id.is_some();
+            step_autopilot_for_pilot(&self.universe, &mut self.pilot, dt);
+            if !was_docked && self.pilot.docked_station_id.is_some() {
+                self.auto_deliver_missions_if_ready();
+            }
+        } else {
+            self.pilot.warp_intensity = (self.pilot.warp_intensity - dt * 2.0).max(0.0);
+            step_free_flight(
+                &mut self.pilot.pos,
+                &mut self.pilot.vel,
+                &mut self.pilot.basis,
+                &mut self.pilot.fuel,
+                &self.pilot.ship,
+                self.input,
+                dt,
+            );
+            self.resolve_world_collisions();
+            if self.pilot.mining_active {
+                self.step_mining(dt);
+            }
+            if self.pilot.scan_active {
+                self.step_scan(dt);
+            }
+        }
+    }
+
+    fn resolve_world_collisions(&mut self) {
+        let sys = match self.universe.system(&self.pilot.system_id) {
+            Some(s) => s,
+            None => return,
+        };
+        let ship_radius = 24.0;
+
+        // Solid asteroid collision with deflector shield bounce
+        for ast in &sys.asteroids {
+            if ast.ore_remaining <= 0.1 {
+                continue;
+            }
+            let min_dist = ast.radius + ship_radius;
+            let delta = self.pilot.pos.sub(ast.pos);
+            let dist = delta.len();
+            if dist < min_dist {
+                let normal = if dist > 1e-4 {
+                    delta.scale(1.0 / dist)
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                self.pilot.pos = ast.pos.add(normal.scale(min_dist + 1.5));
+                let vn = self.pilot.vel.dot(normal);
+                if vn < 0.0 {
+                    // Elastic deflector bounce off the asteroid surface
+                    self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.45));
+                    if vn < -25.0 {
+                        self.pilot.last_notice = "Deflektör kalkanı asteroit çarpışmasını savuşturdu!".into();
+                    }
+                }
+            }
+        }
+
+        // Solid spaceport / station hull collision (still leaves generous docking zone outside the hull!)
+        for st in &sys.stations {
+            let hull_radius = st.radius * 1.38 + ship_radius;
+            let delta = self.pilot.pos.sub(st.pos);
+            let dist = delta.len();
+            if dist < hull_radius {
+                let normal = if dist > 1e-4 {
+                    delta.scale(1.0 / dist)
+                } else {
+                    Vec3::new(0.0, 0.0, -1.0)
+                };
+                self.pilot.pos = st.pos.add(normal.scale(hull_radius + 2.0));
+                let vn = self.pilot.vel.dot(normal);
+                if vn < 0.0 {
+                    self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.35));
+                    if vn < -20.0 {
+                        self.pilot.last_notice = format!(
+                            "Deflektör kalkanı {} gövdesine çarpmayı engelledi! Yanaşmak için [F] tuşuna basın.",
+                            st.name
+                        );
+                    }
+                }
+            }
+        }
+
+        // Solid planet/moon/star collision boundary
+        for b in &sys.bodies {
+            if matches!(b.kind, universe::BodyKind::Planet | universe::BodyKind::Moon | universe::BodyKind::Star) {
+                let min_dist = b.radius + 140.0;
+                let delta = self.pilot.pos.sub(b.pos);
+                let dist = delta.len();
+                if dist < min_dist {
+                    let normal = if dist > 1e-4 {
+                        delta.scale(1.0 / dist)
+                    } else {
+                        Vec3::new(0.0, 1.0, 0.0)
+                    };
+                    self.pilot.pos = b.pos.add(normal.scale(min_dist + 3.0));
+                    let vn = self.pilot.vel.dot(normal);
+                    if vn < 0.0 {
+                        self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.35));
+                        if vn < -20.0 {
+                            self.pilot.last_notice = format!(
+                                "Deflektör kalkanı {} atmosfer sınırında gemiyi korudu!",
+                                b.name
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Solid collision with other human player ships in the same system
+        let cur_sys_id = self.pilot.system_id.clone();
+        for rp in &self.remote_players {
+            if rp.system_id != cur_sys_id || rp.docked_station_id.is_some() {
+                continue;
+            }
+            let min_dist = 42.0;
+            let delta = self.pilot.pos.sub(rp.pos);
+            let dist = delta.len();
+            if dist < min_dist {
+                let normal = if dist > 1e-4 {
+                    delta.scale(1.0 / dist)
+                } else {
+                    Vec3::new(1.0, 0.0, 0.0)
+                };
+                self.pilot.pos = rp.pos.add(normal.scale(min_dist + 1.5));
+                let vn = self.pilot.vel.dot(normal);
+                if vn < 0.0 {
+                    self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.4));
+                    if vn < -18.0 {
+                        self.pilot.last_notice = format!(
+                            "Deflektör kalkanı {} gemisiyle çarpışmayı engelledi!",
+                            rp.pilot_name
+                        );
+                    }
+                }
+            }
+        }
+
+        // Solid collision with NPC freighter ships in the same system
+        for npc in &self.economy.npcs {
+            if npc.system_id != cur_sys_id {
+                continue;
+            }
+            let min_dist = 46.0;
+            let delta = self.pilot.pos.sub(npc.pos);
+            let dist = delta.len();
+            if dist < min_dist {
+                let normal = if dist > 1e-4 {
+                    delta.scale(1.0 / dist)
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                self.pilot.pos = npc.pos.add(normal.scale(min_dist + 1.5));
+                let vn = self.pilot.vel.dot(normal);
+                if vn < 0.0 {
+                    self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.4));
+                    if vn < -18.0 {
+                        self.pilot.last_notice = format!(
+                            "Deflektör kalkanı {} gemisiyle çarpışmayı engelledi!",
+                            npc.name
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn nearest_scannable_body(&self) -> Option<(String, String, f64)> {
+        let sys = self.universe.system(&self.pilot.system_id)?;
+        let max_range = self.pilot.ship.spec().scan_range;
+        let mut best: Option<(String, String, f64)> = None;
+        for b in &sys.bodies {
+            if !b.scannable || self.pilot.exploration.scanned_bodies.contains(&b.id) {
+                continue;
+            }
+            let d = (self.pilot.pos.dist(b.pos) - b.radius).max(0.0);
+            if d <= max_range {
+                if best.is_none() || d < best.as_ref().unwrap().2 {
+                    best = Some((b.id.clone(), b.name.clone(), d));
+                }
+            }
+        }
+        best
+    }
+
+    pub fn start_scan(&mut self) -> Result<String, String> {
+        if self.pilot.docked_station_id.is_some() {
+            return Err("Tarama yapmak için istasyondan ayrılın.".into());
+        }
+        let (bid, bname, _d) = self
+            .nearest_scannable_body()
+            .ok_or_else(|| "Tarama menzilinde taranmamış gök cismi veya warp anomalisi yok.".to_string())?;
+        self.pilot.scan_active = true;
+        self.pilot.scan_target_id = Some(bid.clone());
+        self.pilot.target_id = Some(bid);
+        self.pilot.scan_progress = 0.0;
+        self.pilot.last_notice = format!("Spektrum taraması başlatıldı: {}...", bname);
+        Ok(self.pilot.last_notice.clone())
+    }
+
+    fn step_scan(&mut self, dt: f64) {
+        let bid = match self.pilot.scan_target_id.clone() {
+            Some(id) => id,
+            None => {
+                self.pilot.scan_active = false;
+                return;
+            }
+        };
+        let speed = self.pilot.ship.spec().scan_speed;
+        self.pilot.scan_progress = (self.pilot.scan_progress + speed * dt).min(1.0);
+        if self.pilot.scan_progress >= 1.0 {
+            self.pilot.scan_active = false;
+            self.pilot.scan_progress = 0.0;
+            self.pilot.scan_target_id = None;
+            let _ = self.complete_scan(&bid);
+        }
+    }
+
+    pub fn complete_scan(&mut self, body_id: &str) -> Result<String, String> {
+        if self.pilot.exploration.scanned_bodies.contains(body_id) {
+            return Ok("Bu cisim zaten tarandı.".into());
+        }
+        let disc = make_discovery_for_body(&self.universe, body_id)
+            .ok_or_else(|| "Taranabilir cisim bulunamadı.".to_string())?;
+        self.pilot.exploration.scanned_bodies.insert(body_id.to_string());
+        let name = disc.name.clone();
+        let reward = disc.reward;
+        self.pilot.exploration.pending_data.push(disc);
+        self.pilot.last_notice = format!(
+            "Tarama tamamlandı: {} (Tahmini değer: {} Kr). Sınır Araştırma İstasyonu'na teslim edin!",
+            name, reward
+        );
+        Ok(self.pilot.last_notice.clone())
+    }
+
+    pub fn deliver_discoveries(&mut self) -> Result<String, String> {
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Keşif verilerini satmak için bir araştırma istasyonuna yanaşın.".to_string())?;
+        let (_sys, st) = self
+            .universe
+            .find_station(&st_id)
+            .ok_or_else(|| "İstasyon bulunamadı.".to_string())?;
+        if !st.has_research {
+            return Err("Keşif verileri yalnızca Araştırma İstasyonlarına (Sınır Araştırma İstasyonu) teslim edilebilir.".into());
+        }
+        let (earned, unlocked, msg) = deliver_pending_discoveries(
+            &mut self.universe,
+            &mut self.shared_exploration,
+            &mut self.pilot.exploration,
+            &self.pilot.pilot_name,
+        );
+        if earned == 0 && unlocked.is_empty() {
+            return Err(msg);
+        }
+        self.pilot.credits += earned;
+        if !unlocked.is_empty() {
+            self.economy.refresh_shortage_missions(&self.universe);
+        }
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    fn nearest_mineable_asteroid_idx(&self) -> Option<(usize, f64)> {
+        let sys = self.universe.system(&self.pilot.system_id)?;
+        let mut best: Option<(usize, f64)> = None;
+        for (i, a) in sys.asteroids.iter().enumerate() {
+            if a.ore_remaining <= 0.1 {
+                continue;
+            }
+            let d = self.pilot.pos.dist(a.pos);
+            if d <= 1200.0 {
+                if best.is_none() || d < best.unwrap().1 {
+                    best = Some((i, d));
+                }
+            }
+        }
+        best
+    }
+
+    fn step_mining(&mut self, dt: f64) {
+        if self.pilot.cargo_free() == 0 {
+            self.pilot.mining_active = false;
+            self.pilot.last_notice = "Ambar dolu! Cevheri satmak için rafineriye dönün.".into();
+            return;
+        }
+        let idx = match self.nearest_mineable_asteroid_idx() {
+            Some((i, _)) => i,
+            None => return,
+        };
+        let power = self.pilot.ship.spec().mining_power;
+        let extracted = power * dt;
+        if let Some(sys) = self.universe.system_mut(&self.pilot.system_id) {
+            if let Some(ast) = sys.asteroids.get_mut(idx) {
+                let take = extracted.min(ast.ore_remaining);
+                ast.ore_remaining -= take;
+                self.pilot.mining_accum += take;
+                if self.pilot.mining_accum >= 1.0 {
+                    let whole = (self.pilot.mining_accum.floor() as u32).min(self.pilot.cargo_free());
+                    if whole > 0 {
+                        self.pilot.add_cargo(Commodity::Cevher, whole);
+                        self.pilot.mining_accum -= whole as f64;
+                        self.pilot.last_notice = format!(
+                            "Asteroitten +{}t Ham Cevher çıkarıldı (Ambar: {}/{}).",
+                            whole,
+                            self.pilot.cargo_used(),
+                            self.pilot.ship.cargo_capacity()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn auto_deliver_missions_if_ready(&mut self) {
+        let st_id = match self.pilot.docked_station_id.clone() {
+            Some(s) => s,
+            None => return,
+        };
+        let mut completed_ids = Vec::new();
+        for m in &self.pilot.active_missions {
+            if m.target_station_id == st_id && self.pilot.cargo_qty(m.commodity) >= m.amount {
+                completed_ids.push(m.id.clone());
+            }
+        }
+        for mid in completed_ids {
+            let _ = self.deliver_mission(&mid);
+        }
+    }
+
+    pub fn accept_mission(&mut self, mission_id: &str) -> Result<String, String> {
+        let idx = self
+            .economy
+            .board_missions
+            .iter()
+            .position(|m| m.id == mission_id)
+            .ok_or_else(|| "Görev panoda bulunamadı.".to_string())?;
+        let m = self.economy.board_missions[idx].clone();
+        if m.cargo_provided && self.pilot.cargo_free() < m.amount {
+            return Err(format!(
+                "Ambar kapasitesi yetersiz ({}t boş yer gerekli, mevcut boş: {}t).",
+                m.amount,
+                self.pilot.cargo_free()
+            ));
+        }
+        self.economy.board_missions.remove(idx);
+        if m.cargo_provided {
+            self.pilot.add_cargo(m.commodity, m.amount);
+        }
+        let msg = format!(
+            "Görev alındı: {} ({}t {} -> {}, Ödül: {} Kr)",
+            m.title,
+            m.amount,
+            m.commodity.name_tr(),
+            m.target_station_name,
+            m.reward
+        );
+        self.pilot.active_missions.push(m);
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    pub fn deliver_mission(&mut self, mission_id: &str) -> Result<String, String> {
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Görevi teslim etmek için hedef istasyona yanaşın.".to_string())?;
+        let idx = self
+            .pilot
+            .active_missions
+            .iter()
+            .position(|m| m.id == mission_id)
+            .ok_or_else(|| "Aktif görev bulunamadı.".to_string())?;
+        let m = self.pilot.active_missions[idx].clone();
+        if m.target_station_id != st_id {
+            return Err(format!("Bu görev {} istasyonuna teslim edilmelidir.", m.target_station_name));
+        }
+        if self.pilot.cargo_qty(m.commodity) < m.amount {
+            return Err(format!(
+                "Yetersiz yük: {}t {} gerekli, ambarda {}t var.",
+                m.amount,
+                m.commodity.name_tr(),
+                self.pilot.cargo_qty(m.commodity)
+            ));
+        }
+        self.pilot.remove_cargo(m.commodity, m.amount);
+        self.pilot.credits += m.reward;
+        self.pilot.active_missions.remove(idx);
+
+        // Increase station stock
+        if let Some(market) = self.economy.markets.get_mut(&st_id) {
+            if let Some(slot) = market.slot_mut(m.commodity) {
+                slot.stock = (slot.stock + m.amount as f64).min(slot.target_stock * 2.0);
+            }
+        }
+        let msg = format!("Görev tamamlandı: {} (+{} Kr)!", m.title, m.reward);
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    pub fn buy_commodity(&mut self, commodity_id: &str, amount: u32) -> Result<String, String> {
+        if amount == 0 {
+            return Err("Miktar 0 olamaz.".into());
+        }
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Ticaret için bir istasyona yanaşmalısınız.".to_string())?;
+        let c = Commodity::from_id(commodity_id).ok_or_else(|| "Geçersiz mal.".to_string())?;
+        if self.pilot.cargo_free() < amount {
+            return Err(format!("Ambarda yeterli yer yok (boş: {}t).", self.pilot.cargo_free()));
+        }
+        let market = self
+            .economy
+            .markets
+            .get_mut(&st_id)
+            .ok_or_else(|| "Pazar bulunamadı.".to_string())?;
+        let slot = market
+            .slot_mut(c)
+            .ok_or_else(|| "Bu mal bu istasyonda yok.".to_string())?;
+        if slot.stock < amount as f64 {
+            return Err(format!("İstasyon stoğu yetersiz (mevcut: {:.0}t).", slot.stock));
+        }
+        let total_cost = slot.buy_price() * (amount as i64);
+        if self.pilot.credits < total_cost {
+            return Err(format!("Yetersiz kredi ({} Kr gerekli).", total_cost));
+        }
+        slot.stock -= amount as f64;
+        self.pilot.credits -= total_cost;
+        self.pilot.add_cargo(c, amount);
+        let msg = format!("{}t {} satın alındı (-{} Kr).", amount, c.name_tr(), total_cost);
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    pub fn sell_commodity(&mut self, commodity_id: &str, amount: u32) -> Result<String, String> {
+        if amount == 0 {
+            return Err("Miktar 0 olamaz.".into());
+        }
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Ticaret için bir istasyona yanaşmalısınız.".to_string())?;
+        let c = Commodity::from_id(commodity_id).ok_or_else(|| "Geçersiz mal.".to_string())?;
+        let owned = self.pilot.cargo_qty(c);
+        let sell_amt = amount.min(owned);
+        if sell_amt == 0 {
+            return Err("Ambarda satılacak bu maldan yok.".into());
+        }
+        let market = self
+            .economy
+            .markets
+            .get_mut(&st_id)
+            .ok_or_else(|| "Pazar bulunamadı.".to_string())?;
+        let slot = market
+            .slot_mut(c)
+            .ok_or_else(|| "Bu mal bu istasyonda alınmıyor.".to_string())?;
+        let revenue = slot.sell_price() * (sell_amt as i64);
+        slot.stock = (slot.stock + sell_amt as f64).min(slot.target_stock * 2.5);
+        self.pilot.remove_cargo(c, sell_amt);
+        self.pilot.credits += revenue;
+        let msg = format!("{}t {} satıldı (+{} Kr).", sell_amt, c.name_tr(), revenue);
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    pub fn buy_upgrade(&mut self, upgrade_kind: &str) -> Result<String, String> {
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Yükseltme için tersaneli bir istasyona yanaşın.".to_string())?;
+        let (_sys, st) = self
+            .universe
+            .find_station(&st_id)
+            .ok_or_else(|| "İstasyon bulunamadı.".to_string())?;
+        if !st.has_shipyard {
+            return Err("Bu istasyonda tersane yok (Merkez Limanı, Kuşak Rafinerisi veya Sınır Araştırma'ya gidin).".into());
+        }
+        let cost = match upgrade_kind {
+            "cargo" => self.pilot.ship.upgrades.cargo_cost(),
+            "fuel" => self.pilot.ship.upgrades.fuel_cost(),
+            "warp" => self.pilot.ship.upgrades.warp_cost(),
+            _ => return Err("Geçersiz yükseltme türü.".into()),
+        }
+        .ok_or_else(|| "Bu sistem zaten maksimum seviyede.".to_string())?;
+
+        if self.pilot.credits < cost {
+            return Err(format!("Yetersiz kredi ({} Kr gerekli).", cost));
+        }
+        self.pilot.credits -= cost;
+        let label = match upgrade_kind {
+            "cargo" => {
+                self.pilot.ship.upgrades.cargo_level += 1;
+                format!("Ambar Seviye {} yükseltildi (Kapasite: {}t).", self.pilot.ship.upgrades.cargo_level, self.pilot.ship.cargo_capacity())
+            }
+            "fuel" => {
+                self.pilot.ship.upgrades.fuel_level += 1;
+                self.pilot.fuel = self.pilot.ship.max_fuel();
+                format!("Yakıt Deposu Seviye {} yükseltildi (Kapasite: {:.0}).", self.pilot.ship.upgrades.fuel_level, self.pilot.ship.max_fuel())
+            }
+            "warp" => {
+                self.pilot.ship.upgrades.warp_level += 1;
+                format!("Warp Motoru Seviye {} yükseltildi (Menzil: {:.1} IY).", self.pilot.ship.upgrades.warp_level, self.pilot.ship.warp_range())
+            }
+            _ => unreachable!(),
+        };
+        self.pilot.last_notice = label.clone();
+        Ok(label)
+    }
+
+    pub fn buy_ship(&mut self, ship_id: &str) -> Result<String, String> {
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Gemi satın almak için tersaneli bir istasyona yanaşın.".to_string())?;
+        let (_sys, st) = self
+            .universe
+            .find_station(&st_id)
+            .ok_or_else(|| "İstasyon bulunamadı.".to_string())?;
+        if !st.has_shipyard {
+            return Err("Bu istasyonda tersane yok.".into());
+        }
+        let target_class = ShipClass::from_id(ship_id).ok_or_else(|| "Geçersiz gemi sınıfı.".to_string())?;
+        if self.pilot.ship.class == target_class {
+            return Err("Zaten bu gemi sınıfını kullanıyorsunuz.".into());
+        }
+        let new_spec = target_class.spec();
+        let trade_in = (self.pilot.ship.spec().price as f64 * 0.65).round() as i64;
+        let net_cost = (new_spec.price - trade_in).max(0);
+        if self.pilot.credits < net_cost {
+            return Err(format!("Yetersiz kredi (Takas sonrası {} Kr gerekli).", net_cost));
+        }
+        if self.pilot.cargo_used() > new_spec.base_cargo + self.pilot.ship.upgrades.cargo_level * 6 {
+            return Err("Mevcut yükünüz yeni geminin ambarına sığmıyor. Önce yükünüzü satın veya teslim edin.".into());
+        }
+        self.pilot.credits -= net_cost;
+        self.pilot.ship.class = target_class;
+        self.pilot.fuel = self.pilot.ship.max_fuel();
+        let msg = format!("Yeni gemi teslim alındı: {} (-{} Kr)!", new_spec.name, net_cost);
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    pub fn undock(&mut self) {
+        if let Some(st_id) = self.pilot.docked_station_id.take() {
+            if let Some((_sys, st)) = self.universe.find_station(&st_id) {
+                self.pilot.pos = st.pos.add(Vec3::new(0.0, 20.0, -(st.dock_radius + 140.0)));
+                self.pilot.basis = Basis::from_forward(Vec3::new(0.0, 0.0, 1.0));
+                self.pilot.vel = Vec3::ZERO;
+                self.pilot.last_notice = format!("{} istasyonundan ayrılındı.", st.name);
+            }
+        }
+    }
+
+    pub fn try_dock_nearby(&mut self) -> Result<String, String> {
+        if let Some(st_id) = &self.pilot.docked_station_id {
+            return Ok(format!("Zaten {} istasyonundasınız.", st_id));
+        }
+        let sys = self
+            .universe
+            .system(&self.pilot.system_id)
+            .ok_or_else(|| "Sistem bulunamadı.".to_string())?;
+        for st in &sys.stations {
+            if self.pilot.pos.dist(st.pos) <= st.dock_radius {
+                let st_name = st.name.clone();
+                self.pilot.docked_station_id = Some(st.id.clone());
+                self.pilot.vel = Vec3::ZERO;
+                self.pilot.autopilot = None;
+                self.pilot.warp_intensity = 0.0;
+                self.pilot.mining_active = false;
+                self.pilot.last_notice = format!("{} istasyonuna yanaşıldı.", st_name);
+                self.auto_deliver_missions_if_ready();
+                return Ok(self.pilot.last_notice.clone());
+            }
+        }
+        Err("Yanaşma menzilinde istasyon yok (istasyona yaklaşın veya otopilot kullanın).".into())
+    }
+
+    pub fn start_autopilot(
+        &mut self,
+        target_system_id: &str,
+        target_station_id: Option<&str>,
+        target_body_id: Option<&str>,
+    ) -> Result<String, String> {
+        let preview = preview_route(
+            &self.universe,
+            &self.pilot.system_id,
+            self.pilot.pos,
+            &self.pilot.ship,
+            self.pilot.fuel,
+            target_system_id,
+            target_station_id,
+            target_body_id,
+        );
+        if !preview.can_start {
+            return Err(preview.error.unwrap_or_else(|| "Rota başlatılamadı.".into()));
+        }
+
+        if self.pilot.docked_station_id.is_some() {
+            self.undock();
+        }
+
+        if let Some(st) = target_station_id {
+            self.pilot.target_id = Some(st.to_string());
+        } else if let Some(b) = target_body_id {
+            self.pilot.target_id = Some(b.to_string());
+        }
+
+        self.pilot.autopilot = Some(AutopilotState {
+            target_system_id: preview.target_system_id.clone(),
+            target_station_id: preview.target_station_id.clone(),
+            target_body_id: preview.target_body_id.clone(),
+            target_name: preview.target_name.clone(),
+            remaining_hops: preview.hops.clone(),
+            stage: AutopilotStage::Aligning,
+            stage_timer: 0.0,
+            stage_duration: 1.4,
+            total_eta_sec: preview.estimated_sec.max(1.0),
+            fuel_cost: preview.fuel_cost,
+            fuel_paid: false,
+            warp_distance_ly: preview.distance_ly,
+        });
+
+        self.pilot.last_notice = if let Some(warn) = preview.low_fuel_warning {
+            warn
+        } else if preview.is_warp {
+            format!(
+                "Warp otopilotu başlatıldı: {} ({:.1} IY, yakıt: {:.0})",
+                preview.target_name, preview.distance_ly, preview.fuel_cost
+            )
+        } else {
+            format!(
+                "Otopilot başlatıldı: {} (yakıt: {:.0})",
+                preview.target_name, preview.fuel_cost
+            )
+        };
+        Ok(self.pilot.last_notice.clone())
+    }
+
+    pub fn cancel_autopilot(&mut self) {
+        if self.pilot.autopilot.is_some() {
+            self.pilot.autopilot = None;
+            self.pilot.warp_intensity = 0.0;
+            self.pilot.last_notice = "Otopilot iptal edildi. Manuel uçuş aktif.".into();
+        }
+    }
+
+    pub fn refuel(&mut self) -> Result<String, String> {
+        let st_id = self
+            .pilot
+            .docked_station_id
+            .clone()
+            .ok_or_else(|| "Yakıt ikmali için bir istasyona yanaşmış olmalısınız.".to_string())?;
+        let (_sys, st) = self
+            .universe
+            .find_station(&st_id)
+            .ok_or_else(|| "İstasyon bulunamadı.".to_string())?;
+        let max_fuel = self.pilot.ship.max_fuel();
+        let missing = (max_fuel - self.pilot.fuel).max(0.0);
+        if missing < 0.5 {
+            return Ok("Yakıt deposu zaten dolu.".into());
+        }
+        let cost = (missing * st.fuel_price_per_unit).ceil() as i64;
+        // Only fuel refuel is allowed to take Latinum balance negative (emergency debt)
+        self.pilot.credits -= cost;
+        self.pilot.fuel = max_fuel;
+        self.pilot.last_notice = format!("Yakıt deposu dolduruldu (+{:.0} yakıt, -{} GPL).", missing, cost);
+        Ok(self.pilot.last_notice.clone())
+    }
+
+    pub fn emergency_refuel(&mut self) -> Result<String, String> {
+        let max_fuel = self.pilot.ship.max_fuel();
+        let missing = (max_fuel - self.pilot.fuel).max(0.0);
+        if missing < 0.5 {
+            return Ok("Yakıt deposu zaten dolu.".into());
+        }
+        let cost = (missing * 2.2).ceil() as i64;
+        // Emergency refuel service is allowed to take balance negative
+        self.pilot.credits -= cost;
+        self.pilot.fuel = max_fuel;
+        self.pilot.last_notice = format!(
+            "Acil ikmal servisi tamamlandı (+{:.0} yakıt, -{} GPL).",
+            missing, cost
+        );
+        Ok(self.pilot.last_notice.clone())
+    }
+
+    pub fn apply_server_sync(&mut self, data: &json::Json) {
+        if let Some(p) = data.get("pilot") {
+            if let Some(name) = p.get("pilot_name").and_then(|v| v.as_str()) {
+                self.pilot.pilot_name = name.to_string();
+            }
+            if let Some(c) = p.get("credits").and_then(|v| v.as_i64()) {
+                self.pilot.credits = c;
+            }
+            if let Some(f) = p.get("fuel").and_then(|v| v.as_f64()) {
+                self.pilot.fuel = f;
+            }
+            if let Some(sid) = p.get("ship_id").and_then(|v| v.as_str()) {
+                if let Some(cls) = ShipClass::from_id(sid) {
+                    self.pilot.ship.class = cls;
+                }
+            }
+            if let Some(u) = p.get("upgrades") {
+                if let Some(v) = u.get("cargo_level").and_then(|x| x.as_u64()) {
+                    self.pilot.ship.upgrades.cargo_level = v as u32;
+                }
+                if let Some(v) = u.get("fuel_level").and_then(|x| x.as_u64()) {
+                    self.pilot.ship.upgrades.fuel_level = v as u32;
+                }
+                if let Some(v) = u.get("warp_level").and_then(|x| x.as_u64()) {
+                    self.pilot.ship.upgrades.warp_level = v as u32;
+                }
+            }
+            if let Some(cargo_arr) = p.get("cargo").and_then(|v| v.as_arr()) {
+                self.pilot.cargo.clear();
+                for item in cargo_arr {
+                    if let (Some(cid), Some(amt)) = (
+                        item.get("id").and_then(|v| v.as_str()),
+                        item.get("amount").and_then(|v| v.as_u64()),
+                    ) {
+                        if let Some(c) = Commodity::from_id(cid) {
+                            if amt > 0 {
+                                self.pilot.cargo.insert(c, amt as u32);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(docked) = p.get("docked_station_id") {
+                self.pilot.docked_station_id = docked.as_str().map(str::to_string);
+            }
+            if let Some(notice) = p.get("notice").and_then(|v| v.as_str()) {
+                if !notice.is_empty() {
+                    self.pilot.last_notice = notice.to_string();
+                }
+            }
+            // Authoritative system/pos when docked, force_pose, or system changed.
+            // During active autopilot, avoid hard-snapping pos every 1.5s sync (causes camera jitter);
+            // only snap on force_pose, system change, or initial autopilot sync.
+            let force_pose = data.get("force_pose").and_then(|v| v.as_bool()).unwrap_or(false);
+            let server_ap = p.get("autopilot").and_then(|v| v.as_obj()).is_some();
+            let incoming_sys = p.get("system_id").and_then(|v| v.as_str());
+            let sys_changed = incoming_sys.map(|s| s != self.pilot.system_id).unwrap_or(false);
+            let local_ap_active = self.pilot.autopilot.is_some();
+            if force_pose || sys_changed || self.pilot.docked_station_id.is_some() || (server_ap && !local_ap_active) {
+                if let Some(sys_id) = incoming_sys {
+                    self.pilot.system_id = sys_id.to_string();
+                }
+                if let Some(pos_arr) = p.get("pos").and_then(|v| v.as_arr()) {
+                    if pos_arr.len() == 3 {
+                        self.pilot.pos = Vec3::new(
+                            pos_arr[0].as_f64().unwrap_or(0.0),
+                            pos_arr[1].as_f64().unwrap_or(0.0),
+                            pos_arr[2].as_f64().unwrap_or(0.0),
+                        );
+                    }
+                }
+            }
+            if let Some(ap) = p.get("autopilot") {
+                if ap.as_obj().is_some() {
+                    let stage_code = ap.get("stage_code").and_then(|v| v.as_str()).unwrap_or("cruising");
+                    let stage = match stage_code {
+                        "aligning" => AutopilotStage::Aligning,
+                        "warp_charging" => AutopilotStage::WarpCharging,
+                        "warp_transit" => AutopilotStage::WarpTransit,
+                        "warp_arrival" => AutopilotStage::WarpArrival,
+                        "docking" => AutopilotStage::Docking,
+                        _ => AutopilotStage::Cruising,
+                    };
+                    let t_sys = ap.get("target_system_id").and_then(|v| v.as_str()).unwrap_or("merkez");
+                    let t_st = ap.get("target_station_id").and_then(|v| v.as_str()).map(str::to_string);
+                    let t_body = ap.get("target_body_id").and_then(|v| v.as_str()).map(str::to_string);
+                    let eta_sec = ap.get("eta_sec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+                    let same_target = self.pilot.autopilot.as_ref().map(|cur| {
+                        cur.target_system_id == t_sys
+                            && cur.target_station_id == t_st
+                            && cur.target_body_id == t_body
+                    }).unwrap_or(false);
+
+                    if same_target && !force_pose {
+                        if let Some(cur) = self.pilot.autopilot.as_mut() {
+                            cur.total_eta_sec = eta_sec;
+                        }
+                    } else {
+                        self.pilot.warp_intensity = match stage {
+                            AutopilotStage::WarpCharging => 0.45,
+                            AutopilotStage::WarpTransit => 1.0,
+                            AutopilotStage::WarpArrival => 0.5,
+                            _ => 0.0,
+                        };
+                        self.pilot.autopilot = Some(AutopilotState {
+                            target_system_id: t_sys.into(),
+                            target_station_id: t_st,
+                            target_body_id: t_body,
+                            target_name: ap.get("target_name").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            remaining_hops: ap
+                                .get("remaining_hops")
+                                .and_then(|v| v.as_arr())
+                                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                                .unwrap_or_default(),
+                            stage,
+                            stage_timer: 0.0,
+                            stage_duration: 2.0,
+                            total_eta_sec: eta_sec,
+                            fuel_cost: 0.0,
+                            fuel_paid: true,
+                            warp_distance_ly: 0.0,
+                        });
+                    }
+                } else {
+                    self.pilot.autopilot = None;
+                    self.pilot.warp_intensity = 0.0;
+                }
+            }
+            if let Some(am_arr) = p.get("active_missions").and_then(|v| v.as_arr()) {
+                self.pilot.active_missions.clear();
+                for m in am_arr {
+                    if let Some(parsed_m) = parse_mission_json(m) {
+                        if parsed_m.time_remaining > 0.0 {
+                            self.pilot.active_missions.push(parsed_m);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(bm_arr) = data.get("board_missions").and_then(|v| v.as_arr()) {
+            self.economy.board_missions.clear();
+            for m in bm_arr {
+                if let Some(parsed_m) = parse_mission_json(m) {
+                    self.economy.board_missions.push(parsed_m);
+                }
+            }
+        }
+
+        if let Some(mk_arr) = data.get("market").and_then(|v| v.as_arr()) {
+            if let Some(st_id) = &self.pilot.docked_station_id {
+                if let Some(market) = self.economy.markets.get_mut(st_id) {
+                    for item in mk_arr {
+                        if let (Some(cid), Some(stock)) = (
+                            item.get("id").and_then(|v| v.as_str()),
+                            item.get("stock").and_then(|v| v.as_f64()),
+                        ) {
+                            if let Some(c) = Commodity::from_id(cid) {
+                                if let Some(slot) = market.slot_mut(c) {
+                                    slot.stock = stock;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(rp_arr) = data.get("remote_players").and_then(|v| v.as_arr()) {
+            self.remote_players.clear();
+            for rp in rp_arr {
+                let name = rp.get("pilot_name").and_then(|v| v.as_str()).unwrap_or("");
+                if name.is_empty() || name == self.pilot.pilot_name {
+                    continue;
+                }
+                let pos_arr = rp.get("pos").and_then(|v| v.as_arr());
+                let pos = if let Some(a) = pos_arr {
+                    if a.len() == 3 {
+                        Vec3::new(
+                            a[0].as_f64().unwrap_or(0.0),
+                            a[1].as_f64().unwrap_or(0.0),
+                            a[2].as_f64().unwrap_or(0.0),
+                        )
+                    } else {
+                        Vec3::ZERO
+                    }
+                } else {
+                    Vec3::ZERO
+                };
+                self.remote_players.push(RemotePlayer {
+                    pilot_name: name.into(),
+                    ship_name: rp.get("ship_name").and_then(|v| v.as_str()).unwrap_or("Mekik").into(),
+                    system_id: rp.get("system_id").and_then(|v| v.as_str()).unwrap_or("merkez").into(),
+                    pos,
+                    docked_station_id: rp.get("docked_station_id").and_then(|v| v.as_str()).map(str::to_string),
+                });
+            }
+        }
+
+        // Sync unlocked systems & warp lanes (used in Phase 4 too!)
+        if let Some(lanes) = data.get("warp_lanes").and_then(|v| v.as_arr()) {
+            let mut to_unlock = Vec::new();
+            for l in lanes {
+                if let Some(lid) = l.get("id").and_then(|v| v.as_str()) {
+                    if let Some(wl) = self.universe.warp_lanes.iter_mut().find(|x| x.id == lid) {
+                        if let Some(disc) = l.get("discovered").and_then(|v| v.as_bool()) {
+                            wl.discovered = disc;
+                            if disc {
+                                to_unlock.push(wl.to_system.clone());
+                            }
+                        }
+                        wl.discovered_by = l.get("discovered_by").and_then(|v| v.as_str()).map(str::to_string);
+                    }
+                }
+            }
+            for sys_id in to_unlock {
+                if let Some(s) = self.universe.system_mut(&sys_id) {
+                    s.unlocked = true;
+                }
+            }
+        }
+
+        // Sync exploration records & personal discovery progress from server
+        let exp_opt = data.get("exploration").or_else(|| data.get("pilot").and_then(|p| p.get("exploration")));
+        if let Some(exp) = exp_opt {
+            if let Some(vis) = exp.get("visited_systems").and_then(|v| v.as_arr()) {
+                for s in vis {
+                    if let Some(id) = s.as_str() {
+                        self.pilot.exploration.visited_systems.insert(id.to_string());
+                    }
+                }
+            }
+            if let Some(sc) = exp.get("scanned_bodies").and_then(|v| v.as_arr()) {
+                for s in sc {
+                    if let Some(id) = s.as_str() {
+                        self.pilot.exploration.scanned_bodies.insert(id.to_string());
+                    }
+                }
+            }
+            if let Some(cr) = exp.get("charted_routes").and_then(|v| v.as_arr()) {
+                for s in cr {
+                    if let Some(id) = s.as_str() {
+                        self.pilot.exploration.charted_routes.insert(id.to_string());
+                    }
+                }
+            }
+            if let Some(pd) = exp.get("pending_data").and_then(|v| v.as_arr()) {
+                self.pilot.exploration.pending_data.clear();
+                for item in pd {
+                    if let (Some(id), Some(name), Some(kind), Some(reward)) = (
+                        item.get("id").and_then(|v| v.as_str()),
+                        item.get("name").and_then(|v| v.as_str()),
+                        item.get("kind").and_then(|v| v.as_str()),
+                        item.get("reward").and_then(|v| v.as_i64()),
+                    ) {
+                        self.pilot.exploration.pending_data.push(PendingDiscovery {
+                            id: id.into(),
+                            name: name.into(),
+                            kind: kind.into(),
+                            reward,
+                            lane_id: item.get("lane_id").and_then(|v| v.as_str()).map(str::to_string),
+                        });
+                    }
+                }
+            }
+            if let Some(sr) = exp.get("shared_records").and_then(|v| v.as_arr()) {
+                self.shared_exploration.records.clear();
+                for rec in sr {
+                    if let (Some(id), Some(name), Some(kind), Some(who)) = (
+                        rec.get("id").and_then(|v| v.as_str()),
+                        rec.get("name").and_then(|v| v.as_str()),
+                        rec.get("kind").and_then(|v| v.as_str()),
+                        rec.get("first_discoverer").and_then(|v| v.as_str()),
+                    ) {
+                        self.shared_exploration.records.insert(
+                            id.into(),
+                            SharedDiscoveryRecord {
+                                id: id.into(),
+                                name: name.into(),
+                                kind: kind.into(),
+                                first_discoverer: who.into(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn handle_command_json(&mut self, raw: &str) -> String {
+        let parsed = match parse_json(raw) {
+            Ok(v) => v,
+            Err(e) => return format!("{{\"ok\":false,\"error\":{}}}", escape_json(&e)),
+        };
+        let cmd = parsed.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+        let res: Result<String, String> = match cmd {
+            "select_target" => {
+                let id = parsed.get("id").and_then(|v| v.as_str()).map(str::to_string);
+                self.pilot.target_id = id.clone();
+                Ok(format!("Hedef kilitlendi: {}", id.unwrap_or_default()))
+            }
+            "preview_route" => {
+                let sys_id = parsed
+                    .get("system_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&self.pilot.system_id);
+                let st_id = parsed.get("station_id").and_then(|v| v.as_str());
+                let body_id = parsed.get("body_id").and_then(|v| v.as_str());
+                let p = preview_route(
+                    &self.universe,
+                    &self.pilot.system_id,
+                    self.pilot.pos,
+                    &self.pilot.ship,
+                    self.pilot.fuel,
+                    sys_id,
+                    st_id,
+                    body_id,
+                );
+                return format!(
+                    "{{\"ok\":true,\"preview\":{{\"system_id\":{},\"station_id\":{},\"body_id\":{},\"name\":{},\"hops\":{},\"is_warp\":{},\"distance_ly\":{:.1},\"distance_m\":{:.0},\"estimated_sec\":{:.1},\"fuel_cost\":{:.0},\"can_start\":{},\"error\":{},\"low_fuel_warning\":{}}}}}",
+                    escape_json(&p.target_system_id),
+                    p.target_station_id.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
+                    p.target_body_id.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
+                    escape_json(&p.target_name),
+                    p.hops.len(),
+                    if p.is_warp { "true" } else { "false" },
+                    p.distance_ly,
+                    p.distance_m,
+                    p.estimated_sec,
+                    p.fuel_cost,
+                    if p.can_start { "true" } else { "false" },
+                    p.error.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
+                    p.low_fuel_warning.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
+                );
+            }
+            "start_autopilot" => {
+                let sys_id = parsed
+                    .get("system_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&self.pilot.system_id)
+                    .to_string();
+                let st_id = parsed.get("station_id").and_then(|v| v.as_str()).map(str::to_string);
+                let body_id = parsed.get("body_id").and_then(|v| v.as_str()).map(str::to_string);
+                self.start_autopilot(&sys_id, st_id.as_deref(), body_id.as_deref())
+            }
+            "cancel_autopilot" => {
+                self.cancel_autopilot();
+                Ok("Otopilot iptal edildi.".into())
+            }
+            "dock" => self.try_dock_nearby(),
+            "undock" => {
+                self.undock();
+                Ok("İstasyondan ayrılındı.".into())
+            }
+            "refuel" => self.refuel(),
+            "emergency_refuel" => self.emergency_refuel(),
+            "accept_mission" => {
+                let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                self.accept_mission(id)
+            }
+            "deliver_mission" => {
+                let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                self.deliver_mission(id)
+            }
+            "buy_commodity" => {
+                let cid = parsed.get("commodity").and_then(|v| v.as_str()).unwrap_or("");
+                let amt = parsed.get("amount").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                self.buy_commodity(cid, amt)
+            }
+            "sell_commodity" => {
+                let cid = parsed.get("commodity").and_then(|v| v.as_str()).unwrap_or("");
+                let amt = parsed.get("amount").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+                self.sell_commodity(cid, amt)
+            }
+            "buy_upgrade" => {
+                let kind = parsed.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+                self.buy_upgrade(kind)
+            }
+            "buy_ship" => {
+                let sid = parsed.get("ship_id").and_then(|v| v.as_str()).unwrap_or("");
+                self.buy_ship(sid)
+            }
+            "toggle_mining" => {
+                let active = parsed.get("active").and_then(|v| v.as_bool()).unwrap_or(!self.pilot.mining_active);
+                self.pilot.mining_active = active;
+                Ok(if active { "Maden lazeri devrede." } else { "Maden lazeri kapatıldı." }.into())
+            }
+            "start_scan" => self.start_scan(),
+            "complete_scan" => {
+                let bid = parsed.get("body_id").and_then(|v| v.as_str()).unwrap_or("");
+                self.complete_scan(bid)
+            }
+            "deliver_discoveries" => self.deliver_discoveries(),
+            "sync_from_server" => {
+                self.apply_server_sync(&parsed);
+                Ok("Senkronize edildi.".into())
+            }
+            _ => Err(format!("Bilinmeyen komut: {}", cmd)),
+        };
+
+        match res {
+            Ok(msg) => format!("{{\"ok\":true,\"message\":{}}}", escape_json(&msg)),
+            Err(err) => format!("{{\"ok\":false,\"error\":{}}}", escape_json(&err)),
+        }
+    }
+
+    pub fn render_frame_json(&self) -> String {
+        let sys = match self.universe.system(&self.pilot.system_id) {
+            Some(s) => s,
+            None => return "{}".into(),
+        };
+        let warp_stage = self.pilot.autopilot.as_ref().map(|a| a.stage);
+        let mining_target_pos = if self.pilot.mining_active {
+            self.nearest_mineable_asteroid_idx()
+                .and_then(|(i, _)| sys.asteroids.get(i).map(|a| a.pos))
+        } else {
+            None
+        };
+        let mut remotes: Vec<RemoteShipRender<'_>> = self
+            .economy
+            .npcs
+            .iter()
+            .filter(|n| n.system_id == self.pilot.system_id)
+            .map(|n| RemoteShipRender {
+                id: n.id.as_str(),
+                name: n.name.as_str(),
+                kind: "npc",
+                ship_name: n.ship_name.as_str(),
+                pos: n.pos,
+                dir: n.target_pos.sub(n.pos).norm(),
+                in_sensor_range: self.pilot.pos.dist(n.pos) <= self.pilot.ship.spec().sensor_range,
+            })
+            .collect();
+
+        for rp in &self.remote_players {
+            if rp.system_id == self.pilot.system_id && rp.docked_station_id.is_none() {
+                remotes.push(RemoteShipRender {
+                    id: rp.pilot_name.as_str(),
+                    name: rp.pilot_name.as_str(),
+                    kind: "player",
+                    ship_name: rp.ship_name.as_str(),
+                    pos: rp.pos,
+                    dir: Vec3::new(0.0, 0.0, 1.0),
+                    in_sensor_range: self.pilot.pos.dist(rp.pos) <= self.pilot.ship.spec().sensor_range,
+                });
+            }
+        }
+
+        build_render_frame_json(
+            &self.stars,
+            sys,
+            self.pilot.pos,
+            self.pilot.vel,
+            &self.pilot.basis,
+            self.pilot.flight_status(),
+            self.pilot.warp_intensity,
+            warp_stage,
+            self.time_sec,
+            self.pilot.target_id.as_deref(),
+            self.pilot.mining_active && mining_target_pos.is_some(),
+            mining_target_pos,
+            self.pilot.scan_progress,
+            &remotes,
+        )
+    }
+
+    pub fn state_json(&self) -> String {
+        let spec = self.pilot.ship.spec();
+        let sys = self.universe.system(&self.pilot.system_id);
+        let can_dock_station = if self.pilot.docked_station_id.is_none() {
+            sys.and_then(|s| {
+                s.stations
+                    .iter()
+                    .find(|st| self.pilot.pos.dist(st.pos) <= st.dock_radius)
+                    .map(|st| st.name.clone())
+            })
+        } else {
+            None
+        };
+        let can_mine = self.pilot.docked_station_id.is_none()
+            && self.pilot.autopilot.is_none()
+            && self.nearest_mineable_asteroid_idx().is_some();
+
+        let mut out = String::with_capacity(16384);
+        out.push('{');
+        out.push_str(&format!(
+            "\"pilot_name\":{},\"system_id\":{},\"system_name\":{},\"pos\":[{:.1},{:.1},{:.1}],\"speed\":{:.1},\"max_speed\":{:.1},\"fuel\":{:.1},\"max_fuel\":{:.1},\"warp_range\":{:.1},\"credits\":{},\"ship_id\":{},\"ship_name\":{},\"ship_role\":{},\"cargo_used\":{},\"cargo_cap\":{},\"docked_station_id\":{},\"can_dock_station\":{},\"can_mine\":{},\"mining_active\":{},\"target_id\":{},\"status\":{},\"status_label\":{},\"notice\":{},\"npc_count\":{},",
+            escape_json(&self.pilot.pilot_name),
+            escape_json(&self.pilot.system_id),
+            escape_json(sys.map(|s| s.name.as_str()).unwrap_or("")),
+            self.pilot.pos.x,
+            self.pilot.pos.y,
+            self.pilot.pos.z,
+            self.pilot.vel.len(),
+            spec.max_speed,
+            self.pilot.fuel,
+            self.pilot.ship.max_fuel(),
+            self.pilot.ship.warp_range(),
+            self.pilot.credits,
+            escape_json(spec.id),
+            escape_json(spec.name),
+            escape_json(spec.role),
+            self.pilot.cargo_used(),
+            self.pilot.ship.cargo_capacity(),
+            self.pilot
+                .docked_station_id
+                .as_deref()
+                .map(escape_json)
+                .unwrap_or_else(|| "null".into()),
+            can_dock_station
+                .as_deref()
+                .map(escape_json)
+                .unwrap_or_else(|| "null".into()),
+            if can_mine { "true" } else { "false" },
+            if self.pilot.mining_active { "true" } else { "false" },
+            self.pilot
+                .target_id
+                .as_deref()
+                .map(escape_json)
+                .unwrap_or_else(|| "null".into()),
+            escape_json(self.pilot.flight_status().code()),
+            escape_json(self.pilot.flight_status().label_tr()),
+            escape_json(&self.pilot.last_notice),
+            self.economy.npcs.len(),
+        ));
+
+        // Autopilot info
+        if let Some(ap) = &self.pilot.autopilot {
+            out.push_str(&format!(
+                "\"autopilot\":{{\"target_name\":{},\"target_system_id\":{},\"eta_sec\":{:.1},\"stage\":{}}},",
+                escape_json(&ap.target_name),
+                escape_json(&ap.target_system_id),
+                ap.total_eta_sec.max(0.0),
+                escape_json(match ap.stage {
+                    AutopilotStage::Aligning => "Hizalanıyor",
+                    AutopilotStage::WarpCharging => "Warp Yükleniyor",
+                    AutopilotStage::WarpTransit => "Warp Sıçraması",
+                    AutopilotStage::WarpArrival => "Sisteme Varış",
+                    AutopilotStage::Cruising => "Seyir",
+                    AutopilotStage::Docking => "Yanaşılıyor",
+                }),
+            ));
+        } else {
+            out.push_str("\"autopilot\":null,");
+        }
+
+        // Cargo hold
+        out.push_str("\"cargo\":[");
+        let mut cfirst = true;
+        for (c, qty) in &self.pilot.cargo {
+            if !cfirst {
+                out.push(',');
+            }
+            cfirst = false;
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"amount\":{}}}",
+                escape_json(c.id()),
+                escape_json(c.name_tr()),
+                qty
+            ));
+        }
+        out.push_str("],");
+
+        // Upgrades & Shipyard catalog
+        let u = &self.pilot.ship.upgrades;
+        out.push_str(&format!(
+            "\"upgrades\":{{\"cargo_level\":{},\"cargo_cost\":{},\"fuel_level\":{},\"fuel_cost\":{},\"warp_level\":{},\"warp_cost\":{},\"max_level\":{}}},",
+            u.cargo_level,
+            u.cargo_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+            u.fuel_level,
+            u.fuel_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+            u.warp_level,
+            u.warp_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+            ShipUpgrades::MAX_LEVEL,
+        ));
+
+        let trade_in = (self.pilot.ship.spec().price as f64 * 0.65).round() as i64;
+        out.push_str("\"ships_catalog\":[");
+        for (i, cls) in ShipClass::all().iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let sp = cls.spec();
+            let net_price = (sp.price - trade_in).max(0);
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"role\":{},\"desc\":{},\"price\":{},\"net_price\":{},\"cargo\":{},\"fuel\":{:.0},\"warp\":{:.1},\"mining\":{:.2},\"scan\":{:.2},\"owned\":{}}}",
+                escape_json(sp.id),
+                escape_json(sp.name),
+                escape_json(sp.role),
+                escape_json(sp.description),
+                sp.price,
+                net_price,
+                sp.base_cargo,
+                sp.base_fuel,
+                sp.base_warp_range,
+                sp.mining_power,
+                sp.scan_speed,
+                if *cls == self.pilot.ship.class { "true" } else { "false" }
+            ));
+        }
+        out.push_str("],");
+
+        // Active missions
+        let write_mission = |out: &mut String, m: &Mission| {
+            out.push_str(&format!(
+                "{{\"id\":{},\"title\":{},\"kind\":{},\"target_station_id\":{},\"target_system_id\":{},\"target_station_name\":{},\"commodity\":{},\"commodity_name\":{},\"amount\":{},\"reward\":{},\"time_remaining\":{:.0},\"cargo_provided\":{}}}",
+                escape_json(&m.id),
+                escape_json(&m.title),
+                escape_json(&m.kind),
+                escape_json(&m.target_station_id),
+                escape_json(&m.target_system_id),
+                escape_json(&m.target_station_name),
+                escape_json(m.commodity.id()),
+                escape_json(m.commodity.name_tr()),
+                m.amount,
+                m.reward,
+                m.time_remaining,
+                if m.cargo_provided { "true" } else { "false" },
+            ));
+        };
+        out.push_str("\"active_missions\":[");
+        for (i, m) in self.pilot.active_missions.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write_mission(&mut out, m);
+        }
+        out.push_str("],");
+
+        out.push_str("\"board_missions\":[");
+        for (i, m) in self.economy.board_missions.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            write_mission(&mut out, m);
+        }
+        out.push_str("],");
+
+        // Current docked station market
+        out.push_str("\"market\":");
+        if let Some(st_id) = &self.pilot.docked_station_id {
+            if let Some(market) = self.economy.markets.get(st_id) {
+                out.push('[');
+                for (i, slot) in market.slots.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&format!(
+                        "{{\"id\":{},\"name\":{},\"stock\":{:.0},\"target_stock\":{:.0},\"buy_price\":{},\"sell_price\":{},\"owned\":{}}}",
+                        escape_json(slot.commodity.id()),
+                        escape_json(slot.commodity.name_tr()),
+                        slot.stock,
+                        slot.target_stock,
+                        slot.buy_price(),
+                        slot.sell_price(),
+                        self.pilot.cargo_qty(slot.commodity),
+                    ));
+                }
+                out.push_str("],");
+            } else {
+                out.push_str("null,");
+            }
+        } else {
+            out.push_str("null,");
+        }
+
+        // Systems list
+        out.push_str("\"systems\":[");
+        for (i, s) in self.universe.systems.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let dist_ly = self
+                .universe
+                .system_distance_ly(&self.pilot.system_id, &s.id)
+                .unwrap_or(0.0);
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"subtitle\":{},\"map_x\":{:.2},\"map_y\":{:.2},\"sun_color\":{},\"unlocked\":{},\"distance_ly\":{:.1},\"stations\":[",
+                escape_json(&s.id),
+                escape_json(&s.name),
+                escape_json(&s.subtitle),
+                s.map_x,
+                s.map_y,
+                escape_json(&s.sun_color),
+                if s.unlocked { "true" } else { "false" },
+                dist_ly,
+            ));
+            for (j, st) in s.stations.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let dist_m = if s.id == self.pilot.system_id {
+                    self.pilot.pos.dist(st.pos)
+                } else {
+                    0.0
+                };
+                out.push_str(&format!(
+                    "{{\"id\":{},\"name\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"fuel_price\":{:.2},\"has_shipyard\":{},\"has_research\":{},\"desc\":{}}}",
+                    escape_json(&st.id),
+                    escape_json(&st.name),
+                    st.pos.x,
+                    st.pos.y,
+                    st.pos.z,
+                    dist_m,
+                    st.fuel_price_per_unit,
+                    if st.has_shipyard { "true" } else { "false" },
+                    if st.has_research { "true" } else { "false" },
+                    escape_json(&st.description),
+                ));
+            }
+            out.push_str("],\"bodies\":[");
+            for (j, b) in s.bodies.iter().enumerate() {
+                if j > 0 {
+                    out.push(',');
+                }
+                let dist_m = if s.id == self.pilot.system_id {
+                    self.pilot.pos.dist(b.pos)
+                } else {
+                    0.0
+                };
+                out.push_str(&format!(
+                    "{{\"id\":{},\"name\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
+                    escape_json(&b.id),
+                    escape_json(&b.name),
+                    b.pos.x,
+                    b.pos.y,
+                    b.pos.z,
+                    dist_m,
+                    escape_json(&b.color),
+                    escape_json(&b.description),
+                ));
+            }
+            out.push_str("]}");
+        }
+        out.push_str("],");
+
+        // Warp lanes
+        out.push_str("\"warp_lanes\":[");
+        for (i, l) in self.universe.warp_lanes.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"id\":{},\"from\":{},\"to\":{},\"distance_ly\":{:.1},\"discovered\":{},\"discovered_by\":{}}}",
+                escape_json(&l.id),
+                escape_json(&l.from_system),
+                escape_json(&l.to_system),
+                l.distance_ly,
+                if l.discovered { "true" } else { "false" },
+                l.discovered_by.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
+            ));
+        }
+        out.push_str("],");
+
+        // Exploration stats & scan telemetry
+        let estats = compute_exploration_stats(&self.universe, &self.pilot.exploration, &self.shared_exploration);
+        let scan_candidate = if self.pilot.docked_station_id.is_none() && self.pilot.autopilot.is_none() {
+            self.nearest_scannable_body()
+        } else {
+            None
+        };
+        out.push_str(&format!(
+            "\"exploration\":{{\"personal_done\":{},\"personal_total\":{},\"personal_pct\":{:.1},\"shared_done\":{},\"shared_total\":{},\"shared_pct\":{:.1},\"total_systems\":{},\"unlocked_systems\":{},\"scan_active\":{},\"scan_progress\":{:.2},\"can_scan_id\":{},\"can_scan_name\":{},\"pending_data\":[",
+            estats.personal_done,
+            estats.personal_total,
+            estats.personal_pct,
+            estats.shared_done,
+            estats.shared_total,
+            estats.shared_pct,
+            estats.total_systems,
+            estats.unlocked_systems,
+            if self.pilot.scan_active { "true" } else { "false" },
+            self.pilot.scan_progress,
+            scan_candidate.as_ref().map(|(id, _, _)| escape_json(id)).unwrap_or_else(|| "null".into()),
+            scan_candidate.as_ref().map(|(_, nm, _)| escape_json(nm)).unwrap_or_else(|| "null".into()),
+        ));
+        for (i, pd) in self.pilot.exploration.pending_data.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"kind\":{},\"reward\":{},\"lane_id\":{}}}",
+                escape_json(&pd.id),
+                escape_json(&pd.name),
+                escape_json(&pd.kind),
+                pd.reward,
+                pd.lane_id.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
+            ));
+        }
+        out.push_str("],\"visited_systems\":[");
+        for (i, s) in self.pilot.exploration.visited_systems.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&escape_json(s));
+        }
+        out.push_str("],\"scanned_bodies\":[");
+        for (i, s) in self.pilot.exploration.scanned_bodies.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&escape_json(s));
+        }
+        out.push_str("],\"charted_routes\":[");
+        for (i, s) in self.pilot.exploration.charted_routes.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&escape_json(s));
+        }
+        out.push_str("],\"shared_records\":[");
+        for (i, rec) in self.shared_exploration.records.values().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"kind\":{},\"first_discoverer\":{}}}",
+                escape_json(&rec.id),
+                escape_json(&rec.name),
+                escape_json(&rec.kind),
+                escape_json(&rec.first_discoverer),
+            ));
+        }
+        out.push_str("]}}");
+        out
+    }
+}
+
+pub fn parse_mission_json(m: &json::Json) -> Option<Mission> {
+    let cid = m.get("commodity")?.as_str()?;
+    let commodity = Commodity::from_id(cid)?;
+    Some(Mission {
+        id: m.get("id")?.as_str()?.to_string(),
+        title: m.get("title")?.as_str()?.to_string(),
+        kind: m.get("kind").and_then(|v| v.as_str()).unwrap_or("kurye").to_string(),
+        origin_station_id: m.get("origin_station_id").and_then(|v| v.as_str()).unwrap_or("merkez_limani").to_string(),
+        target_station_id: m.get("target_station_id")?.as_str()?.to_string(),
+        target_system_id: m.get("target_system_id")?.as_str()?.to_string(),
+        target_station_name: m.get("target_station_name")?.as_str()?.to_string(),
+        commodity,
+        amount: m.get("amount")?.as_u64()? as u32,
+        reward: m.get("reward")?.as_i64()?,
+        time_remaining: m.get("time_remaining").and_then(|v| v.as_f64()).unwrap_or(300.0),
+        age_unclaimed: 0.0,
+        cargo_provided: m.get("cargo_provided").and_then(|v| v.as_bool()).unwrap_or(false),
+    })
+}
+
+/// Shared autopilot & warp state machine — used identically by WASM client AND authoritative server!
+pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt: f64) {
+    let mut ap = match pilot.autopilot.take() {
+        Some(a) => a,
+        None => return,
+    };
+
+    // Progressive fuel burn during autopilot & automatic cutoff when fuel runs out!
+    if !ap.fuel_paid && ap.fuel_cost > 0.0 {
+        let rem_t = ap.total_eta_sec.max(dt);
+        let burn = (ap.fuel_cost * (dt / rem_t)).min(ap.fuel_cost);
+        ap.fuel_cost = (ap.fuel_cost - burn).max(0.0);
+        pilot.fuel = (pilot.fuel - burn).max(0.0);
+    }
+    if pilot.fuel <= 0.01 {
+        pilot.fuel = 0.0;
+        pilot.vel = Vec3::ZERO;
+        pilot.warp_intensity = 0.0;
+        pilot.last_notice = "YAKIT TÜKENDİ! Otopilot otomatik olarak durduruldu. Acil ikmal çağırın.".into();
+        return;
+    }
+
+    ap.stage_timer += dt;
+    ap.total_eta_sec = (ap.total_eta_sec - dt).max(0.0);
+    let spec = pilot.ship.spec();
+    let needs_warp = ap.target_system_id != pilot.system_id;
+
+    let target_pos_in_current = if !needs_warp {
+        if let Some(st_id) = &ap.target_station_id {
+            universe.find_station(st_id).map(|(_, s)| s.pos)
+        } else if let Some(b_id) = &ap.target_body_id {
+            universe.find_body(b_id).map(|(_, b)| b.pos)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    match ap.stage {
+        AutopilotStage::Aligning => {
+            if let Some(tpos) = target_pos_in_current {
+                let dir = tpos.sub(pilot.pos).norm();
+                pilot.basis.steer_toward(dir, spec.turn_rate * 1.8 * dt);
+            } else {
+                pilot.basis.steer_toward(Vec3::new(0.15, 0.08, 1.0).norm(), spec.turn_rate * 1.6 * dt);
+            }
+            pilot.vel = pilot.vel.scale((-2.0 * dt).exp());
+            pilot.warp_intensity = 0.0;
+            if ap.stage_timer >= ap.stage_duration {
+                ap.stage_timer = 0.0;
+                if needs_warp {
+                    ap.stage = AutopilotStage::WarpCharging;
+                    ap.stage_duration = 3.0;
+                    pilot.last_notice = format!("Warp motoru yükleniyor: {}...", ap.target_name);
+                } else {
+                    ap.stage = AutopilotStage::Cruising;
+                    ap.stage_duration = 0.0;
+                    pilot.last_notice = format!("Otopilot seyirde: {}", ap.target_name);
+                }
+            }
+        }
+        AutopilotStage::WarpCharging => {
+            let p = (ap.stage_timer / ap.stage_duration).clamp(0.0, 1.0);
+            pilot.warp_intensity = p * 0.65;
+            pilot.vel = pilot.basis.forward.scale(140.0 + p * 320.0);
+            pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+            if ap.stage_timer >= ap.stage_duration {
+                ap.stage = AutopilotStage::WarpTransit;
+                ap.stage_timer = 0.0;
+                ap.stage_duration = 3.4;
+                pilot.last_notice = format!("WARP SIÇRAMASI: {} rotasında...", ap.target_name);
+            }
+        }
+        AutopilotStage::WarpTransit => {
+            pilot.warp_intensity = 1.0;
+            pilot.vel = pilot.basis.forward.scale(2400.0);
+            if ap.stage_timer >= ap.stage_duration {
+                // Multi-hop support: pop next intermediate system or jump directly to target_system_id!
+                let next_sys = if !ap.remaining_hops.is_empty() {
+                    ap.remaining_hops.remove(0)
+                } else {
+                    ap.target_system_id.clone()
+                };
+                pilot.system_id = next_sys.clone();
+                pilot.exploration.visited_systems.insert(pilot.system_id.clone());
+                let is_final_system = pilot.system_id == ap.target_system_id;
+                let (tpos, drop_offset) = if is_final_system {
+                    if let Some(st_id) = &ap.target_station_id {
+                        universe.find_station(st_id).map(|(_, s)| (s.pos, 1850.0)).unwrap_or((Vec3::new(0.0, 0.0, 2200.0), 1850.0))
+                    } else if let Some(b_id) = &ap.target_body_id {
+                        universe.find_body(b_id).map(|(_, b)| (b.pos, b.radius + 1850.0)).unwrap_or((Vec3::new(0.0, 0.0, 2200.0), 1850.0))
+                    } else {
+                        universe
+                            .system(&pilot.system_id)
+                            .and_then(|s| s.stations.first())
+                            .map(|s| (s.pos, 1850.0))
+                            .unwrap_or((Vec3::new(0.0, 0.0, 2200.0), 1850.0))
+                    }
+                } else {
+                    universe
+                        .system(&pilot.system_id)
+                        .and_then(|s| s.stations.first())
+                        .map(|s| (s.pos, 1850.0))
+                        .unwrap_or((Vec3::new(0.0, 0.0, 2200.0), 1850.0))
+                };
+                pilot.pos = tpos.add(Vec3::new(0.0, 45.0, -drop_offset));
+                pilot.basis = Basis::from_forward(tpos.sub(pilot.pos).norm());
+                pilot.vel = pilot.basis.forward.scale(spec.max_speed * 0.9);
+                ap.stage = AutopilotStage::WarpArrival;
+                ap.stage_timer = 0.0;
+                ap.stage_duration = 1.6;
+                if is_final_system {
+                    pilot.last_notice = format!("Hedef sisteme varıldı: {}", ap.target_name);
+                } else {
+                    let sys_name = universe.system(&pilot.system_id).map(|s| s.name.as_str()).unwrap_or(&pilot.system_id);
+                    pilot.last_notice = format!("Ara geçiş tamamlandı ({}). Sonraki sıçrama hazırlanıyor...", sys_name);
+                }
+            }
+        }
+        AutopilotStage::WarpArrival => {
+            let p = (ap.stage_timer / ap.stage_duration).clamp(0.0, 1.0);
+            pilot.warp_intensity = (1.0 - p).max(0.0);
+            if let Some(tpos) = target_pos_in_current {
+                pilot.basis.steer_toward(tpos.sub(pilot.pos).norm(), spec.turn_rate * 2.0 * dt);
+            }
+            pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+            if ap.stage_timer >= ap.stage_duration {
+                pilot.warp_intensity = 0.0;
+                if pilot.system_id != ap.target_system_id {
+                    // Continue multi-hop chain automatically!
+                    ap.stage = AutopilotStage::Aligning;
+                    ap.stage_timer = 0.0;
+                    ap.stage_duration = 1.4;
+                } else if ap.target_station_id.is_some() || ap.target_body_id.is_some() {
+                    ap.stage = AutopilotStage::Cruising;
+                    ap.stage_timer = 0.0;
+                } else {
+                    pilot.vel = Vec3::ZERO;
+                    pilot.last_notice = format!("{} sistemine ulaşıldı.", ap.target_name);
+                    return;
+                }
+            }
+        }
+        AutopilotStage::Cruising => {
+            pilot.warp_intensity = 0.0;
+            let tpos = match target_pos_in_current {
+                Some(p) => p,
+                None => {
+                    pilot.vel = Vec3::ZERO;
+                    return;
+                }
+            };
+            let delta = tpos.sub(pilot.pos);
+            let dist = delta.len();
+            let dir = delta.norm();
+            pilot.basis.steer_toward(dir, spec.turn_rate * 2.2 * dt);
+
+            let stop_dist = if ap.target_station_id.is_some() {
+                480.0
+            } else if let Some(b_id) = &ap.target_body_id {
+                universe
+                    .find_body(b_id)
+                    .map(|(_, b)| b.radius + 950.0)
+                    .unwrap_or(680.0)
+            } else {
+                680.0
+            };
+
+            if dist <= stop_dist {
+                if ap.target_station_id.is_some() {
+                    ap.stage = AutopilotStage::Docking;
+                    ap.stage_timer = 0.0;
+                    ap.stage_duration = 2.0;
+                    pilot.last_notice = format!("{} istasyonuna yanaşılıyor...", ap.target_name);
+                } else {
+                    pilot.vel = Vec3::ZERO;
+                    pilot.last_notice = format!("{} hedefine ulaşıldı.", ap.target_name);
+                    return;
+                }
+            } else {
+                let cruise_speed = (spec.max_speed * 1.15).min((dist - stop_dist + 180.0) * 0.9);
+                let desired_vel = dir.scale(cruise_speed.max(95.0));
+                pilot.vel = pilot.vel.lerp(desired_vel, (dt * 3.0).min(1.0));
+                pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+            }
+        }
+        AutopilotStage::Docking => {
+            pilot.warp_intensity = 0.0;
+            if let Some(st_id) = &ap.target_station_id {
+                if let Some((_sys, st)) = universe.find_station(st_id) {
+                    let dir = st.pos.sub(pilot.pos).norm();
+                    pilot.basis.steer_toward(dir, spec.turn_rate * 2.0 * dt);
+                    pilot.vel = dir.scale(65.0);
+                    pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+                }
+            }
+            if ap.stage_timer >= ap.stage_duration {
+                pilot.docked_station_id = ap.target_station_id.clone();
+                pilot.vel = Vec3::ZERO;
+                pilot.last_notice = format!("{} istasyonuna başarıyla yanaşıldı.", ap.target_name);
+                return;
+            }
+        }
+    }
+
+    pilot.autopilot = Some(ap);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn free_flight_moves_and_damps() {
+        let mut sim = Simulation::new();
+        let start_z = sim.pilot.pos.z;
+        sim.set_input(1.0, 0.0, 0.0, 0.0, 0.0);
+        for _ in 0..30 {
+            sim.step(0.05);
+        }
+        assert!(sim.pilot.pos.z > start_z + 100.0);
+        let speed_before = sim.pilot.vel.len();
+        sim.set_input(0.0, 0.0, 0.0, 0.0, 0.0);
+        for _ in 0..40 {
+            sim.step(0.05);
+        }
+        assert!(sim.pilot.vel.len() < speed_before * 0.15);
+    }
+
+    #[test]
+    fn starter_courier_mission_profits_after_refuel_and_allows_upgrade() {
+        let mut sim = Simulation::new();
+        let start_credits = sim.pilot.credits;
+        assert_eq!(sim.pilot.active_missions.len(), 1);
+
+        // Autopilot to Yörünge Pazarı -> auto delivers starter courier mission!
+        sim.start_autopilot("merkez", Some("yorunge_pazari"), None).unwrap();
+        for _ in 0..400 {
+            sim.step(0.1);
+            if sim.pilot.docked_station_id.as_deref() == Some("yorunge_pazari") {
+                break;
+            }
+        }
+        assert_eq!(sim.pilot.docked_station_id.as_deref(), Some("yorunge_pazari"));
+        assert!(sim.pilot.active_missions.is_empty(), "Starter mission should auto-deliver");
+        sim.refuel().unwrap();
+        assert!(
+            sim.pilot.credits > start_credits + 450,
+            "Should make solid profit after fuel cost: start={}, now={}",
+            start_credits,
+            sim.pilot.credits
+        );
+
+        // Return to Merkez Limanı and buy Cargo Upgrade
+        sim.start_autopilot("merkez", Some("merkez_limani"), None).unwrap();
+        for _ in 0..400 {
+            sim.step(0.1);
+            if sim.pilot.docked_station_id.as_deref() == Some("merkez_limani") {
+                break;
+            }
+        }
+        let cap_before = sim.pilot.ship.cargo_capacity();
+        sim.buy_upgrade("cargo").unwrap();
+        assert!(sim.pilot.ship.cargo_capacity() > cap_before);
+    }
+
+    #[test]
+    fn mining_and_npc_economy_cycle_work() {
+        let mut sim = Simulation::new();
+        // Move to Kuşak asteroid belt near asteroid 1
+        sim.pilot.system_id = "kusak".into();
+        let ast_pos = sim.universe.system("kusak").unwrap().asteroids[0].pos;
+        sim.pilot.pos = ast_pos.add(Vec3::new(0.0, 0.0, -300.0));
+        sim.pilot.cargo.clear();
+        sim.set_mining(true);
+        for _ in 0..60 {
+            sim.step(0.1);
+        }
+        assert!(sim.pilot.cargo_qty(Commodity::Cevher) >= 2, "Mining should extract ore");
+
+        // Advance economy 35s to verify NPC freighter spawns for unclaimed shortage
+        for _ in 0..350 {
+            sim.step(0.1);
+        }
+        assert!(!sim.economy.npcs.is_empty(), "NPC freighter should spawn for unclaimed shortage");
+    }
+
+    #[test]
+    fn asteroid_collision_prevents_clipping() {
+        let mut sim = Simulation::new();
+        sim.pilot.system_id = "kusak".into();
+        let ast = sim.universe.system("kusak").unwrap().asteroids[0].clone();
+        // Place ship right in front of asteroid and thrust directly into it
+        sim.pilot.pos = ast.pos.add(Vec3::new(0.0, 0.0, -(ast.radius + 40.0)));
+        sim.pilot.basis = Basis::identity();
+        sim.set_input(1.0, 0.0, 0.0, 0.0, 0.0);
+        for _ in 0..40 {
+            sim.step(0.05);
+            let dist = sim.pilot.pos.dist(ast.pos);
+            assert!(
+                dist >= ast.radius + 20.0,
+                "Ship clipped inside asteroid! dist={} < min={}",
+                dist,
+                ast.radius + 20.0
+            );
+        }
+    }
+
+    #[test]
+    fn station_and_planet_collisions_prevent_clipping() {
+        let mut sim = Simulation::new();
+        let st = sim.universe.system("merkez").unwrap().stations[0].clone();
+        // Thrust straight into Merkez Limanı
+        sim.pilot.pos = st.pos.add(Vec3::new(0.0, 0.0, -(st.radius * 1.38 + 50.0)));
+        sim.pilot.basis = Basis::identity();
+        sim.set_input(1.0, 0.0, 0.0, 0.0, 0.0);
+        for _ in 0..50 {
+            sim.step(0.05);
+            let dist = sim.pilot.pos.dist(st.pos);
+            assert!(
+                dist >= st.radius * 1.38 + 20.0,
+                "Ship clipped inside spaceport! dist={} < min={}",
+                dist,
+                st.radius * 1.38 + 20.0
+            );
+        }
+
+        // Thrust straight into Anayurt planet
+        let pl = sim.universe.system("merkez").unwrap().bodies[1].clone();
+        sim.pilot.pos = pl.pos.add(Vec3::new(0.0, 0.0, -(pl.radius + 190.0)));
+        sim.pilot.vel = Vec3::ZERO;
+        sim.pilot.basis = Basis::identity();
+        for _ in 0..50 {
+            sim.step(0.05);
+            let dist = sim.pilot.pos.dist(pl.pos);
+            assert!(
+                dist >= pl.radius + 135.0,
+                "Ship clipped inside planet! dist={} < min={}",
+                dist,
+                pl.radius + 135.0
+            );
+        }
+    }
+
+    #[test]
+    fn autopilot_warns_on_low_fuel_and_stops_when_fuel_runs_out() {
+        let mut sim = Simulation::new();
+        sim.pilot.system_id = "sinir".into();
+        sim.pilot.pos = Vec3::new(0.0, 0.0, 2300.0);
+        sim.pilot.fuel = 10.0;
+
+        let p = preview_route(
+            &sim.universe,
+            &sim.pilot.system_id,
+            sim.pilot.pos,
+            &sim.pilot.ship,
+            sim.pilot.fuel,
+            "sinir",
+            None,
+            Some("sinir_yildizi"),
+        );
+        assert!(p.can_start, "Should allow starting with low-fuel warning");
+        assert!(p.low_fuel_warning.is_some(), "Should warn when fuel is insufficient for route");
+
+        sim.start_autopilot("sinir", None, Some("sinir_yildizi")).unwrap();
+        assert!(sim.pilot.autopilot.is_some());
+        for _ in 0..400 {
+            sim.step(0.1);
+            if sim.pilot.autopilot.is_none() {
+                break;
+            }
+        }
+        assert!(sim.pilot.autopilot.is_none(), "Autopilot must stop automatically when fuel runs out");
+        assert!(sim.pilot.fuel <= 0.01, "Fuel should be depleted");
+    }
+}

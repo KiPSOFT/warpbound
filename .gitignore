@@ -1,0 +1,14 @@
+/data/
+/target/
+.wrangler/
+node_modules/
+.env
+.env.*
+.dev.vars*
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.key
+.DS_Store
+/web/yorunge.wasm

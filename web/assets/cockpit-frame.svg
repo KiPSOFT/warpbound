@@ -1,0 +1,179 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="none">
+  <defs>
+    <!-- Realistic Brushed Titanium Surface Grain -->
+    <filter id="metalGrain" x="0%" y="0%" width="100%" height="100%">
+      <feTurbulence type="fractalNoise" baseFrequency="0.65 0.04" numOctaves="3" result="noise"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 0.75  0 0 0 0 0.82  0 0 0 0 0.92  0 0 0 0.065 0" in="noise" result="grain"/>
+      <feComposite in="grain" in2="SourceGraphic" operator="atop"/>
+    </filter>
+
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="dropShadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#000000" flood-opacity="0.82"/>
+    </filter>
+
+    <!-- Multi-stop Anodized Titanium & Composite Gradients -->
+    <linearGradient id="topArch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0c1018"/>
+      <stop offset="35%" stop-color="#222c3d"/>
+      <stop offset="72%" stop-color="#3a4a63"/>
+      <stop offset="88%" stop-color="#18202e"/>
+      <stop offset="100%" stop-color="#080b12"/>
+    </linearGradient>
+
+    <linearGradient id="pillarLeft" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#070a10"/>
+      <stop offset="28%" stop-color="#18202e"/>
+      <stop offset="62%" stop-color="#2c394f"/>
+      <stop offset="82%" stop-color="#4e6180"/>
+      <stop offset="93%" stop-color="#1b2434"/>
+      <stop offset="100%" stop-color="#06090f"/>
+    </linearGradient>
+
+    <linearGradient id="pillarRight" x1="1" y1="0" x2="0" y2="0">
+      <stop offset="0%" stop-color="#070a10"/>
+      <stop offset="28%" stop-color="#18202e"/>
+      <stop offset="62%" stop-color="#2c394f"/>
+      <stop offset="82%" stop-color="#4e6180"/>
+      <stop offset="93%" stop-color="#1b2434"/>
+      <stop offset="100%" stop-color="#06090f"/>
+    </linearGradient>
+
+    <linearGradient id="dashSurface" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#485a78"/>
+      <stop offset="4%" stop-color="#253042"/>
+      <stop offset="18%" stop-color="#141b28"/>
+      <stop offset="55%" stop-color="#0d121c"/>
+      <stop offset="100%" stop-color="#05070c"/>
+    </linearGradient>
+
+    <linearGradient id="glassEdge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9ee8ff" stop-opacity="0.22"/>
+      <stop offset="12%" stop-color="#7ccfff" stop-opacity="0.05"/>
+      <stop offset="40%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="85%" stop-color="#5ce1e6" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#5ce1e6" stop-opacity="0.14"/>
+    </linearGradient>
+
+    <linearGradient id="glassGlint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.055"/>
+      <stop offset="22%" stop-color="#bfeaff" stop-opacity="0.015"/>
+      <stop offset="45%" stop-color="#000000" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="cyanRail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#5ce1e6" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#5ce1e6" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#5ce1e6" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="amberRail" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffaa55" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#ffaa55" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#ffaa55" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle Canopy Corner Glass Glint (keeps deep space pitch-black!) -->
+  <polygon points="140,26 580,26 320,260 90,260" fill="url(#glassGlint)" opacity="0.45"/>
+
+  <!-- Double-Pane Canopy Rubber Gasket & Inner Glass Rim -->
+  <path d="M 135,0 Q 94,45 72,490 Q 64,740 105,882 L 1815,882 Q 1856,740 1848,490 Q 1826,45 1785,0"
+        fill="none" stroke="#080c14" stroke-width="14"/>
+  <path d="M 139,0 Q 98,45 76,490 Q 68,740 109,878 L 1811,878 Q 1852,740 1844,490 Q 1822,45 1781,0"
+        fill="none" stroke="#7dd8f5" stroke-width="1.5" opacity="0.35"/>
+
+  <!-- Realistic Overhead Canopy Visor & Sensor Housing -->
+  <g filter="url(#dropShadow)">
+    <path d="M 0,0 L 1920,0 L 1920,58 Q 1580,32 1350,36 L 1280,24 L 640,24 L 570,36 Q 340,32 0,58 Z"
+          fill="url(#topArch)" filter="url(#metalGrain)" stroke="#5b7094" stroke-width="1.5"/>
+    <!-- Recessed Overhead Warning / Telemetry LEDs -->
+    <g filter="url(#softGlow)">
+      <rect x="665" y="14" width="64" height="5" rx="2.5" fill="#ffaa55"/>
+      <rect x="740" y="14" width="32" height="5" rx="2.5" fill="#9fa8ff"/>
+      <rect x="1148" y="14" width="32" height="5" rx="2.5" fill="#9fa8ff"/>
+      <rect x="1191" y="14" width="64" height="5" rx="2.5" fill="#5ce1e6"/>
+    </g>
+    <!-- Overhead Structural Bolts -->
+    <g fill="#6b80a6" stroke="#111722" stroke-width="1">
+      <circle cx="595" cy="24" r="3.5"/>
+      <circle cx="1325" cy="24" r="3.5"/>
+      <circle cx="430" cy="28" r="3"/>
+      <circle cx="1490" cy="28" r="3"/>
+    </g>
+  </g>
+
+  <!-- Left Sculpted Brushed-Titanium Canopy Pillar -->
+  <g filter="url(#dropShadow)">
+    <path d="M 0,0 L 146,0 Q 96,46 74,490 Q 64,742 108,892 L 0,1080 Z"
+          fill="url(#pillarLeft)" filter="url(#metalGrain)" stroke="#5f769c" stroke-width="1.5"/>
+    <!-- Machined Panel Seams -->
+    <path d="M 0,210 L 89,224 M 0,490 L 74,490 M 0,745 L 84,736" stroke="#080c12" stroke-width="2.5"/>
+    <path d="M 0,212 L 89,226 M 0,492 L 74,492 M 0,747 L 84,738" stroke="#6f87b0" stroke-width="1" opacity="0.45"/>
+    <!-- Hydraulic Canopy Lock Latch -->
+    <rect x="44" y="340" width="22" height="68" rx="4" fill="#121824" stroke="#53688a" stroke-width="1.5"/>
+    <rect x="51" y="352" width="8" height="44" rx="2" fill="#2c3b54"/>
+    <!-- Glowing Recessed Warp Conduit Strip -->
+    <path d="M 48,165 Q 38,245 42,320" fill="none" stroke="#5ce1e6" stroke-width="3.5" stroke-linecap="round" filter="url(#softGlow)" opacity="0.82"/>
+    <path d="M 44,430 Q 40,560 52,705" fill="none" stroke="#5ce1e6" stroke-width="3.5" stroke-linecap="round" filter="url(#softGlow)" opacity="0.82"/>
+    <path d="M 28,455 Q 25,560 35,685" fill="none" stroke="#ffaa55" stroke-width="2" stroke-linecap="round" opacity="0.65"/>
+  </g>
+
+  <!-- Right Sculpted Brushed-Titanium Canopy Pillar -->
+  <g filter="url(#dropShadow)">
+    <path d="M 1920,0 L 1774,0 Q 1824,46 1846,490 Q 1856,742 1812,892 L 1920,1080 Z"
+          fill="url(#pillarRight)" filter="url(#metalGrain)" stroke="#5f769c" stroke-width="1.5"/>
+    <!-- Machined Panel Seams -->
+    <path d="M 1920,210 L 1831,224 M 1920,490 L 1846,490 M 1920,745 L 1836,736" stroke="#080c12" stroke-width="2.5"/>
+    <path d="M 1920,212 L 1831,226 M 1920,492 L 1846,492 M 1920,747 L 1836,738" stroke="#6f87b0" stroke-width="1" opacity="0.45"/>
+    <!-- Hydraulic Canopy Lock Latch -->
+    <rect x="1854" y="340" width="22" height="68" rx="4" fill="#121824" stroke="#53688a" stroke-width="1.5"/>
+    <rect x="1861" y="352" width="8" height="44" rx="2" fill="#2c3b54"/>
+    <!-- Glowing Recessed Warp Conduit Strip -->
+    <path d="M 1872,165 Q 1882,245 1878,320" fill="none" stroke="#5ce1e6" stroke-width="3.5" stroke-linecap="round" filter="url(#softGlow)" opacity="0.82"/>
+    <path d="M 1876,430 Q 1880,560 1868,705" fill="none" stroke="#5ce1e6" stroke-width="3.5" stroke-linecap="round" filter="url(#softGlow)" opacity="0.82"/>
+    <path d="M 1892,455 Q 1895,560 1885,685" fill="none" stroke="#9fa8ff" stroke-width="2" stroke-linecap="round" opacity="0.65"/>
+  </g>
+
+  <!-- Realistic Lower Curved Helm Dashboard Cowl & Tactile Console Bezel -->
+  <g filter="url(#dropShadow)">
+    <path d="M 0,1080 L 0,886 Q 230,858 615,874 Q 775,834 960,832 Q 1145,834 1305,874 Q 1690,858 1920,886 L 1920,1080 Z"
+          fill="url(#dashSurface)" filter="url(#metalGrain)" stroke="#63799e" stroke-width="2"/>
+
+    <!-- Machined Top Glare-Shield Ridge -->
+    <path d="M 92,882 Q 320,864 612,878 Q 778,840 960,838 Q 1142,840 1308,878 Q 1600,864 1828,882"
+          fill="none" stroke="#89a3cc" stroke-width="1.5" opacity="0.55"/>
+
+    <!-- Luminous LCARS Accent Rails -->
+    <path d="M 145,882 Q 375,872 600,882" fill="none" stroke="url(#amberRail)" stroke-width="3.5" filter="url(#softGlow)"/>
+    <path d="M 1320,882 Q 1545,872 1775,882" fill="none" stroke="url(#amberRail)" stroke-width="3.5" filter="url(#softGlow)"/>
+    <path d="M 755,844 Q 960,835 1165,844" fill="none" stroke="url(#cyanRail)" stroke-width="4" filter="url(#softGlow)"/>
+
+    <!-- Recessed Physical Sub-Console Switches & Vents Flanking Radar -->
+    <g fill="#0a0f18" stroke="#394a66" stroke-width="1.2">
+      <rect x="612" y="892" width="112" height="58" rx="8"/>
+      <rect x="1196" y="892" width="112" height="58" rx="8"/>
+    </g>
+    <!-- Glowing Tactile LCARS Micro-Buttons on Left & Right Sub-Consoles -->
+    <g opacity="0.85">
+      <rect x="624" y="903" width="38" height="10" rx="4" fill="#9fa8ff"/>
+      <rect x="668" y="903" width="44" height="10" rx="4" fill="#ffaa55"/>
+      <rect x="624" y="920" width="54" height="8" rx="3" fill="#5ce1e6" opacity="0.7"/>
+      <rect x="684" y="920" width="28" height="8" rx="3" fill="#ffaa55" opacity="0.6"/>
+      <rect x="624" y="934" width="88" height="6" rx="3" fill="#2c3d59"/>
+
+      <rect x="1208" y="903" width="44" height="10" rx="4" fill="#ffaa55"/>
+      <rect x="1258" y="903" width="38" height="10" rx="4" fill="#5ce1e6"/>
+      <rect x="1208" y="920" width="28" height="8" rx="3" fill="#9fa8ff" opacity="0.7"/>
+      <rect x="1242" y="920" width="54" height="8" rx="3" fill="#ffaa55" opacity="0.65"/>
+      <rect x="1208" y="934" width="88" height="6" rx="3" fill="#2c3d59"/>
+    </g>
+  </g>
+</svg>

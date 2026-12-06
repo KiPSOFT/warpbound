@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="sphere"><circle cx="256" cy="256" r="244"/></clipPath>
+    <radialGradient id="rock" cx="38%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#d47a52"/>
+      <stop offset="50%" stop-color="#9e492b"/>
+      <stop offset="100%" stop-color="#4a1d11"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#sphere)">
+    <circle cx="256" cy="256" r="244" fill="url(#rock)"/>
+    <!-- Iron Oxide Strata & Rift Canyons -->
+    <path d="M 0,155 Q 160,125 320,170 Q 430,195 512,150 L 512,205 Q 420,245 305,215 Q 150,175 0,205 Z" fill="#7c331c" opacity="0.65"/>
+    <path d="M 0,290 Q 175,260 335,310 Q 440,335 512,295 L 512,350 Q 425,385 315,352 Q 165,310 0,335 Z" fill="#632615" opacity="0.6"/>
+    <!-- Great Tectonic Scar -->
+    <path d="M 95,245 Q 185,220 285,248 Q 365,270 420,242" fill="none" stroke="#3d140a" stroke-width="14" stroke-linecap="round" opacity="0.72"/>
+    <path d="M 98,242 Q 185,217 285,245 Q 365,267 420,239" fill="none" stroke="#e5976e" stroke-width="3" stroke-linecap="round" opacity="0.5"/>
+    <!-- Volcanic Basins -->
+    <circle cx="165" cy="145" r="34" fill="#7d321c" stroke="#c96f48" stroke-width="3" opacity="0.7"/>
+    <circle cx="355" cy="365" r="42" fill="#692816" stroke="#b8603c" stroke-width="3" opacity="0.65"/>
+    <circle cx="385" cy="175" r="22" fill="#78301a" stroke="#d17c54" stroke-width="2.5" opacity="0.6"/>
+  </g>
+</svg>

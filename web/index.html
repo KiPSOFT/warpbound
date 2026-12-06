@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>WARPBOUND — Uzay Simülasyonu</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="viewport">
+    <canvas id="space-bg-canvas"></canvas>
+    <canvas id="space3d-canvas"></canvas>
+    <canvas id="cockpit-canvas"></canvas>
+
+    <!-- Top Cockpit Telemetry Strip -->
+    <header id="top-bar">
+      <div class="brand-chip">
+        <span class="dot"></span>
+        <span class="title" data-i18n="brand_title">WARPBOUND</span>
+        <span id="hud-system" class="system-name">Merkez Sistemi</span>
+      </div>
+      <div class="compass-box">
+        <span id="hud-heading">YÖN 000°</span>
+        <span class="sep">|</span>
+        <span id="hud-pitch">EĞİM +00°</span>
+        <span class="sep">|</span>
+        <span id="hud-status" class="status-pill">SERBEST UÇUŞ</span>
+      </div>
+      <div class="top-actions">
+        <button id="btn-cam" class="hud-btn" data-i18n-title="btn_cam_title" title="Kokpit / Dış Kamera (V)">🎥 Kamera <kbd>V</kbd></button>
+        <button id="btn-lang" class="hud-btn" data-i18n-title="btn_lang_title" title="Dili değiştir (TR / EN)">🌐 EN</button>
+        <button id="btn-audio" class="hud-btn" data-i18n-title="btn_audio_title" title="Ses efektlerini aç/kapat">🔊 Ses</button>
+        <button id="mp-status-badge" class="mp-badge offline" title="Hesap Giriş / Kayıt">Misafir · Giriş / Kayıt</button>
+        <button id="btn-nav" class="hud-btn primary" data-i18n-html="btn_nav_html" data-i18n-title="btn_nav_title" title="Seyrüsefer ekranını aç (M)">Seyrüsefer <kbd>M</kbd></button>
+      </div>
+    </header>
+
+    <!-- Transient Cockpit Notice Banner -->
+    <div id="notice-bar" class="notice-bar"></div>
+    <!-- Global Universe Event Broadcast Banner -->
+    <div id="global-banner" class="global-banner hidden"></div>
+
+    <!-- Active Mission Tracker HUD (Top-Left inside canopy) -->
+    <aside id="mission-hud" class="mission-hud">
+      <div class="mh-header">
+        <span class="mh-title" data-i18n="mh_title">AKTİF GÖREV</span>
+        <span id="mh-extra" class="mh-extra"></span>
+      </div>
+      <div id="mh-body" class="mh-body"></div>
+    </aside>
+
+    <!-- Contextual Flight Action Bar (Dock / Undock / Cancel Autopilot / Mine / Scan) -->
+    <div id="context-actions" class="context-actions">
+      <button id="btn-dock" class="hud-btn accent hidden" data-i18n-html="ctx_dock_html">İstasyona Yanaş <kbd>F</kbd></button>
+      <button id="btn-undock" class="hud-btn accent hidden" data-i18n="ctx_undock">İstasyondan Ayrıl</button>
+      <button id="btn-mine" class="hud-btn primary hidden" data-i18n-html="ctx_mine_html">Maden Lazeri <kbd>Boşluk</kbd></button>
+      <button id="btn-scan" class="hud-btn accent hidden" data-i18n-html="ctx_scan_html">Cismi Tara <kbd>T</kbd></button>
+      <button id="btn-cancel-ap" class="hud-btn warn hidden" data-i18n="ctx_cancel_ap">Otopilotu İptal Et</button>
+    </div>
+
+    <!-- Red Out-of-Fuel Emergency Alert & Confirmation Card -->
+    <div id="fuel-alert-banner" class="fuel-alert-banner hidden" role="alert">
+      <div class="fuel-alert-title" data-i18n="fuel_alert_title">⚠ ACİL DURUM: YAKIT TÜKENDİ!</div>
+      <div id="fuel-alert-desc" class="fuel-alert-desc">Acil ikmal servisi çağırabilirsiniz.</div>
+      <button id="btn-emergency-refuel" class="hud-btn warn fuel-alert-btn">Acil İkmal Servisi Çağır</button>
+    </div>
+
+    <!-- Bottom Full-Width Physical Aerospace Cockpit Dashboard -->
+    <footer id="cockpit-console" class="cockpit-deck">
+      <!-- Angled Metallic Glare-Shield Brow with Raised Center Hump -->
+      <div class="glare-shield" aria-hidden="true">
+        <div class="glare-glow"></div>
+      </div>
+
+      <div class="deck-bar">
+        <div class="deck-grid">
+          <!-- Left MFD: Glowing Tactical Flight Display -->
+          <section class="mfd-bezel left-mfd">
+            <div class="mfd-screen">
+              <div class="mfd-topbar">
+                <span class="mfd-tag" data-i18n="panel_left_header">İMPULS VE KÖPRÜ KONTROLÜ</span>
+                <span id="hud-target" class="mfd-target truncate">Merkez Limanı</span>
+              </div>
+              <canvas id="gauge-flight-canvas" width="316" height="104"></canvas>
+              <div id="hud-ap-box" class="ap-box hidden">
+                <span id="hud-ap-stage">Seyir</span>
+                <span id="hud-ap-eta" class="mono">0s</span>
+              </div>
+            </div>
+            <div class="mfd-softkeys" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <span id="hud-speed" class="sr-only">0 m/s</span>
+            <div class="sr-only"><div id="bar-speed"></div></div>
+          </section>
+
+          <!-- Center Avionics Stack: Red Glowing Annunciator Matrix + Holographic Radar -->
+          <section class="center-stack">
+            <div class="annunciator-panel">
+              <div class="ann-cell on-cyan" id="ann-free">FLY</div>
+              <div class="ann-cell" id="ann-auto">AUTO</div>
+              <div class="ann-cell" id="ann-warp">WARP</div>
+              <div class="ann-cell" id="ann-boost">BST</div>
+              <div class="ann-cell" id="ann-mine">MINE</div>
+              <div class="ann-cell" id="ann-scan">SCAN</div>
+              <div class="ann-cell" id="ann-dock">DOCK</div>
+              <div class="ann-cell" id="ann-fuel">FUEL</div>
+            </div>
+            <div class="radar-bezel">
+              <canvas id="radar-canvas" width="210" height="102"></canvas>
+              <div class="radar-label" data-i18n="radar_label">ALT-UZAY SENSÖR DİZİSİ · 15 KM</div>
+            </div>
+          </section>
+
+          <!-- Right MFD: Glowing Engineering & Core Display -->
+          <section class="mfd-bezel right-mfd">
+            <div class="mfd-screen">
+              <div class="mfd-topbar">
+                <span id="hud-ship" class="mfd-tag truncate">Kırlangıç M-1</span>
+                <span class="mfd-target mono">
+                  <span id="hud-cargo">4/12t</span> · <span id="hud-warp">10.5 IY</span> · <span id="hud-credits" class="led-amber">1.200 Kr</span>
+                </span>
+              </div>
+              <canvas id="gauge-ship-canvas" width="316" height="104"></canvas>
+            </div>
+            <div class="mfd-softkeys" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <span id="hud-fuel" class="sr-only">100 / 100</span>
+            <div class="sr-only"><div id="bar-fuel"></div></div>
+          </section>
+        </div>
+      </div>
+    </footer>
+
+    <!-- Mobile Touch Flight Pad (shown on touch / narrow screens) -->
+    <div id="touch-controls" class="touch-controls" aria-label="Dokunmatik uçuş kontrolleri">
+      <button class="touch-btn up" data-axis="fwd" data-val="1">▲</button>
+      <div class="touch-mid">
+        <button class="touch-btn left" data-axis="strafe" data-val="-1">◀</button>
+        <button class="touch-btn down" data-axis="fwd" data-val="-1">▼</button>
+        <button class="touch-btn right" data-axis="strafe" data-val="1">▶</button>
+      </div>
+    </div>
+
+    <!-- Separate Seyrüsefer (Navigation & Station Services) Overlay -->
+    <div id="nav-modal" class="nav-modal hidden" role="dialog" aria-modal="true" aria-label="Seyrüsefer Ekranı">
+      <div class="nav-window">
+        <div class="nav-header">
+          <div>
+            <h2 data-i18n="nav_title">SEYRÜSEFER MERKEZİ</h2>
+            <div id="nav-subtitle" class="nav-subtitle">Merkez Sistemi · Serbest Uçuş</div>
+          </div>
+          <button id="btn-nav-close" class="hud-btn" data-i18n-html="nav_close_html">Kokpite Dön <kbd>Esc</kbd></button>
+        </div>
+
+        <nav class="nav-tabs" id="nav-tabs">
+          <button class="tab-btn active" data-tab="system" data-i18n="tab_system">Sistem Haritası</button>
+          <button class="tab-btn" data-tab="starmap" data-i18n="tab_starmap">Yıldız Haritası</button>
+          <button class="tab-btn" data-tab="missions" data-i18n="tab_missions">Görevler</button>
+          <button class="tab-btn" data-tab="trade" data-i18n="tab_trade">Ticaret</button>
+          <button class="tab-btn" data-tab="shipyard" data-i18n="tab_shipyard">Tersane</button>
+          <button class="tab-btn" data-tab="exploration" data-i18n="tab_exploration">Keşif</button>
+          <button class="tab-btn" data-tab="refuel" data-i18n="tab_refuel">İkmal</button>
+          <button class="tab-btn" data-tab="comms" data-i18n="tab_comms">İletişim & Evren</button>
+        </nav>
+
+        <div id="nav-toast" class="nav-toast hidden"></div>
+
+        <div class="nav-body">
+          <!-- Tab: System Map -->
+          <section id="tab-system" class="tab-panel active">
+            <div class="split-grid">
+              <div class="map-card">
+                <canvas id="system-map-canvas" width="460" height="340"></canvas>
+                <div class="map-caption" data-i18n="cap_system_map">Mevcut sistemdeki istasyonlar ve gök cisimleri</div>
+              </div>
+              <div class="list-card">
+                <h3 data-i18n="hdr_system_targets">Sistem Hedefleri</h3>
+                <div id="system-targets-list" class="item-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab: Star Map -->
+          <section id="tab-starmap" class="tab-panel">
+            <div class="split-grid">
+              <div class="map-card">
+                <canvas id="star-map-canvas" width="460" height="340"></canvas>
+                <div class="map-caption" data-i18n="cap_star_map">Yıldız sistemleri ve warp koridorları</div>
+              </div>
+              <div class="list-card">
+                <h3 data-i18n="hdr_star_systems">Yıldız Sistemleri</h3>
+                <div id="starmap-systems-list" class="item-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab: Missions -->
+          <section id="tab-missions" class="tab-panel">
+            <div class="split-grid">
+              <div class="list-card">
+                <h3 data-i18n="hdr_active_missions">Aktif Görevleriniz</h3>
+                <div id="active-missions-list" class="item-list"></div>
+              </div>
+              <div class="list-card">
+                <h3 data-i18n="hdr_board_missions">İstasyon Görev Panosu (Stok İhtiyaçları)</h3>
+                <div id="board-missions-list" class="item-list"></div>
+              </div>
+            </div>
+            <div class="list-card" style="margin-top:14px;">
+              <h3 data-i18n="hdr_completed_missions">Tamamlanan Görevler (Evren Kaydı)</h3>
+              <div id="completed-missions-list" class="item-list" style="max-height:170px;"></div>
+            </div>
+          </section>
+
+          <!-- Tab: Trade -->
+          <section id="tab-trade" class="tab-panel">
+            <div class="service-card" style="margin-bottom:14px;">
+              <div class="metric-row">
+                <h3 style="margin:0;" data-i18n="hdr_cargo_hold">Ambar Durumu</h3>
+                <span id="trade-cargo-summary" class="mono amber-txt">0 / 12 t</span>
+              </div>
+              <div id="cargo-chips" class="chip-row"></div>
+            </div>
+            <div class="service-card">
+              <div class="metric-row" style="margin-bottom:10px;">
+                <h3 style="margin:0;" data-i18n="hdr_station_market">İstasyon Pazarı</h3>
+                <span id="trade-station-label" class="meta" data-i18n="lbl_dock_required">Yanaşma gerekli</span>
+              </div>
+              <div id="market-list" class="item-list"></div>
+            </div>
+          </section>
+
+          <!-- Tab: Shipyard -->
+          <section id="tab-shipyard" class="tab-panel">
+            <div class="split-grid">
+              <div class="list-card">
+                <h3 data-i18n="hdr_ship_upgrades">Gemi Yükseltmeleri</h3>
+                <div id="upgrades-list" class="item-list"></div>
+              </div>
+              <div class="list-card">
+                <h3 data-i18n="hdr_shipyard_ships">Tersane Gemileri (4 Sınıf)</h3>
+                <div id="ships-list" class="item-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab: Exploration & Universe Expansion -->
+          <section id="tab-exploration" class="tab-panel">
+            <div class="split-grid" style="margin-bottom:14px;">
+              <div class="service-card">
+                <h3 data-i18n="hdr_exp_personal">Kişisel Keşif</h3>
+                <div class="metric-row">
+                  <span class="label" data-i18n="lbl_exp_personal_sub">Ziyaret Edilen Sistem · Taranan Cisim · Rota</span>
+                  <strong id="exp-personal-val" class="mono amber-txt">1 / 14 (%7.1)</strong>
+                </div>
+                <div class="bar-track"><div id="exp-personal-bar" class="bar-fill amber"></div></div>
+              </div>
+              <div class="service-card">
+                <h3 data-i18n="hdr_exp_shared">Ortak Evren Keşfi</h3>
+                <div class="metric-row">
+                  <span class="label" data-i18n="lbl_exp_shared_sub">Araştırma İstasyonlarına Teslim Edilen</span>
+                  <strong id="exp-shared-val" class="mono" style="color:var(--cyan);">0 / 10 (%0.0)</strong>
+                </div>
+                <div class="bar-track"><div id="exp-shared-bar" class="bar-fill cyan"></div></div>
+              </div>
+            </div>
+            <div class="meta" id="exp-expansion-note" data-i18n="exp_expansion_note" style="margin-bottom:12px;">
+              Not: Evrene yeni yıldız sistemleri ve sektörler eklendikçe toplam keşif sayısı otomatik olarak artar.
+            </div>
+            <div class="split-grid">
+              <div class="list-card">
+                <div class="metric-row" style="margin-bottom:8px;">
+                  <h3 style="margin:0;" data-i18n="hdr_pending_exp">Gemideki Tarama Verileri</h3>
+                  <button id="btn-deliver-exp" class="hud-btn primary btn-sm" data-i18n="btn_deliver_exp" disabled>Verileri Teslim Et</button>
+                </div>
+                <div id="pending-exp-list" class="item-list"></div>
+              </div>
+              <div class="list-card">
+                <h3 data-i18n="hdr_shared_exp">Ortak Keşif Kayıtları (İlk Keşfedenler)</h3>
+                <div id="shared-exp-list" class="item-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Tab: Refuel -->
+          <section id="tab-refuel" class="tab-panel">
+            <div class="service-card">
+              <h3 data-i18n="hdr_refuel">Yakıt İkmali</h3>
+              <p id="refuel-status-text">İstasyon ikmal hattı durumu yükleniyor...</p>
+              <div class="refuel-stats">
+                <div><span data-i18n="lbl_current_fuel">Mevcut Yakıt</span><strong id="refuel-current">100 / 100</strong></div>
+                <div><span data-i18n="lbl_credits">Kredi</span><strong id="refuel-credits">1.200 Kr</strong></div>
+              </div>
+              <button id="btn-refuel" class="hud-btn primary" data-i18n="btn_refuel">Depoyu Doldur</button>
+            </div>
+          </section>
+
+          <!-- Tab: Comms & Persistent Multiplayer -->
+          <section id="tab-comms" class="tab-panel">
+            <div class="service-card" style="margin-bottom:14px;">
+              <div class="metric-row" style="align-items:center;gap:12px;">
+                <div>
+                  <h3 style="margin:0 0 4px 0;" data-i18n="hdr_account">Pilot Hesabı & Ortak Evren</h3>
+                  <div id="auth-status" class="meta">Sunucu kontrol ediliyor...</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-shrink:0;">
+                  <button id="btn-comms-open-auth" class="hud-btn primary btn-sm" data-i18n="btn_open_auth">Giriş Yap / Kayıt Ol</button>
+                  <button id="btn-comms-logout" class="hud-btn warn btn-sm hidden" data-i18n="btn_logout">Çıkış Yap</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="split-grid">
+              <div class="list-card">
+                <h3 data-i18n="hdr_station_chat">Liman Kanalı & Yanaşmış Pilotlar</h3>
+                <div id="docked-pilots-list" class="chip-row" style="margin-bottom:10px;"></div>
+                <div id="station-chat-log" class="chat-log"></div>
+                <div class="chat-input-row">
+                  <input id="station-chat-input" class="hud-input" type="text" data-i18n-placeholder="ph_station_chat" placeholder="Liman kanalına yaz..." maxlength="240" />
+                  <button id="btn-station-send" class="hud-btn primary btn-sm" data-i18n="btn_send">Gönder</button>
+                </div>
+              </div>
+
+              <div class="list-card">
+                <h3 data-i18n="hdr_dm_chat">Radar Özel Mesaj (Sensör Menzili)</h3>
+                <div id="nearby-pilots-list" class="item-list" style="max-height:110px;margin-bottom:10px;"></div>
+                <div id="direct-chat-log" class="chat-log"></div>
+                <div class="chat-input-row">
+                  <input id="dm-target-input" class="hud-input" type="text" data-i18n-placeholder="ph_dm_target" placeholder="Hedef Pilot" style="max-width:125px;" />
+                  <input id="dm-text-input" class="hud-input" type="text" data-i18n-placeholder="ph_dm_text" placeholder="Özel mesaj yaz..." maxlength="240" />
+                  <button id="btn-dm-send" class="hud-btn accent btn-sm" data-i18n="btn_dm_send">İlet</button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Shared Autopilot Route Preview & Confirmation Footer -->
+        <div id="route-preview-bar" class="route-preview-bar hidden">
+          <div class="route-info">
+            <div class="route-title" id="rp-title" data-i18n="rp_title_default">Hedef Seçildi</div>
+            <div class="route-meta" id="rp-meta">Süre: -- · Yakıt: --</div>
+            <div class="route-error hidden" id="rp-error"></div>
+          </div>
+          <div class="route-actions">
+            <button id="btn-rp-cancel" class="hud-btn" data-i18n="btn_cancel">Vazgeç</button>
+            <button id="btn-rp-confirm" class="hud-btn primary" data-i18n="btn_confirm_ap">Otopilotu Başlat</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pilot Registration & Login Modal -->
+    <div id="auth-modal" class="auth-modal hidden" role="dialog" aria-modal="true" aria-label="Pilot Hesabı">
+      <div class="auth-window">
+        <div class="auth-header">
+          <div>
+            <h2 data-i18n="auth_title">PİLOT HESABI</h2>
+            <div class="auth-subtitle" data-i18n="auth_subtitle">Anonim oynayın veya hesabınızla bulut veritabanına senkron olun</div>
+          </div>
+          <button id="btn-auth-close" class="hud-btn btn-sm" title="Kapat (Esc)">✕</button>
+        </div>
+
+        <div id="auth-tabs" class="auth-tabs">
+          <button class="auth-tab-btn active" data-auth-tab="register" data-i18n="auth_tab_register">Kayıt Ol</button>
+          <button class="auth-tab-btn" data-auth-tab="login" data-i18n="auth_tab_login">Giriş Yap</button>
+        </div>
+
+        <!-- Register Form (Name + Email + Password) -->
+        <form id="auth-panel-register" class="auth-form" autocomplete="on">
+          <label class="auth-label">
+            <span data-i18n="auth_lbl_name">İsim (Pilot Adı)</span>
+            <input id="reg-name" class="hud-input" type="text" data-i18n-placeholder="auth_ph_name" placeholder="Örn: Kaptan Kaya" minlength="2" maxlength="24" required />
+          </label>
+          <label class="auth-label">
+            <span data-i18n="auth_lbl_email">E-posta</span>
+            <input id="reg-email" class="hud-input" type="email" data-i18n-placeholder="auth_ph_email" placeholder="pilot@warpbound.space" maxlength="96" required />
+          </label>
+          <label class="auth-label">
+            <span data-i18n="auth_lbl_pass">Şifre</span>
+            <input id="reg-pass" class="hud-input" type="password" data-i18n-placeholder="auth_ph_pass_reg" placeholder="En az 4 karakter" minlength="4" maxlength="64" required />
+          </label>
+          <div class="auth-hint" data-i18n="auth_reg_hint">
+            Anonim olarak oynadığınız yerel ilerlemeniz kayıt olduğunuzda otomatik olarak hesabınıza (DB) aktarılır.
+          </div>
+          <button id="btn-do-register" type="submit" class="hud-btn primary auth-submit" data-i18n="auth_btn_register">Kayıt Ol ve İlerlemeyi Aktar</button>
+        </form>
+
+        <!-- Login Form (Email + Password) -->
+        <form id="auth-panel-login" class="auth-form hidden" autocomplete="on">
+          <label class="auth-label">
+            <span data-i18n="auth_lbl_email">E-posta</span>
+            <input id="login-email" class="hud-input" type="email" data-i18n-placeholder="auth_ph_email" placeholder="pilot@warpbound.space" maxlength="96" required />
+          </label>
+          <label class="auth-label">
+            <span data-i18n="auth_lbl_pass">Şifre</span>
+            <input id="login-pass" class="hud-input" type="password" data-i18n-placeholder="auth_ph_pass_login" placeholder="Şifreniz" minlength="4" maxlength="64" required />
+          </label>
+          <button id="btn-do-login" type="submit" class="hud-btn primary auth-submit" data-i18n="auth_btn_login">Giriş Yap</button>
+        </form>
+
+        <!-- Logged-In Account Summary -->
+        <div id="auth-panel-account" class="auth-form hidden">
+          <div class="auth-account-card">
+            <div class="metric-row"><span class="label" data-i18n="auth_lbl_pilot">PİLOT</span><strong id="acc-name" class="amber-txt">-</strong></div>
+            <div class="metric-row"><span class="label" data-i18n="auth_lbl_email">E-POSTA</span><strong id="acc-email">-</strong></div>
+            <div class="metric-row"><span class="label" data-i18n="auth_lbl_sync">SENKRON</span><strong style="color:var(--cyan);" data-i18n="auth_sync_active">Veritabanı Aktif (SQLite)</strong></div>
+          </div>
+          <button id="btn-do-logout" type="button" class="hud-btn warn auth-submit" data-i18n="auth_btn_logout">Çıkış Yap (Misafir Moduna Dön)</button>
+        </div>
+
+        <div id="auth-modal-msg" class="auth-msg hidden"></div>
+
+        <div class="auth-footer">
+          <button id="btn-auth-guest" type="button" class="hud-btn btn-sm" data-i18n="auth_btn_guest">Misafir Olarak Devam Et (Yerel Kayıt)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="i18n.js"></script>
+  <script src="audio.js"></script>
+  <script src="space3d.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

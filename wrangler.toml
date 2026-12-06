@@ -1,0 +1,17 @@
+name = "warpbound"
+main = "cloudflare/worker.js"
+compatibility_date = "2025-02-01"
+
+[assets]
+directory = "./web"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# 1. Veritabanı oluştur: npx wrangler d1 create warpbound-db
+# 2. Çıkan database_id değerini aşağıya yapıştır:
+# 3. Şemayı yükle: npx wrangler d1 execute warpbound-db --remote --file=cloudflare/schema.sql
+# 4. Yayına al: npx wrangler deploy
+[[d1_databases]]
+binding = "DB"
+database_name = "warpbound-db"
+database_id = "1af64f51-370e-4201-a020-d64869d81f10"

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="sphere"><circle cx="256" cy="256" r="244"/></clipPath>
+    <radialGradient id="lunar" cx="38%" cy="35%" r="72%">
+      <stop offset="0%" stop-color="#b8b2a8"/>
+      <stop offset="55%" stop-color="#857f76"/>
+      <stop offset="100%" stop-color="#45413c"/>
+    </radialGradient>
+  </defs>
+  <g clip-path="url(#sphere)">
+    <circle cx="256" cy="256" r="244" fill="url(#lunar)"/>
+    <!-- Basalt Maria -->
+    <ellipse cx="185" cy="185" rx="92" ry="64" fill="#635e57" opacity="0.55" transform="rotate(-18 185 185)"/>
+    <ellipse cx="330" cy="310" rx="84" ry="56" fill="#5e5952" opacity="0.5" transform="rotate(14 330 310)"/>
+    <!-- Shaded Craters -->
+    <g>
+      <circle cx="155" cy="285" r="36" fill="#6e6860" stroke="#c7c1b6" stroke-width="3" opacity="0.8"/>
+      <circle cx="335" cy="160" r="44" fill="#68625a" stroke="#bfb9ae" stroke-width="3.5" opacity="0.78"/>
+      <circle cx="260" cy="370" r="28" fill="#666059" stroke="#bab4aa" stroke-width="2.5" opacity="0.75"/>
+      <circle cx="245" cy="120" r="19" fill="#6e6860" stroke="#ccc6bc" stroke-width="2" opacity="0.75"/>
+      <circle cx="395" cy="255" r="24" fill="#635e57" stroke="#b5afa4" stroke-width="2" opacity="0.72"/>
+      <circle cx="120" cy="160" r="20" fill="#6b655e" stroke="#c4beb4" stroke-width="2" opacity="0.7"/>
+    </g>
+  </g>
+</svg>

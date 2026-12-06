@@ -1,0 +1,40 @@
+name: Verify and deploy
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          cargo test --locked
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release -p yorunge-wasm --target wasm32-unknown-unknown
+          for file in web/*.js cloudflare/worker.js; do node --input-type=module --check < "$file"; done
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    concurrency: production-deploy
+    environment: production
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          rustup target add wasm32-unknown-unknown
+          cargo build --locked --release -p yorunge-wasm --target wasm32-unknown-unknown
+          cp target/wasm32-unknown-unknown/release/yorunge_wasm.wasm web/yorunge.wasm
+          npm install --prefix "$RUNNER_TEMP/cli" wrangler@4.171.0
+      - name: Deploy Worker and static assets
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: '"$RUNNER_TEMP/cli/node_modules/.bin/wrangler" deploy'

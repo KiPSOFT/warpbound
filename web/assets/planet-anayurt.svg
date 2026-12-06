@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <clipPath id="sphere"><circle cx="256" cy="256" r="244"/></clipPath>
+    <radialGradient id="ocean" cx="38%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#4da8df"/>
+      <stop offset="50%" stop-color="#23669e"/>
+      <stop offset="100%" stop-color="#0d2c4f"/>
+    </radialGradient>
+    <linearGradient id="land1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#68b078"/>
+      <stop offset="55%" stop-color="#3f7d58"/>
+      <stop offset="100%" stop-color="#7c8f54"/>
+    </linearGradient>
+    <linearGradient id="desert" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#c9b07d"/>
+      <stop offset="100%" stop-color="#8b7a52"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#sphere)">
+    <circle cx="256" cy="256" r="244" fill="url(#ocean)"/>
+    <!-- Stylized Continents -->
+    <path d="M 70,175 Q 130,120 205,148 Q 250,165 240,220 Q 210,270 155,285 Q 98,295 75,245 Z" fill="url(#land1)" opacity="0.92"/>
+    <path d="M 145,180 Q 185,165 210,195 Q 190,230 150,220 Z" fill="url(#desert)" opacity="0.55"/>
+    <path d="M 275,110 Q 365,95 430,155 Q 465,210 420,275 Q 360,315 305,270 Q 268,235 288,185 Q 255,140 275,110 Z" fill="url(#land1)" opacity="0.9"/>
+    <path d="M 330,150 Q 390,145 412,192 Q 380,235 330,215 Z" fill="url(#desert)" opacity="0.48"/>
+    <path d="M 165,330 Q 240,315 310,360 Q 335,415 265,445 Q 190,450 150,395 Z" fill="url(#land1)" opacity="0.88"/>
+    <!-- Polar Ice Caps -->
+    <ellipse cx="256" cy="24" rx="155" ry="38" fill="#e6f4ff" opacity="0.85"/>
+    <ellipse cx="256" cy="490" rx="140" ry="34" fill="#d9eeff" opacity="0.78"/>
+    <!-- Swirling Cloud Bands -->
+    <g fill="#ffffff" opacity="0.34">
+      <path d="M 10,130 Q 140,95 290,135 Q 410,165 505,120 L 505,145 Q 395,190 275,155 Q 135,120 10,152 Z"/>
+      <path d="M 15,250 Q 170,220 320,260 Q 430,285 505,245 L 505,272 Q 420,312 300,282 Q 160,248 15,276 Z"/>
+      <path d="M 25,355 Q 185,330 335,375 Q 445,395 500,360 L 500,382 Q 435,416 320,394 Q 175,355 25,378 Z"/>
+    </g>
+    <g fill="#ffffff" opacity="0.22">
+      <ellipse cx="195" cy="215" rx="68" ry="16" transform="rotate(-12 195 215)"/>
+      <ellipse cx="365" cy="310" rx="82" ry="18" transform="rotate(9 365 310)"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,448 @@
+use std::collections::BTreeMap;
+use crate::math::Vec3;
+use crate::universe::Universe;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Commodity {
+    Cevher,
+    Metal,
+    Gida,
+    Teknoloji,
+    YakitHucresi,
+    Tibbi,
+}
+
+impl Commodity {
+    pub fn all() -> &'static [Commodity] {
+        &[
+            Commodity::Cevher,
+            Commodity::Metal,
+            Commodity::Gida,
+            Commodity::Teknoloji,
+            Commodity::YakitHucresi,
+            Commodity::Tibbi,
+        ]
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Commodity::Cevher => "cevher",
+            Commodity::Metal => "metal",
+            Commodity::Gida => "gida",
+            Commodity::Teknoloji => "teknoloji",
+            Commodity::YakitHucresi => "yakit_hucresi",
+            Commodity::Tibbi => "tibbi",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Commodity> {
+        match id {
+            "cevher" => Some(Commodity::Cevher),
+            "metal" => Some(Commodity::Metal),
+            "gida" => Some(Commodity::Gida),
+            "teknoloji" => Some(Commodity::Teknoloji),
+            "yakit_hucresi" => Some(Commodity::YakitHucresi),
+            "tibbi" => Some(Commodity::Tibbi),
+            _ => None,
+        }
+    }
+
+    pub fn name_tr(self) -> &'static str {
+        match self {
+            Commodity::Cevher => "Ham Cevher",
+            Commodity::Metal => "İşlenmiş Metal",
+            Commodity::Gida => "Gıda Erzakı",
+            Commodity::Teknoloji => "Teknoloji Modülü",
+            Commodity::YakitHucresi => "Yakıt Hücresi",
+            Commodity::Tibbi => "Tıbbi Malzeme",
+        }
+    }
+
+    pub fn base_price(self) -> i64 {
+        match self {
+            Commodity::Cevher => 48,
+            Commodity::Metal => 95,
+            Commodity::Gida => 42,
+            Commodity::Teknoloji => 165,
+            Commodity::YakitHucresi => 68,
+            Commodity::Tibbi => 115,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MarketSlot {
+    pub commodity: Commodity,
+    pub stock: f64,
+    pub target_stock: f64,
+    pub production_per_sec: f64,
+    pub consumption_per_sec: f64,
+}
+
+impl MarketSlot {
+    /// Price player pays to BUY from station
+    pub fn buy_price(&self) -> i64 {
+        let ratio = (self.stock / self.target_stock.max(1.0)).clamp(0.05, 2.0);
+        let mult = (1.58 - ratio * 0.55).clamp(0.65, 1.70);
+        ((self.commodity.base_price() as f64) * mult * 1.04).round().max(10.0) as i64
+    }
+
+    /// Price player receives when SELLING to station
+    pub fn sell_price(&self) -> i64 {
+        let ratio = (self.stock / self.target_stock.max(1.0)).clamp(0.05, 2.0);
+        let mult = (1.58 - ratio * 0.55).clamp(0.62, 1.65);
+        ((self.commodity.base_price() as f64) * mult * 0.96).round().max(8.0) as i64
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StationMarket {
+    pub station_id: String,
+    pub slots: Vec<MarketSlot>,
+}
+
+impl StationMarket {
+    pub fn slot(&self, c: Commodity) -> Option<&MarketSlot> {
+        self.slots.iter().find(|s| s.commodity == c)
+    }
+
+    pub fn slot_mut(&mut self, c: Commodity) -> Option<&mut MarketSlot> {
+        self.slots.iter_mut().find(|s| s.commodity == c)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Mission {
+    pub id: String,
+    pub title: String,
+    pub kind: String, // "kurye" | "nakliye" | "maden"
+    pub origin_station_id: String,
+    pub target_station_id: String,
+    pub target_system_id: String,
+    pub target_station_name: String,
+    pub commodity: Commodity,
+    pub amount: u32,
+    pub reward: i64,
+    pub time_remaining: f64,
+    pub age_unclaimed: f64,
+    pub cargo_provided: bool, // true for courier jobs where cargo is handed to pilot on accept
+}
+
+#[derive(Clone, Debug)]
+pub struct NpcShip {
+    pub id: String,
+    pub name: String,
+    pub ship_name: String,
+    pub system_id: String,
+    pub pos: Vec3,
+    pub target_station_id: String,
+    pub target_pos: Vec3,
+    pub commodity: Commodity,
+    pub amount: u32,
+    pub speed: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct EconomyState {
+    pub markets: BTreeMap<String, StationMarket>,
+    pub board_missions: Vec<Mission>,
+    pub npcs: Vec<NpcShip>,
+    pub next_mission_seq: u64,
+    pub next_npc_seq: u64,
+    pub tick_accum: f64,
+}
+
+impl EconomyState {
+    pub fn new(universe: &Universe) -> Self {
+        let mut markets = BTreeMap::new();
+
+        // Helper to build a station market
+        let make_slot = |c: Commodity, stock: f64, target: f64, prod: f64, cons: f64| MarketSlot {
+            commodity: c,
+            stock,
+            target_stock: target,
+            production_per_sec: prod,
+            consumption_per_sec: cons,
+        };
+
+        // Merkez Limanı: produces Gıda, Teknoloji, Tıbbi; consumes İşlenmiş Metal
+        markets.insert(
+            "merkez_limani".into(),
+            StationMarket {
+                station_id: "merkez_limani".into(),
+                slots: vec![
+                    make_slot(Commodity::Gida, 140.0, 120.0, 0.28, 0.06),
+                    make_slot(Commodity::Teknoloji, 85.0, 75.0, 0.14, 0.04),
+                    make_slot(Commodity::Tibbi, 95.0, 80.0, 0.16, 0.04),
+                    make_slot(Commodity::Metal, 42.0, 100.0, 0.0, 0.24),
+                    make_slot(Commodity::YakitHucresi, 65.0, 90.0, 0.04, 0.12),
+                    make_slot(Commodity::Cevher, 30.0, 50.0, 0.0, 0.04),
+                ],
+            },
+        );
+
+        // Yörünge Pazarı: consumes Gıda, Tıbbi, Yakıt Hücresi; buys/sells broadly
+        markets.insert(
+            "yorunge_pazari".into(),
+            StationMarket {
+                station_id: "yorunge_pazari".into(),
+                slots: vec![
+                    make_slot(Commodity::Gida, 36.0, 80.0, 0.0, 0.20),
+                    make_slot(Commodity::Tibbi, 24.0, 65.0, 0.0, 0.15),
+                    make_slot(Commodity::YakitHucresi, 38.0, 75.0, 0.0, 0.14),
+                    make_slot(Commodity::Metal, 52.0, 70.0, 0.06, 0.08),
+                    make_slot(Commodity::Teknoloji, 44.0, 55.0, 0.05, 0.07),
+                    make_slot(Commodity::Cevher, 20.0, 40.0, 0.0, 0.02),
+                ],
+            },
+        );
+
+        // Kuşak Rafinerisi: consumes Ham Cevher & Gıda; produces İşlenmiş Metal & Yakıt Hücresi
+        markets.insert(
+            "kusak_rafinerisi".into(),
+            StationMarket {
+                station_id: "kusak_rafinerisi".into(),
+                slots: vec![
+                    make_slot(Commodity::Cevher, 32.0, 130.0, 0.0, 0.35),
+                    make_slot(Commodity::Metal, 155.0, 120.0, 0.32, 0.05),
+                    make_slot(Commodity::YakitHucresi, 135.0, 100.0, 0.26, 0.04),
+                    make_slot(Commodity::Gida, 34.0, 85.0, 0.0, 0.18),
+                    make_slot(Commodity::Teknoloji, 28.0, 60.0, 0.0, 0.12),
+                    make_slot(Commodity::Tibbi, 30.0, 50.0, 0.0, 0.08),
+                ],
+            },
+        );
+
+        // Maden Karakolu: produces Ham Cevher; consumes Gıda, Teknoloji, Tıbbi
+        markets.insert(
+            "maden_karakolu".into(),
+            StationMarket {
+                station_id: "maden_karakolu".into(),
+                slots: vec![
+                    make_slot(Commodity::Cevher, 150.0, 110.0, 0.36, 0.04),
+                    make_slot(Commodity::Gida, 26.0, 70.0, 0.0, 0.16),
+                    make_slot(Commodity::Teknoloji, 20.0, 55.0, 0.0, 0.12),
+                    make_slot(Commodity::Tibbi, 18.0, 50.0, 0.0, 0.11),
+                    make_slot(Commodity::Metal, 40.0, 60.0, 0.0, 0.06),
+                    make_slot(Commodity::YakitHucresi, 45.0, 65.0, 0.04, 0.08),
+                ],
+            },
+        );
+
+        // Sınır Araştırma İstasyonu: produces Teknoloji & Tıbbi; consumes Metal, Gıda, Yakıt Hücresi
+        markets.insert(
+            "sinir_arastirma".into(),
+            StationMarket {
+                station_id: "sinir_arastirma".into(),
+                slots: vec![
+                    make_slot(Commodity::Teknoloji, 115.0, 85.0, 0.24, 0.04),
+                    make_slot(Commodity::Tibbi, 105.0, 80.0, 0.20, 0.04),
+                    make_slot(Commodity::Metal, 28.0, 75.0, 0.0, 0.16),
+                    make_slot(Commodity::Gida, 25.0, 70.0, 0.0, 0.15),
+                    make_slot(Commodity::YakitHucresi, 30.0, 80.0, 0.0, 0.18),
+                    make_slot(Commodity::Cevher, 20.0, 35.0, 0.0, 0.02),
+                ],
+            },
+        );
+
+        // Derin Maden Platformu (Karanlık Kuşak - active once unlocked)
+        markets.insert(
+            "derin_platform".into(),
+            StationMarket {
+                station_id: "derin_platform".into(),
+                slots: vec![
+                    make_slot(Commodity::Cevher, 190.0, 120.0, 0.45, 0.02),
+                    make_slot(Commodity::Gida, 20.0, 65.0, 0.0, 0.16),
+                    make_slot(Commodity::Teknoloji, 18.0, 55.0, 0.0, 0.14),
+                    make_slot(Commodity::Tibbi, 16.0, 50.0, 0.0, 0.12),
+                    make_slot(Commodity::Metal, 30.0, 50.0, 0.0, 0.06),
+                    make_slot(Commodity::YakitHucresi, 25.0, 70.0, 0.0, 0.15),
+                ],
+            },
+        );
+
+        let mut eco = Self {
+            markets,
+            board_missions: Vec::new(),
+            npcs: Vec::new(),
+            next_mission_seq: 100,
+            next_npc_seq: 1,
+            tick_accum: 0.0,
+        };
+        eco.refresh_shortage_missions(universe);
+        eco
+    }
+
+    pub fn starter_courier_mission() -> Mission {
+        Mission {
+            id: "gorev_ilk_kurye".into(),
+            title: "İlk Kurye Teslimatı: Yörünge Pazarı".into(),
+            kind: "kurye".into(),
+            origin_station_id: "merkez_limani".into(),
+            target_station_id: "yorunge_pazari".into(),
+            target_system_id: "merkez".into(),
+            target_station_name: "Yörünge Pazarı".into(),
+            commodity: Commodity::Tibbi,
+            amount: 4,
+            reward: 560,
+            time_remaining: 480.0,
+            age_unclaimed: 0.0,
+            cargo_provided: true,
+        }
+    }
+
+    pub fn step(&mut self, universe: &Universe, dt: f64) {
+        // 1. Update station production & consumption
+        for (st_id, market) in &mut self.markets {
+            // Skip locked systems
+            if let Some((sys, _)) = universe.find_station(st_id) {
+                if !sys.unlocked {
+                    continue;
+                }
+            }
+            for slot in &mut market.slots {
+                slot.stock = (slot.stock + (slot.production_per_sec - slot.consumption_per_sec) * dt)
+                    .clamp(4.0, slot.target_stock * 2.1);
+            }
+        }
+
+        // 2. Age board missions & expire old ones
+        for m in &mut self.board_missions {
+            m.time_remaining -= dt;
+            m.age_unclaimed += dt;
+        }
+        self.board_missions.retain(|m| m.time_remaining > 0.0);
+
+        // 3. Move NPC freighters and deliver cargo when they arrive
+        let mut delivered_indices = Vec::new();
+        for (idx, npc) in self.npcs.iter_mut().enumerate() {
+            let delta = npc.target_pos.sub(npc.pos);
+            let dist = delta.len();
+            if dist <= 320.0 {
+                delivered_indices.push(idx);
+            } else {
+                npc.pos = npc.pos.add(delta.norm().scale(npc.speed * dt));
+            }
+        }
+        for idx in delivered_indices.into_iter().rev() {
+            let npc = self.npcs.remove(idx);
+            if let Some(m) = self.markets.get_mut(&npc.target_station_id) {
+                if let Some(slot) = m.slot_mut(npc.commodity) {
+                    slot.stock = (slot.stock + npc.amount as f64).min(slot.target_stock * 1.8);
+                }
+            }
+        }
+
+        // 4. Periodically generate shortage missions & dispatch NPCs for unclaimed needs
+        self.tick_accum += dt;
+        if self.tick_accum >= 4.0 {
+            self.tick_accum = 0.0;
+            self.refresh_shortage_missions(universe);
+            self.dispatch_npcs_for_unclaimed(universe);
+        }
+    }
+
+    pub fn refresh_shortage_missions(&mut self, universe: &Universe) {
+        if self.board_missions.len() >= 10 {
+            return;
+        }
+        for sys in &universe.systems {
+            if !sys.unlocked {
+                continue;
+            }
+            for st in &sys.stations {
+                let market = match self.markets.get(&st.id) {
+                    Some(m) => m,
+                    None => continue,
+                };
+                for slot in &market.slots {
+                    if slot.consumption_per_sec <= 0.05 {
+                        continue;
+                    }
+                    let ratio = slot.stock / slot.target_stock.max(1.0);
+                    if ratio < 0.72 {
+                        let exists = self
+                            .board_missions
+                            .iter()
+                            .any(|m| m.target_station_id == st.id && m.commodity == slot.commodity);
+                        if exists || self.board_missions.len() >= 10 {
+                            continue;
+                        }
+                        self.next_mission_seq += 1;
+                        let is_ore = slot.commodity == Commodity::Cevher;
+                        let is_courier = !is_ore && self.next_mission_seq % 2 == 0;
+                        let amount = if is_courier {
+                            6
+                        } else if is_ore {
+                            16
+                        } else {
+                            20
+                        };
+                        let unit_val = slot.sell_price();
+                        let bonus = if is_courier { 320 } else { 480 };
+                        let reward = (amount as i64) * unit_val + bonus;
+                        let kind = if is_ore {
+                            "maden"
+                        } else if is_courier {
+                            "kurye"
+                        } else {
+                            "nakliye"
+                        };
+                        let title = if is_ore {
+                            format!("{} — {} Cevher İhtiyacı", st.name, amount)
+                        } else if is_courier {
+                            format!("{} — Acil {} Kuryesi", st.name, slot.commodity.name_tr())
+                        } else {
+                            format!("{} — {} Nakliye Sözleşmesi", st.name, slot.commodity.name_tr())
+                        };
+                        self.board_missions.push(Mission {
+                            id: format!("grv_{}", self.next_mission_seq),
+                            title,
+                            kind: kind.into(),
+                            origin_station_id: "merkez_limani".into(),
+                            target_station_id: st.id.clone(),
+                            target_system_id: sys.id.clone(),
+                            target_station_name: st.name.clone(),
+                            commodity: slot.commodity,
+                            amount,
+                            reward,
+                            time_remaining: 420.0,
+                            age_unclaimed: 0.0,
+                            cargo_provided: is_courier,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_npcs_for_unclaimed(&mut self, universe: &Universe) {
+        if self.npcs.len() >= 6 {
+            return;
+        }
+        for m in &mut self.board_missions {
+            if m.age_unclaimed >= 28.0 && self.npcs.len() < 6 {
+                // NPC fulfills part of the need so economy stays alive even with 0 players
+                m.age_unclaimed = 0.0;
+                if let Some((sys, st)) = universe.find_station(&m.target_station_id) {
+                    self.next_npc_seq += 1;
+                    let angle = (self.next_npc_seq as f64) * 1.7;
+                    let spawn_pos = st.pos.add(Vec3::new(angle.cos() * 4800.0, 140.0, angle.sin() * 4800.0));
+                    let partial_amt = (m.amount / 2).max(4);
+                    self.npcs.push(NpcShip {
+                        id: format!("npc_{}", self.next_npc_seq),
+                        name: format!("NPC Kervan-{:02}", self.next_npc_seq % 100),
+                        ship_name: "Kervan Y-4 (NPC)".into(),
+                        system_id: sys.id.clone(),
+                        pos: spawn_pos,
+                        target_station_id: st.id.clone(),
+                        target_pos: st.pos,
+                        commodity: m.commodity,
+                        amount: partial_amt,
+                        speed: 240.0,
+                    });
+                }
+            }
+        }
+    }
+}
