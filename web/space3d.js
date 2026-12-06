@@ -1089,29 +1089,33 @@
       b.addBox(0, -0.05, 0.96, 0.48, 0.30, 0.34, 0, gunmetal);
       b.addBox(0, -0.05, 1.12, 0.34, 0.18, 0.06, 0, cyan);
     } else if (kind === "research") {
-      // SINIR ARAŞTIRMA İSTASYONU: Regula I Science Core + Twin C-Rings & Blue-Violet Subspace Dish!
-      b.addLathe([
-        [0.01, -1.10, slate],
-        [0.04, -0.78, slate],
-        [0.22, -0.52, pearlWin],
-        [0.36, -0.24, pearlWin],
-        [0.38,  0.24, pearlWin],
-        [0.28,  0.48, pearl],
-        [0.14,  0.66, slate],
-        [0.03,  1.08, slate],
-        [0.01,  1.15, cyan],
-      ], 32, pearlWin);
-      // Open C-shaped outer flat science ring + inner habitat ring
-      b.addFlatRing(0.88, 1.14, 0.11, 44, pearlWin, 0.0, 0.42, Math.PI * 2 - 0.84);
-      b.addFlatRing(0.50, 0.68, 0.14, 36, pearlWin, 0.02);
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * Math.PI * 2 + 0.78;
-        b.addBox(Math.cos(a) * 0.64, 0.0, Math.sin(a) * 0.64, 0.98, 0.07, 0.09, -a, pearl);
+      // Long laboratory spine, exposed trusses, and two side-mounted radiator banks.
+      const frame = [0.22, 0.28, 0.34, 0.0];
+      const radiator = [0.17, 0.23, 0.29, 0.0];
+      b.addBox(0, 0, 0, 0.32, 0.24, 1.92, 0, frame);
+      b.addBox(0, 0.06, 0.48, 0.64, 0.40, 0.76, 0, pearl);
+      b.addBox(0, 0.15, 0.37, 0.48, 0.32, 0.58, 0, slate);
+      b.addBox(0, -0.02, -0.63, 0.58, 0.36, 0.68, 0, slate);
+      b.addBox(0, -0.03, 0.865, 0.42, 0.22, 0.04, 0, frame);
+      b.addBox(0, 0.08, 0.89, 0.42, 0.024, 0.028, 0, cyan);
+
+      for (const side of [-1, 1]) {
+        for (const z of [-0.49, 0.11]) {
+          b.addBox(side * 0.46, 0, z, 0.65, 0.11, 0.082, 0, slate);
+        }
+        b.addBox(side * 0.80, 0, -0.19, 0.33, 0.085, 0.79, 0, frame);
+        for (let fin = 0; fin < 7; fin++) {
+          b.addBox(side * 0.82, 0.06, -0.52 + fin * 0.11, 0.34, 0.065, 0.07, 0, radiator);
+        }
+        b.addBox(side * 0.27, 0.21, 0.52, 0.08, 0.032, 0.30, 0, violet);
+        b.addBox(side * 0.94, 0.07, 0.20, 0.055, 0.045, 0.06, 0, amber);
       }
-      // Concave Glowing Blue-Violet Subspace Deflector Dish on forward core
-      b.addSphere(0, 0.0, 0.40, 0.28, 0.28, 0.10, 22, slate);
-      b.addSphere(0, 0.0, 0.45, 0.23, 0.23, 0.06, 22, violet);
-      b.addSphere(0, 0.0, 0.50, 0.06, 0.06, 0.06, 12, cyan);
+
+      // Stepped sensor mast and a cylindrical antenna head.
+      b.addBox(0, 0.19, -0.56, 0.26, 0.16, 0.32, 0, pearl);
+      b.addCylinder(0, 0.33, -0.56, 0.065, 0.05, 0.23, 12, frame);
+      b.addCylinder(0, 0.46, -0.56, 0.17, 0.10, 0.08, 16, slate);
+      b.addCylinder(0, 0.51, -0.56, 0.055, 0.04, 0.04, 12, cyan);
     } else {
       // YÖRÜNGE PAZARI / MADEN KARAKOLU: Deep Space Nine (Terok Nor) Inspired 3-Pylon Docking Ring Spaceport!
       // Outer Docking Ring + Inner Habitat Ring + Central Ops Command Tower
