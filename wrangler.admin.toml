@@ -1,0 +1,14 @@
+# Isolated UNIVERSEA Admin Console Worker (separate domain, shared D1 warpbound-db)
+# Deploy: npx wrangler deploy -c wrangler.admin.toml
+# Secrets:
+#   npx wrangler secret put ADMIN_KEY -c wrangler.admin.toml
+#   npx wrangler secret put OPENROUTER_API_KEY -c wrangler.admin.toml
+
+name = "universea-council"
+main = "cloudflare/admin-worker.js"
+compatibility_date = "2025-02-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "warpbound-db"
+database_id = "1af64f51-370e-4201-a020-d64869d81f10"

@@ -1,0 +1,1201 @@
+// UNIVERSEA — WARPBOUND AI Game Master & Galactic Director (OpenRouter)
+// Autonomously generates missions & drafts newly discovered star systems;
+// queues major world decisions (events, economy shifts, stations, new systems) for Admin approval.
+
+export const DEFAULT_UNIVERSEA_MODEL = "google/gemini-2.5-flash";
+
+// System prompt is stored in D1 (universea_config.system_prompt) and configured via the Admin Console.
+export const DEFAULT_UNIVERSEA_PROMPT = "";
+
+const nowUnix = () => Math.floor(Date.now() / 1000);
+const slugify = (s) =>
+  String(s || "")
+    .toLowerCase()
+    .replace(/ğ/g, "g").replace(/ü/g, "u").replace(/ş/g, "s")
+    .replace(/ı/g, "i").replace(/ö/g, "o").replace(/ç/g, "c")
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 28) || `sys_${nowUnix() % 100000}`;
+
+function parseJsonSafe(str, fallback) {
+  if (!str) return fallback;
+  try { return JSON.parse(str); } catch { return fallback; }
+}
+
+function extractJsonObject(text) {
+  if (!text || typeof text !== "string") return null;
+  let s = text.trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) s = fence[1].trim();
+  const start = s.indexOf("{");
+  const end = s.lastIndexOf("}");
+  if (start === -1 || end === -1 || end <= start) return null;
+  try { return JSON.parse(s.slice(start, end + 1)); } catch { return null; }
+}
+
+export async function getUniverseaConfig(db) {
+  const rows = await db.prepare("SELECT key, value FROM universea_config").all().catch(() => ({ results: [] }));
+  const map = {};
+  for (const r of rows.results || []) map[r.key] = r.value;
+  return {
+    model: map.model || DEFAULT_UNIVERSEA_MODEL,
+    system_prompt: String(map.system_prompt || "").trim(),
+    daily_system_limit: Math.max(1, Math.min(20, parseInt(map.daily_system_limit || "2", 10) || 2)),
+    auto_approve_systems: map.auto_approve_systems === "1",
+    price_multiplier: Math.max(0.5, Math.min(2.5, parseFloat(map.price_multiplier || "1.0") || 1.0)),
+    reward_multiplier: Math.max(0.5, Math.min(3.0, parseFloat(map.reward_multiplier || "1.0") || 1.0)),
+    active_event: parseJsonSafe(map.active_event_json, null),
+    last_cron_unix: parseInt(map.last_cron_unix || "0", 10) || 0,
+  };
+}
+
+export async function setUniverseaConfig(db, updates) {
+  for (const [k, v] of Object.entries(updates)) {
+    if (v === undefined) continue;
+    await db.prepare("INSERT OR REPLACE INTO universea_config (key, value) VALUES (?1, ?2)")
+      .bind(k, String(v)).run();
+  }
+}
+
+export async function loadDynamicUniverse(db, baseWorld) {
+  const [sysRes, stRes] = await Promise.all([
+    db.prepare("SELECT * FROM dynamic_systems ORDER BY discovered_unix ASC").all().catch(() => ({ results: [] })),
+    db.prepare("SELECT * FROM dynamic_stations ORDER BY created_unix ASC").all().catch(() => ({ results: [] })),
+  ]);
+
+  const allSystems = { ...baseWorld.SYSTEMS };
+  const allStations = { ...baseWorld.STATIONS };
+  const allBodies = { ...baseWorld.BODIES };
+
+  const dynamicSystems = [];
+  for (const row of sysRes.results || []) {
+    const bodies = parseJsonSafe(row.bodies_json, []);
+    const stations = parseJsonSafe(row.stations_json, []);
+    const starMeta = bodies.find((b) => b && b.kind === "star") || {};
+    const ds = {
+      id: row.id,
+      name: row.name,
+      name_en: starMeta.system_name_en || row.name,
+      subtitle: row.subtitle || "Universea Keşif Sistemi",
+      subtitle_en: starMeta.system_subtitle_en || row.subtitle || "Universea Frontier System",
+      lore: row.lore || "",
+      lore_en: starMeta.system_lore_en || row.lore || "",
+      map_x: Number(row.map_x) || 28,
+      map_y: Number(row.map_y) || 0,
+      sun_color: row.sun_color || "#ffdca8",
+      parent_system_id: row.parent_system_id,
+      lane_id: row.lane_id,
+      distance_ly: Number(row.distance_ly) || 8.5,
+      discovered_by: row.discovered_by || "Universea",
+      discovered_unix: row.discovered_unix || 0,
+      bodies,
+      stations,
+    };
+    dynamicSystems.push(ds);
+    allSystems[ds.id] = { id: ds.id, name: ds.name, coords: [ds.map_x, ds.map_y], dynamic: true };
+    for (const b of bodies) {
+      if (b && b.id) {
+        allBodies[b.id] = {
+          id: b.id,
+          name: b.name || b.id,
+          system_id: ds.id,
+          pos: Array.isArray(b.pos) && b.pos.length === 3 ? b.pos : [0, 0, 12000],
+          radius: Number(b.radius) || 2000,
+          reward: Number(b.reward) || 450,
+          kind: b.kind === "anomaly" || b.kind === "route" ? "route" : "body",
+          lane_id: b.lane_id || null,
+          frontier_discovery: Boolean(b.frontier_discovery || b.kind === "anomaly" || b.kind === "route"),
+        };
+      }
+    }
+    for (const st of stations) {
+      if (st && st.id) {
+        allStations[st.id] = {
+          id: st.id,
+          name: st.name || st.id,
+          system_id: ds.id,
+          kind: st.kind || "outpost",
+          pos: Array.isArray(st.pos) && st.pos.length === 3 ? st.pos : [0, 0, 2400],
+          radius: Number(st.radius) || 220,
+          dock_r: Number(st.dock_r) || 580,
+          fuel_price: Number(st.fuel_price) || 2.1,
+          has_shipyard: Boolean(st.has_shipyard),
+          has_research: Boolean(st.has_research),
+        };
+      }
+    }
+  }
+
+  const dynamicStations = [];
+  for (const row of stRes.results || []) {
+    const st = {
+      id: row.id,
+      system_id: row.system_id,
+      name: row.name,
+      kind: row.kind || "outpost",
+      pos: [Number(row.pos_x) || 2600, Number(row.pos_y) || 120, Number(row.pos_z) || 3800],
+      radius: Number(row.radius) || 220,
+      dock_r: Number(row.dock_r) || 580,
+      fuel_price: Number(row.fuel_price) || 1.9,
+      has_shipyard: Boolean(row.has_shipyard),
+      has_research: Boolean(row.has_research),
+      description: row.description || "",
+    };
+    dynamicStations.push(st);
+    allStations[st.id] = st;
+  }
+
+  return { dynamicSystems, dynamicStations, allSystems, allStations, allBodies };
+}
+
+function fmtRelativeAge(tsUnix, now) {
+  const diff = Math.max(0, now - (Number(tsUnix) || now));
+  if (diff < 60) return "az önce";
+  if (diff < 3600) return `${Math.floor(diff / 60)} dk önce`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} sa önce`;
+  return `${Math.floor(diff / 86400)} gün önce`;
+}
+
+// Shared live galaxy memory injected into EVERY Universea LLM prompt:
+// approved events/decisions, Universea-opened systems/stations, and pilots' active/completed/board missions.
+export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, cfgIn = null) {
+  const now = nowUnix();
+  const cfg = cfgIn || await getUniverseaConfig(db);
+  const world = worldIn || await loadDynamicUniverse(db, baseWorld);
+
+  const [approvedRes, activePilotsRes, completedRes, boardRes] = await Promise.all([
+    db.prepare(
+      `SELECT kind, title, summary, payload_json, decided_unix, admin_note
+       FROM universea_proposals
+       WHERE status = 'approved'
+       ORDER BY COALESCE(decided_unix, created_unix) DESC
+       LIMIT 10`
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT pilot_name, system_id, docked_station_id, active_missions_json
+       FROM pilots
+       WHERE active_missions_json IS NOT NULL
+         AND active_missions_json != '[]'
+         AND active_missions_json != ''
+       ORDER BY last_seen_unix DESC
+       LIMIT 20`
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT pilot_name, title, kind, target_station_name, commodity_id, amount, reward, completed_unix
+       FROM completed_missions
+       ORDER BY completed_unix DESC
+       LIMIT 15`
+    ).all().catch(() => ({ results: [] })),
+    db.prepare(
+      `SELECT title, origin_station_id, target_station_id, commodity_id, amount, reward
+       FROM board_missions
+       ORDER BY updated_unix DESC
+       LIMIT 10`
+    ).all().catch(() => ({ results: [] })),
+  ]);
+
+  const lines = ["=== CANLI GALAKSİ HAFIZASI (UNIVERSEA BAĞLAMI) ==="];
+
+  // 1. Active Galactic Event
+  const ev = cfg.active_event;
+  if (ev && ev.title && (!ev.expires_unix || ev.expires_unix > now)) {
+    const remHrs = ev.expires_unix ? Math.max(0.1, (ev.expires_unix - now) / 3600).toFixed(1) : "?";
+    lines.push(`Aktif Galaktik Olay: ${ev.title} (kalan ~${remHrs} sa) — ${ev.summary || ""}`);
+  } else {
+    lines.push("Aktif Galaktik Olay: Yok");
+  }
+
+  // 2. Approved Events & Council Decisions
+  const approved = approvedRes.results || [];
+  if (approved.length > 0) {
+    lines.push("Onaylanan Son Olaylar & Konsey Kararları:");
+    for (const pr of approved) {
+      const p = parseJsonSafe(pr.payload_json, {});
+      const details = [];
+      if (p.commodity_shock?.commodity_id) {
+        details.push(`stok şoku: ${p.commodity_shock.commodity_id} ${p.commodity_shock.stock_delta > 0 ? "+" : ""}${p.commodity_shock.stock_delta}`);
+      }
+      if (typeof p.reward_multiplier === "number") details.push(`ödül çarpanı: ${p.reward_multiplier}x`);
+      if (typeof p.price_multiplier === "number") details.push(`fiyat çarpanı: ${p.price_multiplier}x`);
+      if (p.duration_hours) details.push(`süre: ${p.duration_hours} sa`);
+      const detailStr = details.length ? ` [${details.join(", ")}]` : "";
+      const ago = fmtRelativeAge(pr.decided_unix, now);
+      lines.push(`- [${pr.kind}] ${pr.title} (${ago})${detailStr}: ${String(pr.summary || "").slice(0, 140)}`);
+    }
+  } else {
+    lines.push("Onaylanan Son Olaylar & Konsey Kararları: Henüz onaylanan kayıt yok.");
+  }
+
+  // 3. Systems & Stations Opened by Universea
+  if (world.dynamicSystems.length > 0) {
+    lines.push("Universea'nın Açtığı Yıldız Sistemleri:");
+    for (const ds of world.dynamicSystems) {
+      const stNames = (ds.stations || []).map((s) => s.name).filter(Boolean).join(", ") || "istasyon yok";
+      const ago = ds.discovered_unix ? `, ${fmtRelativeAge(ds.discovered_unix, now)}` : "";
+      lines.push(`- ${ds.name} (${ds.id}) — bağlı sistem: ${ds.parent_system_id}, mesafe: ${ds.distance_ly} LY, kaşif: ${ds.discovered_by}${ago}, istasyonlar: ${stNames}`);
+    }
+  } else {
+    lines.push("Universea'nın Açtığı Yıldız Sistemleri: Henüz yeni sistem açılmadı (temel 4 sistem aktif).");
+  }
+
+  if (world.dynamicStations.length > 0) {
+    lines.push(
+      `Universea'nın İnşa Ettiği Ek İstasyonlar: ${world.dynamicStations
+        .map((st) => `${st.name} (${st.system_id}, ${st.kind})`)
+        .join(", ")}`
+    );
+  }
+
+  // 4. Pilots' Active (Taken) Missions
+  const activeMissionLines = [];
+  for (const row of activePilotsRes.results || []) {
+    const ms = parseJsonSafe(row.active_missions_json, []);
+    if (!Array.isArray(ms)) continue;
+    for (const m of ms) {
+      if (!m || !m.title) continue;
+      const remMin = typeof m.time_remaining === "number" ? `${Math.max(0, Math.ceil(m.time_remaining / 60))} dk` : "?";
+      const target = m.target_station_name || m.target_station_id || "?";
+      const comm = m.commodity || m.commodity_id || "?";
+      activeMissionLines.push(
+        `- ${row.pilot_name} (${row.system_id}): "${m.title}" → ${target} (${m.amount || "?"}t ${comm}, ${m.reward || "?"} GPL, kalan ${remMin})`
+      );
+      if (activeMissionLines.length >= 15) break;
+    }
+    if (activeMissionLines.length >= 15) break;
+  }
+  if (activeMissionLines.length > 0) {
+    lines.push("Pilotların Aldığı (Devam Eden) Görevler:");
+    lines.push(...activeMissionLines);
+  } else {
+    lines.push("Pilotların Aldığı (Devam Eden) Görevler: Şu an aktif görev yok.");
+  }
+
+  // 5. Pilots' Completed Missions
+  const completed = completedRes.results || [];
+  if (completed.length > 0) {
+    lines.push("Pilotların Bitirdiği Son Görevler:");
+    for (const cm of completed) {
+      const ago = fmtRelativeAge(cm.completed_unix, now);
+      lines.push(
+        `- ${cm.pilot_name}: "${cm.title}" → ${cm.target_station_name} (${cm.amount}t ${cm.commodity_id}, +${cm.reward} GPL, ${ago})`
+      );
+    }
+  } else {
+    lines.push("Pilotların Bitirdiği Son Görevler: Henüz tamamlanan görev yok.");
+  }
+
+  // 6. Current Open Board Missions (to avoid duplicates)
+  const board = boardRes.results || [];
+  if (board.length > 0) {
+    lines.push(
+      `Panodaki Mevcut Açık Görevler (${board.length}): ${board
+        .map((b) => `"${b.title}" (${b.origin_station_id}→${b.target_station_id}, ${b.amount}t ${b.commodity_id})`)
+        .join(" | ")}`
+    );
+  }
+
+  lines.push("=== CANLI GALAKSİ HAFIZASI SONU ===");
+  return lines.join("\n");
+}
+
+export async function callOpenRouter(env, db, { trigger, systemPrompt, userPrompt, model }) {
+  const now = nowUnix();
+  const apiKey = env && env.OPENROUTER_API_KEY ? String(env.OPENROUTER_API_KEY).trim() : "";
+  if (!apiKey) {
+    await db.prepare(
+      "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+    ).bind(trigger, model, userPrompt.slice(0, 240), "fallback_used", "OPENROUTER_API_KEY not configured", now).run().catch(() => {});
+    return { ok: false, fallback: true, error: "OPENROUTER_API_KEY tanımlı değil (yerel yedek üretici kullanıldı)." };
+  }
+  const sysPrompt = String(systemPrompt || "").trim();
+  if (!sysPrompt) {
+    await db.prepare(
+      "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+    ).bind(trigger, model, userPrompt.slice(0, 240), "fallback_used", "system_prompt missing in DB (universea_config)", now).run().catch(() => {});
+    return { ok: false, fallback: true, error: "system_prompt veritabanında (universea_config) tanımlı değil (yerel yedek üretici kullanıldı)." };
+  }
+
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+        "HTTP-Referer": "https://warpbound.newkipsoftware.workers.dev",
+        "X-Title": "WARPBOUND - Universea AI Director",
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0.85,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+      }),
+    });
+    const rawText = await res.text();
+    if (!res.ok) {
+      const errMsg = `OpenRouter HTTP ${res.status}: ${rawText.slice(0, 240)}`;
+      await db.prepare(
+        "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+      ).bind(trigger, model, userPrompt.slice(0, 240), "", errMsg, now).run().catch(() => {});
+      return { ok: false, fallback: true, error: errMsg };
+    }
+    const parsedResp = parseJsonSafe(rawText, null);
+    const content = parsedResp?.choices?.[0]?.message?.content || "";
+    const json = extractJsonObject(content);
+    if (!json) {
+      const errMsg = `OpenRouter geçersiz JSON döndürdü: ${content.slice(0, 200)}`;
+      await db.prepare(
+        "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+      ).bind(trigger, model, userPrompt.slice(0, 240), "", errMsg, now).run().catch(() => {});
+      return { ok: false, fallback: true, error: errMsg };
+    }
+    await db.prepare(
+      "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,1,'',?5)"
+    ).bind(trigger, model, userPrompt.slice(0, 240), JSON.stringify(json).slice(0, 320), now).run().catch(() => {});
+    return { ok: true, data: json };
+  } catch (err) {
+    const errMsg = String(err && err.message ? err.message : err);
+    await db.prepare(
+      "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+    ).bind(trigger, model, userPrompt.slice(0, 240), "", errMsg.slice(0, 240), now).run().catch(() => {});
+    return { ok: false, fallback: true, error: errMsg };
+  }
+}
+
+// --- 1. Autonomous Mission Generation ---
+export async function generateAutonomousMissions(env, db, baseWorld, trigger = "auto_missions") {
+  const cfg = await getUniverseaConfig(db);
+  const world = await loadDynamicUniverse(db, baseWorld);
+  const liveContext = await buildUniverseaLiveContext(db, baseWorld, world, cfg);
+  const stationsList = Object.values(world.allStations);
+  const commodityIds = Object.keys(baseWorld.COMMODITIES);
+
+  const userPrompt = `Mevcut istasyonlar: ${stationsList.map((s) => `${s.id} (${s.name}, sistem: ${s.system_id})`).join(", ")}.
+Ödül çarpanı: ${cfg.reward_multiplier}.
+
+${liveContext}
+
+Yukarıdaki onaylanan olayları, açılan sistemleri ve pilotların aktif/tamamlanan görevlerini dikkate alarak (panodaki mevcut görevleri tekrar etmeden) 3 adet yeni ticaret/kurye görevi üret. Her görevin origin_station_id ve target_station_id değerleri FARKLI ve yukarıdaki istasyonlardan olsun.
+JSON formatı:
+{
+  "missions": [
+    {
+      "title": "Kısa atmosferik görev başlığı",
+      "kind": "kurye" | "nakliye",
+      "origin_station_id": "...",
+      "target_station_id": "...",
+      "commodity_id": "cevher|metal|gida|teknoloji|yakit_hucresi|tibbi",
+      "amount": 3-12,
+      "reward": 550-2400,
+      "time_remaining": 900-1800,
+      "cargo_provided": true | false
+    }
+  ]
+}`;
+
+  const ai = await callOpenRouter(env, db, {
+    trigger,
+    systemPrompt: cfg.system_prompt,
+    userPrompt,
+    model: cfg.model,
+  });
+
+  let candidates = ai.ok && Array.isArray(ai.data?.missions) ? ai.data.missions : [];
+
+  // Deterministic procedural fallback if AI unavailable or returned empty
+  if (candidates.length === 0 && stationsList.length >= 2) {
+    const seed = nowUnix();
+    for (let i = 0; i < 3; i++) {
+      const orig = stationsList[(seed + i) % stationsList.length];
+      const targ = stationsList[(seed + i + 1 + (i % (stationsList.length - 1))) % stationsList.length];
+      if (orig.id === targ.id) continue;
+      const cid = commodityIds[(seed + i * 2) % commodityIds.length];
+      const cname = baseWorld.COMMODITIES[cid].name;
+      const isCourier = i % 2 === 0;
+      const amount = isCourier ? 3 + (i % 4) : 6 + (i % 5);
+      const reward = Math.round((isCourier ? 780 : 1240) * cfg.reward_multiplier);
+      candidates.push({
+        title: `${targ.name} — ${isCourier ? "Acil " : ""}${cname} ${isCourier ? "Kuryesi" : "Nakliyesi"}`,
+        kind: isCourier ? "kurye" : "nakliye",
+        origin_station_id: orig.id,
+        target_station_id: targ.id,
+        commodity_id: cid,
+        amount,
+        reward,
+        time_remaining: isCourier ? 1100 : 1600,
+        cargo_provided: isCourier,
+      });
+    }
+  }
+
+  const now = nowUnix();
+  const inserted = [];
+  for (let i = 0; i < candidates.length && inserted.length < 4; i++) {
+    const m = candidates[i];
+    const orig = world.allStations[m.origin_station_id];
+    const targ = world.allStations[m.target_station_id];
+    const cid = baseWorld.COMMODITIES[m.commodity_id] ? m.commodity_id : "gida";
+    if (!orig || !targ || orig.id === targ.id) continue;
+    const mid = `uni_m_${now}_${i}_${Math.floor(Math.random() * 999)}`;
+    const kind = m.kind === "nakliye" ? "nakliye" : "kurye";
+    const amount = Math.max(2, Math.min(18, Math.round(Number(m.amount) || 5)));
+    const reward = Math.max(350, Math.min(4500, Math.round((Number(m.reward) || 950) * cfg.reward_multiplier)));
+    const timeRem = Math.max(600, Math.min(2400, Math.round(Number(m.time_remaining) || 1200)));
+    const cargoProvided = m.cargo_provided ? 1 : 0;
+    const title = String(m.title || `${targ.name} — ${baseWorld.COMMODITIES[cid].name} Görevi`).slice(0, 96);
+
+    await db.prepare(
+      `INSERT OR IGNORE INTO board_missions
+       (id,title,kind,origin_station_id,target_station_id,target_system_id,target_station_name,commodity_id,amount,reward,time_remaining,cargo_provided,updated_unix)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`
+    ).bind(mid, title, kind, orig.id, targ.id, targ.system_id, targ.name, cid, amount, reward, timeRem, cargoProvided, now).run();
+    inserted.push({ id: mid, title, target: targ.name, reward });
+  }
+
+  return { ok: true, used_ai: Boolean(ai.ok), count: inserted.length, missions: inserted, error: ai.error || null };
+}
+
+// --- 2. Frontier Anomaly Discovery -> New Star System Proposal ---
+export async function handleFrontierDiscovery(env, db, baseWorld, { pilotName, parentSystemId, anomalyId, force = false }) {
+  const cfg = await getUniverseaConfig(db);
+  const world = await loadDynamicUniverse(db, baseWorld);
+  const parentSys = world.allSystems[parentSystemId] || world.allSystems.karanlik_kusak;
+  const now = nowUnix();
+
+  if (!force) {
+    // Rate-limit: count dynamic systems + pending new_system proposals in last 24h
+    const since = now - 86400;
+    const [sysCnt, propCnt, dupProp, existingChild] = await Promise.all([
+      db.prepare("SELECT COUNT(*) as c FROM dynamic_systems WHERE discovered_unix >= ?1").bind(since).first().catch(() => ({ c: 0 })),
+      db.prepare("SELECT COUNT(*) as c FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' AND created_unix >= ?1").bind(since).first().catch(() => ({ c: 0 })),
+      db.prepare("SELECT id FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' AND payload_json LIKE ?1 LIMIT 1")
+        .bind(`%"parent_system_id":"${parentSys.id}"%`).first().catch(() => null),
+      db.prepare("SELECT id, name FROM dynamic_systems WHERE parent_system_id = ?1 LIMIT 1")
+        .bind(parentSys.id).first().catch(() => null),
+    ]);
+    if (existingChild) {
+      return { ok: false, skipped: true, reason: `Bu sınır bölgesinden "${existingChild.name}" sistemi zaten keşfedilmiş. Yeni keşif için daha uzak sistemlerdeki sınır sinyallerini çözün!` };
+    }
+    if (dupProp) {
+      return { ok: false, skipped: true, reason: "Bu sınır bölgesi için bekleyen bir sistem keşif taslağı zaten Konsey onayında." };
+    }
+    if ((sysCnt?.c || 0) + (propCnt?.c || 0) >= cfg.daily_system_limit) {
+      return { ok: false, skipped: true, reason: `Günlük yeni sistem keşif limiti (${cfg.daily_system_limit}) doldu. Yarın yeni warp izleri çözümlenebilir.` };
+    }
+  }
+
+  // Pick safe non-overlapping galaxy map coordinates 8.0–10.5 LY away from parent
+  const existingCoords = Object.values(world.allSystems).map((s) => s.coords);
+  let chosenX = parentSys.coords[0] + 8.6;
+  let chosenY = parentSys.coords[1] + ((existingCoords.length % 2 === 0 ? 1 : -1) * 3.8);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const ang = -0.65 + (attempt * 0.42);
+    const dist = 8.4 + (attempt % 3) * 0.9;
+    const tx = Number((parentSys.coords[0] + Math.cos(ang) * dist).toFixed(1));
+    const ty = Number((parentSys.coords[1] + Math.sin(ang) * dist).toFixed(1));
+    const tooClose = existingCoords.some((c) => Math.hypot(c[0] - tx, c[1] - ty) < 5.2);
+    if (!tooClose) {
+      chosenX = tx;
+      chosenY = ty;
+      break;
+    }
+  }
+  const distLy = Number(Math.hypot(chosenX - parentSys.coords[0], chosenY - parentSys.coords[1]).toFixed(1));
+
+  const archetypes = baseWorld.PLANET_ARCHETYPES || [];
+  const archetypeMap = Object.fromEntries(archetypes.map((a) => [a.id, a]));
+  const stationKinds = baseWorld.STATION_ARCHETYPES || ["hub", "refinery", "research", "outpost", "mining", "shipyard"];
+  const liveContext = await buildUniverseaLiveContext(db, baseWorld, world, cfg);
+
+  const userPrompt = `Pilot "${pilotName}", "${parentSys.name}" (${parentSys.id}) sistemindeki sınır warp anomalisini (${anomalyId || "frontier"}) tarayıp teslim etti!
+Mevcut sistemler: ${Object.values(world.allSystems).map((s) => s.name).join(", ")}.
+
+${liveContext}
+
+Bu keşif için mevcut galaksi tarihiyle tutarlı (önceki açılan sistem isimlerini tekrar etmeyen) ve KESİN ASTROFİZİK KURALLARINA UYGUN yeni bir yıldız sistemi tasarla!
+KURALLAR:
+1. Her gezegen AYRI, BENZERSİZ bir yörüngede yer alır (asla aynı yörüngede 2 gezegen olmaz; aralarında geniş boşluklar olur).
+2. Sistem sıralaması daima termal fizikle uyumludur:
+   - İç Sıcak Bölge: lava_world, scorched_rock, sulfur_volcanic, venusian_haze, hot_jupiter
+   - Yaşanabilir Bölge: terran, ocean_world, desert_dune, jungle_super, savanna_steppe, iron_rust, biolum_world, eyeball_locked
+   - ORTA BÖLGE (Donma Çizgisi): Daima iç kayalık gezegenlerle dış gaz devleri arasında bir Asteroit Kuşağı bulunur!
+   - Dış Gaz Devleri: gas_giant_blue, gas_giant_gold, gas_giant_crimson, gas_giant_emerald
+   - Uzak Buzul Sınırı: ice_world, methane_tundra
+3. İkili Yıldız Sistemi ("is_binary": true) tasarlayabilirsin (ör. G+K veya B+M çifti); gezegenler bu ikili yıldızın ortak kütle merkezi etrafında geniş yörüngelerde döner.
+4. 6 istasyon tipinden 1-2 istasyon seç: ${stationKinds.join(", ")} ("mining" veya "refinery" istasyonları orta asteroit kuşağına yerleşebilir).
+5. 3 ile 5 arasında gezegen seç. Her isim ve açıklama hem Türkçe hem İngilizce ("_en") olsun!
+
+JSON formatı:
+{
+  "name": "Türkçe Sistem Adı (ör. Aurelia Sürgünü)",
+  "name_en": "English System Name (e.g. Aurelia Drift)",
+  "subtitle": "Türkçe kısa alt başlık",
+  "subtitle_en": "English short subtitle",
+  "lore": "Türkçe 2 cümlelik galaktik hikaye",
+  "lore_en": "English 2-sentence galactic lore",
+  "is_binary": true | false,
+  "star_class": "G" | "K" | "M" | "A" | "B",
+  "sun_name": "Türkçe birincil yıldız adı",
+  "sun_name_en": "English primary star name",
+  "sun_color": "#hexrenk",
+  "companion_star_class": "K" | "M" | "G" | null,
+  "companion_sun_name": "İkili sistemse Türkçe ikinci yıldız adı, değilse null",
+  "companion_sun_name_en": "English companion star name or null",
+  "belt_name": "Orta asteroit kuşağı Türkçe adı",
+  "belt_name_en": "Mid-system asteroid belt English name",
+  "planets": [
+    {
+      "name": "Türkçe gezegen adı",
+      "name_en": "English planet name",
+      "planet_type": "yukarıdaki 20 tipten biri",
+      "has_rings": true | false,
+      "moon_name": "Opsiyonel Türkçe uydu adı veya null",
+      "moon_name_en": "Optional English moon name or null",
+      "description": "Türkçe 1 cümlelik açıklama"
+    }
+  ],
+  "stations": [
+    {
+      "name": "Türkçe istasyon adı",
+      "name_en": "English station name",
+      "kind": "hub|refinery|research|outpost|mining|shipyard",
+      "orbit_target": "planet" | "belt",
+      "orbit_planet_index": 0,
+      "has_shipyard": true | false,
+      "has_research": true | false,
+      "description": "Türkçe 1 cümlelik açıklama"
+    }
+  ],
+  "reasoning": "Universea'nın bu sistemi neden bu yıldız/gezegen/kuşak/istasyon düzeniyle tasarladığına dair 1 cümlelik admin notu"
+}`;
+
+  const ai = await callOpenRouter(env, db, {
+    trigger: "frontier_discovery",
+    systemPrompt: cfg.system_prompt,
+    userPrompt,
+    model: cfg.model,
+  });
+
+  const d = ai.ok && ai.data ? ai.data : {};
+  const fallbackPairs = [
+    ["Aurelia Sürgünü", "Aurelia Drift"],
+    ["Vega Kalıntısı", "Vega Remnant"],
+    ["Kızıl Nebula", "Crimson Nebula"],
+    ["Nyx Çukuru", "Nyx Hollow"],
+    ["Siren Boğazı", "Siren Strait"],
+    ["Orion Eşiği", "Orion Threshold"],
+  ];
+  const fbPair = fallbackPairs[existingCoords.length % fallbackPairs.length];
+  const sysName = String(d.name || fbPair[0]).slice(0, 48);
+  const sysNameEn = String(d.name_en || fbPair[1]).slice(0, 48);
+  let sysId = slugify(sysName);
+  if (world.allSystems[sysId]) sysId = `${sysId}_${now % 1000}`;
+
+  const laneId = `${parentSys.id}_${sysId}`;
+  const starTable = {
+    M: { color: "#ff8c52", radius: 3200, lumScale: 0.90 },
+    K: { color: "#ffbe73", radius: 3700, lumScale: 0.96 },
+    G: { color: "#ffe6a3", radius: 4200, lumScale: 1.00 },
+    A: { color: "#dceeff", radius: 4500, lumScale: 1.07 },
+    B: { color: "#a8d4ff", radius: 4900, lumScale: 1.14 },
+  };
+  const starClass = starTable[d.star_class] ? d.star_class : "G";
+  const starSpecs = starTable[starClass];
+  const sunColor = /^#[0-9a-f]{6}$/i.test(d.sun_color || "") ? d.sun_color : starSpecs.color;
+  const isBinary = d.is_binary !== undefined ? Boolean(d.is_binary) : (existingCoords.length % 3 === 1);
+  const barycenter = [0, 0, -28000];
+
+  // Build physically ordered planet list (3–5 planets, sorted Inner -> Habitable -> Outer -> Cryo)
+  let rawPlanets = Array.isArray(d.planets) && d.planets.length >= 2 ? d.planets.slice(0, 5) : null;
+  if (!rawPlanets) {
+    const seed = existingCoords.length + (now % 7);
+    const innerPool = ["lava_world", "scorched_rock", "sulfur_volcanic", "venusian_haze"];
+    const habPool = ["terran", "ocean_world", "desert_dune", "jungle_super", "savanna_steppe", "biolum_world", "eyeball_locked"];
+    const outerPool = ["gas_giant_blue", "gas_giant_gold", "gas_giant_crimson", "gas_giant_emerald"];
+    const cryoPool = ["ice_world", "methane_tundra"];
+    rawPlanets = [
+      { name: `${sysName} I`, name_en: `${sysNameEn} I`, planet_type: innerPool[seed % innerPool.length], has_rings: false, description: "Yıldıza yakın sıcak iç yörünge gezegeni." },
+      { name: `${sysName} II`, name_en: `${sysNameEn} II`, planet_type: habPool[(seed + 1) % habPool.length], has_rings: false, moon_name: `${sysName} II-a`, moon_name_en: `${sysNameEn} II-a`, description: "Yıldızın yaşanabilir bölgesindeki ana dünya." },
+      { name: `${sysName} III`, name_en: `${sysNameEn} III`, planet_type: outerPool[(seed + 2) % outerPool.length], has_rings: true, description: "Asteroit kuşağının ötesindeki dev gaz gezegeni." },
+      { name: `${sysName} IV`, name_en: `${sysNameEn} IV`, planet_type: cryoPool[(seed + 3) % cryoPool.length], has_rings: false, description: "Sistemin buzlu dış sınırındaki soğuk dünya." },
+    ];
+  }
+
+  const zoneOrder = { inner: 0, habitable: 1, outer: 2, cryo: 3, moon: 1 };
+  const normalizedPlanets = rawPlanets.map((p, idx) => {
+    const pType = archetypeMap[p.planet_type] ? p.planet_type : "terran";
+    const arch = archetypeMap[pType] || { zone: "habitable", radius: [2400, 3200], rings: false, color: "#5a8ec9", color2: "#2c4b75" };
+    return {
+      idx,
+      name: String(p.name || `${sysName} ${idx + 1}`).slice(0, 48),
+      name_en: String(p.name_en || p.name || `${sysNameEn} ${idx + 1}`).slice(0, 48),
+      planet_type: pType,
+      zone: arch.zone,
+      radius: Math.round((arch.radius[0] + arch.radius[1]) * 0.5),
+      has_rings: p.has_rings !== undefined ? Boolean(p.has_rings) : Boolean(arch.rings),
+      color: arch.color,
+      secondary_color: arch.color2,
+      moon_name: p.moon_name && typeof p.moon_name === "string" ? p.moon_name.slice(0, 42) : null,
+      moon_name_en: p.moon_name_en && typeof p.moon_name_en === "string" ? p.moon_name_en.slice(0, 42) : (p.moon_name ? `${sysNameEn} ${idx + 1}-a` : null),
+      description: String(p.description || "Universea tarafından haritalanan gezegen.").slice(0, 180),
+    };
+  }).sort((a, b) => (zoneOrder[a.zone] ?? 1) - (zoneOrder[b.zone] ?? 1));
+
+  // Build Central Star(s) — Single or Binary pair orbiting barycenter!
+  const bodies = [];
+  if (isBinary) {
+    const compClass = starTable[d.companion_star_class] ? d.companion_star_class : (starClass === "M" ? "K" : "M");
+    const compSpecs = starTable[compClass];
+    const sep = Math.round((starSpecs.radius + compSpecs.radius) * 0.65 + 2200);
+    bodies.push({
+      id: `${sysId}_yildiz_a`,
+      name: String(d.sun_name || `${sysName} A`).slice(0, 48),
+      name_en: String(d.sun_name_en || `${sysNameEn} A`).slice(0, 48),
+      system_name_en: sysNameEn,
+      system_subtitle_en: String(d.subtitle_en || "Binary Star Frontier System").slice(0, 80),
+      system_lore_en: String(d.lore_en || `Binary star system discovered by ${pilotName}.`).slice(0, 280),
+      kind: "star",
+      planet_type: "star",
+      pos: [barycenter[0] - Math.round(sep * 0.45), barycenter[1], barycenter[2] - 800],
+      radius: starSpecs.radius,
+      color: sunColor,
+      secondary_color: "#ff9b42",
+      has_rings: false,
+      reward: 680,
+      description: `${starClass}-tipi ikili sistem birincil yıldızı.`,
+    });
+    bodies.push({
+      id: `${sysId}_yildiz_b`,
+      name: String(d.companion_sun_name || `${sysName} B`).slice(0, 48),
+      name_en: String(d.companion_sun_name_en || `${sysNameEn} B`).slice(0, 48),
+      kind: "star",
+      planet_type: "star",
+      pos: [barycenter[0] + Math.round(sep * 0.55), barycenter[1] + 420, barycenter[2] + 900],
+      radius: Math.round(compSpecs.radius * 0.82),
+      color: compSpecs.color,
+      secondary_color: "#d94524",
+      has_rings: false,
+      reward: 640,
+      description: `${compClass}-tipi eşlikçi yıldız. Birincil yıldızla ortak kütle merkezi etrafında döner.`,
+    });
+  } else {
+    bodies.push({
+      id: `${sysId}_yildizi`,
+      name: String(d.sun_name || `${sysName} Yıldızı`).slice(0, 48),
+      name_en: String(d.sun_name_en || `${sysNameEn} Star`).slice(0, 48),
+      system_name_en: sysNameEn,
+      system_subtitle_en: String(d.subtitle_en || "Universea Frontier Sector").slice(0, 80),
+      system_lore_en: String(d.lore_en || `Remote frontier star system discovered by ${pilotName}.`).slice(0, 280),
+      kind: "star",
+      planet_type: "star",
+      pos: barycenter,
+      radius: starSpecs.radius,
+      color: sunColor,
+      secondary_color: "#ff9b42",
+      has_rings: false,
+      reward: 680,
+      description: `${starClass}-tipi ana yıldız. ${String(d.lore || "").slice(0, 140)}`,
+    });
+  }
+
+  // Strictly unique Titius-Bode concentric orbits with guaranteed Mid-System Asteroid Belt!
+  // Inner Rocky/Habitable planets -> MID-SYSTEM ASTEROID BELT -> Outer Gas Giants/Cryo worlds
+  const innerGroup = normalizedPlanets.filter((p) => p.zone === "inner" || p.zone === "habitable");
+  const outerGroup = normalizedPlanets.filter((p) => p.zone === "outer" || p.zone === "cryo");
+
+  const goldenAngle = 2.3999632297; // ~137.5° guarantees wide 360° separation
+  const startAngle = 0.65 + ((existingCoords.length * 1.17) % (Math.PI * 2));
+  const placedPlanets = [];
+  let currentOrbitR = Math.round((isBinary ? 19500 : 15500) * starSpecs.lumScale);
+  let slotIdx = 0;
+
+  const placePlanetOnUniqueOrbit = (pl) => {
+    const orbitR = currentOrbitR;
+    // Strict Kepler / Titius-Bode clearance: next orbit is ALWAYS >= 1.38x AND >= +13,500 m further out!
+    currentOrbitR = Math.round(Math.max(orbitR + 13500, orbitR * 1.38));
+    const angle = startAngle + slotIdx * goldenAngle;
+    const px = Math.round(barycenter[0] + Math.cos(angle) * orbitR);
+    const pz = Math.round(barycenter[2] + Math.sin(angle) * orbitR);
+    const py = Math.round(((slotIdx % 2 === 0 ? -1 : 1) * (900 + slotIdx * 420)));
+    const pObj = {
+      id: `${sysId}_p${placedPlanets.length + 1}`,
+      name: pl.name,
+      name_en: pl.name_en,
+      kind: "planet",
+      planet_type: pl.planet_type,
+      pos: [px, py, pz],
+      radius: pl.radius,
+      color: pl.color,
+      secondary_color: pl.secondary_color,
+      has_rings: pl.has_rings,
+      reward: 520 + placedPlanets.length * 70,
+      description: pl.description,
+    };
+    bodies.push(pObj);
+    placedPlanets.push(pObj);
+
+    if (pl.moon_name) {
+      const moonOrbit = pl.radius + 3800;
+      bodies.push({
+        id: `${pObj.id}_moon`,
+        name: pl.moon_name,
+        name_en: pl.moon_name_en || pl.moon_name,
+        kind: "moon",
+        planet_type: "rocky_moon",
+        pos: [px + Math.round(moonOrbit * 0.80), py + 380, pz + Math.round(moonOrbit * 0.60)],
+        radius: 1050,
+        color: "#8e887f",
+        secondary_color: "#57524c",
+        has_rings: false,
+        reward: 460,
+        description: `${pl.name} yörüngesindeki kraterli doğal uydu.`,
+      });
+    }
+    slotIdx++;
+  };
+
+  // 1. Place Inner Rocky & Habitable Planets (each on its own distinct orbit)
+  for (const pl of innerGroup) placePlanetOnUniqueOrbit(pl);
+
+  // 2. Place MID-SYSTEM ASTEROID BELT right at the Frost Line (between rocky & gas giants!)
+  const beltOrbitR = currentOrbitR;
+  currentOrbitR = Math.round(Math.max(beltOrbitR + 14000, beltOrbitR * 1.32));
+  const beltAngle = startAngle + slotIdx * goldenAngle;
+  const beltObj = {
+    id: `${sysId}_kemer`,
+    name: String(d.belt_name || `${sysName} Asteroit Kuşağı`).slice(0, 48),
+    name_en: String(d.belt_name_en || `${sysNameEn} Asteroid Belt`).slice(0, 48),
+    kind: "asteroid_belt",
+    planet_type: "belt",
+    pos: [
+      Math.round(barycenter[0] + Math.cos(beltAngle) * beltOrbitR),
+      180,
+      Math.round(barycenter[2] + Math.sin(beltAngle) * beltOrbitR),
+    ],
+    radius: 1400,
+    color: "#b09980",
+    secondary_color: "#6e5c4a",
+    has_rings: false,
+    reward: 640,
+    description: "İç kayalık gezegenler ile dış gaz devleri arasındaki donma çizgisi asteroit kuşağı.",
+  };
+  bodies.push(beltObj);
+  slotIdx++;
+
+  // 3. Place Outer Gas Giants & Cryo Worlds (each on its own distinct orbit beyond the belt)
+  for (const pl of outerGroup) placePlanetOnUniqueOrbit(pl);
+
+  // 4. Place Frontier Warp Anomaly at the outermost rim
+  const anomR = currentOrbitR;
+  const anomAngle = startAngle + slotIdx * goldenAngle;
+  bodies.push({
+    id: `${sysId}_anomali`,
+    name: `${sysName} Sınır Warp İzi`,
+    name_en: `${sysNameEn} Frontier Warp Signature`,
+    kind: "anomaly",
+    planet_type: "anomaly",
+    pos: [
+      Math.round(barycenter[0] + Math.cos(anomAngle) * anomR),
+      650,
+      Math.round(barycenter[2] + Math.sin(anomAngle) * anomR),
+    ],
+    radius: 320,
+    color: "#7fffe4",
+    secondary_color: "#c084ff",
+    has_rings: false,
+    reward: 1450,
+    frontier_discovery: true,
+    description: "Bu sistemin ötesine uzanan bilinmeyen warp sinyali. Taranıp teslim edildiğinde Universea bir sonraki sistemi çözümler!",
+  });
+
+  // 5. Place 1–2 Stations in realistic planetary orbits (or beside the mid-system belt for mining/refinery!)
+  let rawStations = Array.isArray(d.stations) && d.stations.length >= 1 ? d.stations.slice(0, 3) : [
+    {
+      name: `${sysName} İstasyonu`,
+      name_en: `${sysNameEn} Station`,
+      kind: stationKinds[existingCoords.length % stationKinds.length],
+      orbit_target: "planet",
+      orbit_planet_index: Math.min(1, placedPlanets.length - 1),
+      has_shipyard: existingCoords.length % 2 === 0,
+      has_research: existingCoords.length % 2 === 1,
+      description: "Yeni açılan sistemdeki ileri keşif ve ikmal istasyonu.",
+    },
+  ];
+  const stations = rawStations.map((st, idx) => {
+    const kind = stationKinds.includes(st.kind) ? st.kind : "outpost";
+    const useBelt = st.orbit_target === "belt" || (kind === "mining" && idx > 0);
+    const hostIdx = Math.max(0, Math.min(placedPlanets.length - 1, Number(st.orbit_planet_index) || 0));
+    const host = useBelt ? beltObj : placedPlanets[hostIdx];
+    const orbitOff = host ? host.radius + 2700 : 2400;
+    const stPos = host
+      ? [Math.round(host.pos[0] - orbitOff * 0.72), Math.round(host.pos[1] + 220), Math.round(host.pos[2] - orbitOff * 0.68)]
+      : [idx * 3800, 120, 2400];
+    return {
+      id: `${sysId}_st${idx + 1}`,
+      name: String(st.name || `${sysName} İstasyonu ${idx + 1}`).slice(0, 48),
+      name_en: String(st.name_en || st.name || `${sysNameEn} Station ${idx + 1}`).slice(0, 48),
+      kind,
+      pos: stPos,
+      radius: kind === "shipyard" || kind === "hub" ? 260 : 225,
+      dock_r: kind === "shipyard" ? 760 : 620,
+      fuel_price: 2.1,
+      has_shipyard: Boolean(st.has_shipyard || kind === "shipyard" || kind === "hub"),
+      has_research: Boolean(st.has_research || kind === "research"),
+      description: String(st.description || "Gezegen yörüngesindeki ileri istasyon.").slice(0, 180),
+    };
+  });
+
+  const payload = {
+    id: sysId,
+    name: sysName,
+    name_en: sysNameEn,
+    subtitle: String(d.subtitle || "Universea Sınır Keşif Sektörü").slice(0, 80),
+    subtitle_en: String(d.subtitle_en || "Universea Frontier Sector").slice(0, 80),
+    lore: String(d.lore || `${pilotName} tarafından keşfedilen uzak sınır yıldız sistemi.`).slice(0, 280),
+    lore_en: String(d.lore_en || `Remote frontier star system discovered by ${pilotName}.`).slice(0, 280),
+    map_x: chosenX,
+    map_y: chosenY,
+    sun_color: sunColor,
+    parent_system_id: parentSys.id,
+    lane_id: laneId,
+    distance_ly: distLy,
+    discovered_by: pilotName,
+    bodies,
+    stations,
+  };
+
+  const propId = `prop_sys_${now}_${Math.floor(Math.random() * 999)}`;
+  const proposal = {
+    id: propId,
+    kind: "new_system",
+    title: `Yeni Yıldız Sistemi: ${sysName} / ${sysNameEn}`,
+    summary: `${pilotName} pilotunun ${parentSys.name} anomalisi taraması sonucu keşfedildi (${distLy} LY, istasyon: ${payload.stations[0].name}).`,
+    reasoning: String(d.reasoning || "Sınır keşif kuralı tetiklendi; oyuncular için yeni ticaret ve keşif rotası açılacak."),
+    payload_json: JSON.stringify(payload),
+    status: "pending",
+    triggered_by: `discovery:${pilotName}`,
+    created_unix: now,
+  };
+
+  await db.prepare(
+    `INSERT INTO universea_proposals (id, kind, title, summary, reasoning, payload_json, status, triggered_by, created_unix)
+     VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8)`
+  ).bind(proposal.id, proposal.kind, proposal.title, proposal.summary, proposal.reasoning, proposal.payload_json, proposal.triggered_by, now).run();
+
+  if (cfg.auto_approve_systems) {
+    const applied = await applyProposal(env, db, baseWorld, proposal, "Otomatik onaylandı (auto_approve_systems=1)");
+    return { ok: true, auto_approved: true, proposal_id: propId, system: payload, applied, used_ai: Boolean(ai.ok) };
+  }
+
+  return { ok: true, auto_approved: false, proposal_id: propId, system: payload, used_ai: Boolean(ai.ok) };
+}
+
+// --- 3. Periodic / Manual Universea Director Cycle (Strategic Proposals + Mission Top-up) ---
+export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "cron") {
+  const cfg = await getUniverseaConfig(db);
+  const world = await loadDynamicUniverse(db, baseWorld);
+  const now = nowUnix();
+
+  const [pilotStats, missionCnt, completedCnt, pendingPropCnt] = await Promise.all([
+    db.prepare("SELECT COUNT(*) as cnt, AVG(credits) as avg_cr FROM pilots").first().catch(() => ({ cnt: 0, avg_cr: 1200 })),
+    db.prepare("SELECT COUNT(*) as cnt FROM board_missions").first().catch(() => ({ cnt: 0 })),
+    db.prepare("SELECT COUNT(*) as cnt FROM completed_missions WHERE completed_unix >= ?1").bind(now - 86400).first().catch(() => ({ cnt: 0 })),
+    db.prepare("SELECT COUNT(*) as cnt FROM universea_proposals WHERE status = 'pending'").first().catch(() => ({ cnt: 0 })),
+  ]);
+
+  // Autonomous mission replenishment if board is low
+  let missionResult = null;
+  if ((missionCnt?.cnt || 0) < 4) {
+    missionResult = await generateAutonomousMissions(env, db, baseWorld, `${trigger}:missions`);
+  }
+  // Autonomous Universea galactic news bulletin
+  const announcementResult = await generateUniverseaAnnouncement(env, db, baseWorld, `${trigger}:news`).catch(() => null);
+
+  // Generate 1–2 strategic proposals for Admin Approval Queue
+  const liveContext = await buildUniverseaLiveContext(db, baseWorld, world, cfg);
+  const userPrompt = `WARPBOUND Evren Durumu Özeti:
+- Toplam kayıtlı pilot: ${pilotStats?.cnt || 0} (Ortalama bakiye: ${Math.round(pilotStats?.avg_cr || 1200)} GPL)
+- Son 24 saatte tamamlanan görev: ${completedCnt?.cnt || 0}
+- Aktif sistemler: ${Object.values(world.allSystems).map((s) => `${s.id} (${s.name})`).join(", ")}
+- Aktif istasyonlar: ${Object.values(world.allStations).map((s) => `${s.id} (${s.name})`).join(", ")}
+- Mevcut bekleyen öneri sayısı: ${pendingPropCnt?.cnt || 0}
+
+${liveContext}
+
+Yukarıdaki onaylanan olayları, açılan sistemleri ve pilotların aktif/tamamlanan görevlerini dikkate alarak (yakın zamanda onaylanmış aynı tür/konu önerileri tekrar etmeden) Admin onayına sunulmak üzere 2 adet stratejik öneri üret (farklı türlerde olsun: "galactic_event", "economy_balance" veya "new_station").
+JSON formatı:
+{
+  "proposals": [
+    {
+      "kind": "galactic_event" | "economy_balance" | "new_station",
+      "title": "Kısa başlık",
+      "summary": "Oyunculara ve evrene etkisi (1-2 cümle)",
+      "reasoning": "Universea'nın bu öneriyi neden sunduğu (1 cümle)",
+      "payload": {
+        // galactic_event ise: { "announcement": "...", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 } }
+        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "announcement": "..." }
+        // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "..." }
+      }
+    }
+  ]
+}`;
+
+  const ai = await callOpenRouter(env, db, {
+    trigger,
+    systemPrompt: cfg.system_prompt,
+    userPrompt,
+    model: cfg.model,
+  });
+
+  let proposals = ai.ok && Array.isArray(ai.data?.proposals) ? ai.data.proposals : [];
+  if (proposals.length === 0) {
+    proposals = [
+      {
+        kind: "galactic_event",
+        title: "Kuşak Sektöründe Cevher Patlaması",
+        summary: "Asteroit kuşağında yüksek verimli damarlar tespit edildi; Kuşak ve Merkez arasında nakliye talebi artıyor.",
+        reasoning: "Ticaret hareketliliğini ve madencilik motivasyonunu canlandırmak için önerildi.",
+        payload: {
+          announcement: "⚡ GALAKTİK OLAY: Kuşak sektöründe zengin cevher damarları tespit edildi! Rafineri teslimatları hız kazandı.",
+          duration_hours: 12,
+          commodity_shock: { commodity_id: "cevher", stock_delta: 40 },
+        },
+      },
+      {
+        kind: "economy_balance",
+        title: "Sınır Keşif Teşvik Primi (+%15 Görev Ödülü)",
+        summary: "Görev panosu ödül çarpanı 1.15x seviyesine çıkarılarak yeni pilotların gemi yükseltmesi desteklenir.",
+        reasoning: "Pilotların ortalama bakiyesini dengede tutmak ve uzak sistemlere geçişi hızlandırmak için.",
+        payload: {
+          reward_multiplier: 1.15,
+          price_multiplier: 1.0,
+          announcement: "💰 GALAKTİK KONSEY KARARI: Tüm sözleşme ödüllerine +%15 keşif teşvik primi eklendi!",
+        },
+      },
+    ];
+  }
+
+  const created = [];
+  for (let i = 0; i < proposals.length && created.length < 3; i++) {
+    const pr = proposals[i];
+    const kind = ["galactic_event", "economy_balance", "new_station"].includes(pr.kind) ? pr.kind : "galactic_event";
+    const id = `prop_${kind}_${now}_${i}_${Math.floor(Math.random() * 999)}`;
+    const title = String(pr.title || "Universea Evren Önerisi").slice(0, 96);
+    const summary = String(pr.summary || "").slice(0, 320);
+    const reasoning = String(pr.reasoning || "").slice(0, 280);
+    const payloadJson = JSON.stringify(pr.payload || {});
+    await db.prepare(
+      `INSERT INTO universea_proposals (id, kind, title, summary, reasoning, payload_json, status, triggered_by, created_unix)
+       VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8)`
+    ).bind(id, kind, title, summary, reasoning, payloadJson, trigger, now).run();
+    created.push({ id, kind, title });
+  }
+
+  await setUniverseaConfig(db, { last_cron_unix: now });
+  return { ok: true, used_ai: Boolean(ai.ok), created_proposals: created, mission_result: missionResult, announcement_result: announcementResult, error: ai.error || null };
+}
+
+// --- 3b. Autonomous Universea Galactic Announcement / News Bulletin ---
+export async function generateUniverseaAnnouncement(env, db, baseWorld, trigger = "news") {
+  const cfg = await getUniverseaConfig(db);
+  const world = await loadDynamicUniverse(db, baseWorld);
+  const now = nowUnix();
+
+  const [topPilot, recentDisc, pilotStats, liveContext] = await Promise.all([
+    db.prepare("SELECT pilot_name, credits, ship_id FROM pilots ORDER BY credits DESC LIMIT 1").first().catch(() => null),
+    db.prepare("SELECT name, first_discoverer FROM shared_discoveries ORDER BY rowid DESC LIMIT 3").all().catch(() => ({ results: [] })),
+    db.prepare("SELECT COUNT(*) as cnt FROM pilots").first().catch(() => ({ cnt: 0 })),
+    buildUniverseaLiveContext(db, baseWorld, world, cfg),
+  ]);
+
+  const userPrompt = `WARPBOUND Galaktik Pano için çift dilli (Türkçe + İngilizce) kısa, etkileyici bir Universea Haber Bülteni / Duyuru yaz!
+Canlı galaksi bilgileri:
+- Kayıtlı pilot sayısı: ${pilotStats?.cnt || 0}
+- Lider pilot: ${topPilot ? `${topPilot.pilot_name} (${topPilot.credits} GPL)` : "Henüz yok"}
+- Aktif sistem sayısı: ${Object.keys(world.allSystems).length}
+- Son keşifler: ${(recentDisc.results || []).map((d) => `${d.name} (${d.first_discoverer})`).join(", ") || "Sınır keşifleri devam ediyor"}
+
+${liveContext}
+
+Haber bülteninde mümkünse yukarıdaki onaylanan olaylara, yeni açılan sistemlere veya pilotların son aldığı/bitirdiği görevlere doğal biçimde atıf yap!
+
+JSON formatı:
+{
+  "headline": "Türkçe kısa haber başlığı (max 60 karakter)",
+  "body": "Türkçe 1-2 cümlelik galaktik duyuru (max 200 karakter)",
+  "headline_en": "English short headline (max 60 chars)",
+  "body_en": "English 1-2 sentence galactic announcement (max 200 chars)"
+}`;
+
+  const ai = await callOpenRouter(env, db, {
+    trigger,
+    systemPrompt: cfg.system_prompt,
+    userPrompt,
+    model: cfg.model,
+  });
+
+  const d = ai.ok && ai.data ? ai.data : null;
+  const fallbackList = [
+    {
+      headline: "Galaktik Ticaret Hatlarında Hareketlilik",
+      body: topPilot
+        ? `Merkez ve Kuşak arasındaki nakliye trafiği hızlandı. ${topPilot.pilot_name} (${topPilot.credits} GPL) liderlik tablosunun zirvesinde!`
+        : "Merkez ve Kuşak arasındaki nakliye trafiği hızlandı. Sınır Araştırma İstasyonu yeni keşif verileri için yüksek ödül veriyor.",
+      headline_en: "Galactic Trade Lanes Surging",
+      body_en: topPilot
+        ? `Freight traffic between Merkez and Kuşak is booming. ${topPilot.pilot_name} (${topPilot.credits} GPL) leads the galactic rankings!`
+        : "Freight traffic between Merkez and Kuşak is booming. Frontier Research Station is paying top bonuses for exploration data.",
+    },
+    {
+      headline: "Derin Uzay Sensörlerinde Yeni Sinyaller",
+      body: "Karanlık Kuşak sınırındaki warp anomalileri titreşim yayıyor. Keşif gemileri yeni yıldız sistemlerinin izini sürüyor.",
+      headline_en: "New Deep-Space Warp Signatures Detected",
+      body_en: "Frontier warp anomalies beyond Dark Belt are pulsing. Explorer vessels are racing to chart new star systems.",
+    },
+    {
+      headline: "Tersane & Filo Güncellemesi",
+      body: "Tersaneli istasyonlarda yeni gemi stokları yenilendi. Pilotlar sahip oldukları gemileri park ettikleri limanlardan ücretsiz değiştirebiliyor.",
+      headline_en: "Shipyard & Fleet Hangar Update",
+      body_en: "Orbital shipyards have restocked all vessels. Pilots can freely swap to any owned ship at the station where it is parked.",
+    },
+  ];
+  const fb = fallbackList[Math.floor(now / 60) % fallbackList.length];
+  const headline = String(d?.headline || fb.headline).slice(0, 72);
+  const body = String(d?.body || fb.body).slice(0, 220);
+  const headlineEn = String(d?.headline_en || fb.headline_en).slice(0, 72);
+  const bodyEn = String(d?.body_en || fb.body_en).slice(0, 220);
+  const fullText = `🌌 [UNIVERSEA] ${headline} — ${body}  |  EN: ${headlineEn} — ${bodyEn}`;
+
+  await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+    .bind("universea_news", fullText, now).run();
+
+  return { ok: true, used_ai: Boolean(ai.ok), headline, body, text: fullText };
+}
+
+// --- 4. Apply an Approved Admin Proposal ---
+export async function applyProposal(env, db, baseWorld, proposal, adminNote = "") {
+  const now = nowUnix();
+  const payload = parseJsonSafe(proposal.payload_json, {});
+  const world = await loadDynamicUniverse(db, baseWorld);
+  let effectSummary = "";
+
+  if (proposal.kind === "new_system") {
+    const sysId = payload.id || slugify(payload.name || proposal.title);
+    await db.prepare(
+      `INSERT OR REPLACE INTO dynamic_systems
+       (id, name, subtitle, lore, map_x, map_y, sun_color, parent_system_id, lane_id, distance_ly, discovered_by, discovered_unix, bodies_json, stations_json)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)`
+    ).bind(
+      sysId,
+      payload.name || sysId,
+      payload.subtitle || "Universea Keşif Sistemi",
+      payload.lore || "",
+      Number(payload.map_x) || 28,
+      Number(payload.map_y) || 0,
+      payload.sun_color || "#ffdca8",
+      payload.parent_system_id || "karanlik_kusak",
+      payload.lane_id || `${payload.parent_system_id || "karanlik_kusak"}_${sysId}`,
+      Number(payload.distance_ly) || 8.5,
+      payload.discovered_by || "Universea",
+      now,
+      JSON.stringify(payload.bodies || []),
+      JSON.stringify(payload.stations || [])
+    ).run();
+
+    const laneId = payload.lane_id || `${payload.parent_system_id || "karanlik_kusak"}_${sysId}`;
+    await db.prepare(
+      "INSERT OR REPLACE INTO warp_lanes (lane_id, discovered, discovered_by) VALUES (?1, 1, ?2)"
+    ).bind(laneId, payload.discovered_by || "Universea").run();
+
+    // Seed markets for every station in the new system
+    for (const st of payload.stations || []) {
+      for (const cid of Object.keys(baseWorld.COMMODITIES)) {
+        await db.prepare("INSERT OR IGNORE INTO markets (station_id, commodity_id, stock) VALUES (?1,?2,?3)")
+          .bind(st.id, cid, 70).run();
+      }
+    }
+
+    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+      .bind("discovery", `🌌 YENİ SİSTEM AÇILDI: ${payload.name} (${payload.distance_ly || 8.5} LY) — İlk Keşfeden: ${payload.discovered_by || "Universea"}!`, now).run();
+
+    // Seed fresh missions involving the newly opened system
+    await generateAutonomousMissions(env, db, baseWorld, `system_opened:${sysId}`).catch(() => {});
+    effectSummary = `Yeni sistem '${payload.name}' galaksiye açıldı ve warp rotası eklendi.`;
+  } else if (proposal.kind === "new_station") {
+    const sysId = world.allSystems[payload.system_id] ? payload.system_id : "merkez";
+    const stName = String(payload.name || "Yeni İleri Karakol").slice(0, 48);
+    const stId = `${slugify(stName)}_${now % 1000}`;
+    const kind = ["hub", "outpost", "refinery", "mining", "research", "shipyard"].includes(payload.kind) ? payload.kind : "outpost";
+    // Pick a clean orbit position not overlapping existing stations in the same system
+    const existingInSys = Object.values(world.allStations).filter((s) => s.system_id === sysId);
+    const angle = (existingInSys.length * 1.7) + 0.9;
+    const px = Math.round(Math.cos(angle) * 3900);
+    const py = Math.round(((existingInSys.length % 2 === 0 ? 1 : -1) * 260));
+    const pz = Math.round(3200 + Math.sin(angle) * 2400);
+
+    await db.prepare(
+      `INSERT OR REPLACE INTO dynamic_stations
+       (id, system_id, name, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, created_unix)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,225,590,?8,?9,?10,?11,?12)`
+    ).bind(
+      stId, sysId, stName, kind, px, py, pz,
+      Number(payload.fuel_price) || 1.9,
+      payload.has_shipyard ? 1 : 0,
+      payload.has_research ? 1 : 0,
+      String(payload.description || "Universea tarafından inşa edilen yeni istasyon.").slice(0, 200),
+      now
+    ).run();
+
+    for (const cid of Object.keys(baseWorld.COMMODITIES)) {
+      await db.prepare("INSERT OR IGNORE INTO markets (station_id, commodity_id, stock) VALUES (?1,?2,?3)")
+        .bind(stId, cid, 75).run();
+    }
+    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+      .bind("station", `🛰️ YENİ İSTASYON İNŞA EDİLDİ: ${stName} (${world.allSystems[sysId].name})!`, now).run();
+    effectSummary = `Yeni istasyon '${stName}' (${sysId}) inşa edildi.`;
+  } else if (proposal.kind === "galactic_event") {
+    const durHrs = Math.max(1, Math.min(72, Number(payload.duration_hours) || 12));
+    const evObj = {
+      title: proposal.title,
+      summary: proposal.summary,
+      started_unix: now,
+      expires_unix: now + durHrs * 3600,
+    };
+    await setUniverseaConfig(db, { active_event_json: JSON.stringify(evObj) });
+    if (payload.commodity_shock && baseWorld.COMMODITIES[payload.commodity_shock.commodity_id]) {
+      const delta = Math.max(-60, Math.min(80, Number(payload.commodity_shock.stock_delta) || 0));
+      if (delta !== 0) {
+        await db.prepare("UPDATE markets SET stock = MAX(5, MIN(220, stock + ?1)) WHERE commodity_id = ?2")
+          .bind(delta, payload.commodity_shock.commodity_id).run();
+      }
+    }
+    const text = payload.announcement || `⚡ GALAKTİK OLAY: ${proposal.title} — ${proposal.summary}`;
+    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+      .bind("event", text, now).run();
+    effectSummary = `Galaktik olay '${proposal.title}' yürürlüğe girdi (${durHrs} saat).`;
+  } else if (proposal.kind === "economy_balance") {
+    const updates = {};
+    if (typeof payload.reward_multiplier === "number") {
+      updates.reward_multiplier = Math.max(0.5, Math.min(3.0, payload.reward_multiplier)).toFixed(2);
+    }
+    if (typeof payload.price_multiplier === "number") {
+      updates.price_multiplier = Math.max(0.5, Math.min(2.5, payload.price_multiplier)).toFixed(2);
+    }
+    if (Object.keys(updates).length > 0) {
+      await setUniverseaConfig(db, updates);
+    }
+    const text = payload.announcement || `📊 EKONOMİ GÜNCELLEMESİ: ${proposal.title} — ${proposal.summary}`;
+    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+      .bind("economy", text, now).run();
+    effectSummary = `Ekonomi dengesi güncellendi (${JSON.stringify(updates)}).`;
+  }
+
+  await db.prepare(
+    "UPDATE universea_proposals SET status = 'approved', decided_unix = ?1, admin_note = ?2 WHERE id = ?3"
+  ).bind(now, adminNote || "", proposal.id).run();
+
+  return { ok: true, effect: effectSummary };
+}

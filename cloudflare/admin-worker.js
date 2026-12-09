@@ -1,0 +1,595 @@
+// Isolated UNIVERSEA Admin Console Worker
+// Runs on its own dedicated domain (universea-council.<account>.workers.dev),
+// completely separated from the public game domain, sharing warpbound-db (D1).
+// Serves HTML + external /admin.js (zero inline scripts — strict CSP safe!).
+
+import { BASE_WORLD } from "./world-data.js";
+import {
+  getUniverseaConfig,
+  setUniverseaConfig,
+  loadDynamicUniverse,
+  generateAutonomousMissions,
+  generateUniverseaAnnouncement,
+  handleFrontierDiscovery,
+  runUniverseaDirectorCycle,
+  applyProposal,
+} from "./universea.js";
+
+const nowUnix = () => Math.floor(Date.now() / 1000);
+
+const SEC_HEADERS = {
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';",
+};
+
+function jsonResp(obj, status = 200) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...SEC_HEADERS },
+  });
+}
+
+const ADMIN_HTML = `<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UNIVERSEA — Galaktik Konsey Konsolu</title>
+  <style>
+    :root {
+      --bg: #070b14; --panel: #0e1626; --panel-2: #131e33; --border: #243656;
+      --cyan: #4fd1c5; --amber: #f2a649; --purple: #b794f4; --green: #48bb78;
+      --red: #f56565; --text: #e2ecf8; --muted: #8ea3c2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #111f38 0%, var(--bg) 55%);
+      color: var(--text); min-height: 100vh;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 16px 24px; background: rgba(14, 22, 38, 0.92);
+      border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10;
+      backdrop-filter: blur(8px);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { margin: 0; font-size: 19px; letter-spacing: 1.5px; color: var(--cyan); }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+      border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: #16233b; border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill.ok { color: var(--green); border-color: rgba(72,187,120,0.4); }
+    .pill.warn { color: var(--amber); border-color: rgba(242,166,73,0.4); }
+    .container { max-width: 1220px; margin: 24px auto; padding: 0 20px 60px; }
+    .login-box {
+      max-width: 440px; margin: 90px auto; padding: 28px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      box-shadow: 0 18px 50px rgba(0,0,0,0.5);
+    }
+    .login-box h2 { margin: 0 0 8px; color: var(--cyan); }
+    .login-box p { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+    input, textarea, select {
+      width: 100%; background: #09101d; color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px;
+      padding: 10px 12px; font-size: 14px; font-family: inherit;
+    }
+    textarea { min-height: 170px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.45; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); border-radius: 8px;
+      padding: 9px 14px; font-weight: 600; font-size: 13px; color: var(--text);
+      background: #182640; transition: all 0.15s;
+    }
+    button:hover:not(:disabled) { filter: brightness(1.15); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #2b7a78, #319795); border-color: var(--cyan); color: #fff; }
+    .btn-amber { background: linear-gradient(135deg, #b7791f, #d69e2e); border-color: var(--amber); color: #09101d; }
+    .btn-purple { background: linear-gradient(135deg, #553c9a, #6b46c1); border-color: var(--purple); color: #fff; }
+    .btn-approve { background: #22543d; border-color: var(--green); color: #c6f6d5; }
+    .btn-reject { background: #742a2a; border-color: var(--red); color: #fed7d7; }
+    .grid-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 20px; }
+    .stat-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+    .stat-card .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+    .stat-card .val { font-size: 24px; font-weight: 700; margin-top: 4px; color: var(--cyan); }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 22px; }
+    .section { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; margin-bottom: 20px; }
+    .section h2 { margin: 0 0 14px; font-size: 16px; color: var(--amber); display: flex; align-items: center; justify-content: space-between; }
+    .prop-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+    .prop-card.pending { border-left: 4px solid var(--amber); }
+    .prop-card.approved { border-left: 4px solid var(--green); opacity: 0.78; }
+    .prop-card.rejected { border-left: 4px solid var(--red); opacity: 0.65; }
+    .prop-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    .badge.new_system { background: rgba(183,148,244,0.2); color: var(--purple); border: 1px solid rgba(183,148,244,0.4); }
+    .badge.galactic_event { background: rgba(242,166,73,0.2); color: var(--amber); border: 1px solid rgba(242,166,73,0.4); }
+    .badge.economy_balance { background: rgba(79,209,197,0.2); color: var(--cyan); border: 1px solid rgba(79,209,197,0.4); }
+    .badge.new_station { background: rgba(72,187,120,0.2); color: var(--green); border: 1px solid rgba(72,187,120,0.4); }
+    .prop-title { font-size: 16px; font-weight: 700; }
+    .prop-summary { font-size: 13.5px; color: var(--text); margin: 6px 0; line-height: 1.45; }
+    .prop-reason { font-size: 12.5px; color: var(--muted); margin: 4px 0 10px; }
+    details summary { cursor: pointer; font-size: 12px; color: var(--cyan); margin-bottom: 8px; }
+    pre { background: #070c16; border: 1px solid #1e2d48; border-radius: 8px; padding: 10px; font-size: 11.5px; overflow-x: auto; color: #a7c5eb; margin: 6px 0 10px; }
+    .prop-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+    .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 760px) { .form-grid { grid-template-columns: 1fr; } }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+    .toast { position: fixed; bottom: 22px; right: 22px; background: #13253e; border: 1px solid var(--cyan); color: #fff; padding: 12px 18px; border-radius: 10px; font-size: 13.5px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); display: none; z-index: 99; max-width: 420px; }
+    .toast.err { border-color: var(--red); background: #2f1419; }
+    .hidden { display: none !important; }
+    .log-row { font-size: 12px; padding: 7px 0; border-bottom: 1px solid #1b2a44; display: flex; justify-content: space-between; gap: 12px; }
+    .log-row:last-child { border-bottom: none; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>🌌 UNIVERSEA</h1>
+      <span>WARPBOUND İzole Galaktik Konsey Konsolu</span>
+    </div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <span id="openrouter-pill" class="pill">OpenRouter: —</span>
+      <a href="https://warpbound.newkipsoftware.workers.dev" target="_blank" rel="noopener" style="color:var(--cyan); text-decoration:none; font-size:13px; font-weight:600;">Oyunu Aç ↗</a>
+      <button id="btn-logout" class="hidden" style="padding:6px 10px; font-size:12px;">Çıkış</button>
+    </div>
+  </header>
+
+  <div id="login-view" class="login-box">
+    <h2>Galaktik Konsey Girişi</h2>
+    <p>Bu konsol oyundan tamamen ayrı bir Worker üzerinde çalışır. Erişim için <code>ADMIN_KEY</code> anahtarını girin.</p>
+    <label for="admin-key-input">Admin Anahtarı</label>
+    <input id="admin-key-input" type="password" placeholder="ADMIN_KEY..." autocomplete="off" />
+    <div style="margin-top:14px;">
+      <button id="btn-login" class="btn-primary" style="width:100%;">Giriş Yap</button>
+    </div>
+    <p id="login-err" style="color:var(--red); margin-top:12px; margin-bottom:0;"></p>
+  </div>
+
+  <div id="main-view" class="container hidden">
+    <div class="grid-stats">
+      <div class="stat-card"><div class="lbl">Kayıtlı Pilot</div><div class="val" id="st-pilots">0</div></div>
+      <div class="stat-card"><div class="lbl">Ort. Bakiye (GPL)</div><div class="val" id="st-credits">0</div></div>
+      <div class="stat-card"><div class="lbl">Toplam Sistem</div><div class="val" id="st-systems">4</div></div>
+      <div class="stat-card"><div class="lbl">Universea Sistemleri</div><div class="val" id="st-dyn-sys">0</div></div>
+      <div class="stat-card"><div class="lbl">Pano Görevleri</div><div class="val" id="st-missions">0</div></div>
+      <div class="stat-card"><div class="lbl">Bekleyen Onay</div><div class="val" id="st-pending" style="color:var(--amber);">0</div></div>
+    </div>
+
+    <div class="toolbar">
+      <button class="btn-primary" id="btn-run-director">🌌 Evreni Analiz Et &amp; Öneri Üret</button>
+      <button class="btn-amber" id="btn-run-missions">📦 Otonom Görev Üret (3 Görev)</button>
+      <button class="btn-purple" id="btn-run-discovery">🔭 Sınır Keşfi Simüle Et (Taslak Sistem)</button>
+      <button class="btn-primary" id="btn-run-news">📰 Universea Duyurusu Üret</button>
+      <button id="btn-refresh">↻ Yenile</button>
+    </div>
+
+    <div class="section">
+      <h2>📢 Hızlı Sistem Duyurusu Yayınla (Galaktik Pano)</h2>
+      <div style="display:flex; gap:10px; flex-wrap:wrap;">
+        <input id="sys-notice-input" type="text" placeholder="Örn: Bakım tamamlandı, yeni filo dengeleme yaması yayında!" style="flex:1; min-width:260px;" />
+        <button class="btn-amber" id="btn-post-sys-notice">Yayınla</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>
+        <span>📋 Admin Onay Kuyruğu (Universea Önerileri)</span>
+        <span id="active-event-badge" class="pill">Aktif Olay: Yok</span>
+      </h2>
+      <div id="proposals-list"></div>
+    </div>
+
+    <div class="section">
+      <h2>⚙️ Universea OpenRouter Model &amp; Prompt Ayarları</h2>
+      <div class="form-grid" style="margin-bottom:14px;">
+        <div>
+          <label for="cfg-model">OpenRouter Model ID</label>
+          <input id="cfg-model" type="text" placeholder="google/gemini-2.5-flash" />
+          <div class="muted" style="font-size:11.5px; margin-top:4px;">
+            Örnekler: <code>google/gemini-2.5-flash</code>, <code>anthropic/claude-3.5-sonnet</code>, <code>openai/gpt-4o-mini</code>, <code>deepseek/deepseek-chat-v3-0324</code>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div>
+            <label for="cfg-limit">Günlük Yeni Sistem Limiti</label>
+            <input id="cfg-limit" type="number" min="1" max="20" value="2" />
+          </div>
+          <div>
+            <label for="cfg-auto">Yeni Sistem Onay Modu</label>
+            <select id="cfg-auto">
+              <option value="0">Admin Onayı Gerekli (Önerilen)</option>
+              <option value="1">Keşfedilince Otomatik Aç</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div style="margin-bottom:12px;">
+        <label for="cfg-prompt">Universea System Prompt</label>
+        <textarea id="cfg-prompt"></textarea>
+      </div>
+      <button class="btn-primary" id="btn-save-cfg">💾 Ayarları Kaydet</button>
+    </div>
+
+    <div class="section">
+      <h2>🪐 Universea Tarafından Açılan Yıldız Sistemleri</h2>
+      <div id="dyn-systems-list"></div>
+    </div>
+
+    <div class="section">
+      <h2>🧾 Universea Çağrı Geçmişi (OpenRouter Logları)</h2>
+      <div id="logs-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/admin.js"></script>
+</body>
+</html>`;
+
+const ADMIN_JS = `(() => {
+  const KEY_STORAGE = "universea_council_key";
+  let adminKey = sessionStorage.getItem(KEY_STORAGE) || "";
+
+  const $ = (id) => document.getElementById(id);
+  function toast(msg, err = false) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = "toast" + (err ? " err" : "");
+    el.style.display = "block";
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { el.style.display = "none"; }, 4200);
+  }
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Admin-Key": adminKey,
+        ...(opts.headers || {}),
+      },
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: "HTTP " + res.status }));
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  function esc(s) {
+    return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+  function fmtTime(unix) {
+    if (!unix) return "—";
+    return new Date(unix * 1000).toLocaleString("tr-TR");
+  }
+
+  const KIND_LABELS = {
+    new_system: "Yeni Yıldız Sistemi",
+    galactic_event: "Galaktik Olay",
+    economy_balance: "Ekonomi & Denge",
+    new_station: "Yeni İstasyon",
+  };
+
+  async function loadOverview() {
+    const d = await api("/api/overview");
+    $("login-view").classList.add("hidden");
+    $("main-view").classList.remove("hidden");
+    $("btn-logout").classList.remove("hidden");
+
+    const pill = $("openrouter-pill");
+    if (d.has_openrouter_key) {
+      pill.textContent = "OpenRouter: Aktif (" + d.config.model + ")";
+      pill.className = "pill ok";
+    } else {
+      pill.textContent = "OpenRouter: API Key Eksik (Yedek Mod)";
+      pill.className = "pill warn";
+    }
+
+    $("st-pilots").textContent = d.stats.pilots;
+    $("st-credits").textContent = d.stats.avg_credits.toLocaleString("tr-TR");
+    $("st-systems").textContent = d.stats.total_systems;
+    $("st-dyn-sys").textContent = d.stats.dynamic_systems_count;
+    $("st-missions").textContent = d.stats.board_missions;
+    $("st-pending").textContent = (d.proposals || []).filter((p) => p.status === "pending").length;
+
+    $("active-event-badge").textContent = d.config.active_event
+      ? "Aktif Olay: " + d.config.active_event.title
+      : "Aktif Olay: Yok";
+
+    $("cfg-model").value = d.config.model || "";
+    $("cfg-limit").value = d.config.daily_system_limit || 2;
+    $("cfg-auto").value = d.config.auto_approve_systems ? "1" : "0";
+    $("cfg-prompt").value = d.config.system_prompt || "";
+
+    const pList = $("proposals-list");
+    if (!d.proposals || d.proposals.length === 0) {
+      pList.innerHTML = '<div class="muted">Henüz Universea önerisi yok. Yukarıdan "Evreni Analiz Et" veya "Sınır Keşfi Simüle Et" butonuna basabilirsin.</div>';
+    } else {
+      pList.innerHTML = d.proposals.map((p) => {
+        let prettyPayload = p.payload_json;
+        try { prettyPayload = JSON.stringify(JSON.parse(p.payload_json), null, 2); } catch {}
+        const statusLabel = p.status === "pending" ? "⏳ Bekliyor" : p.status === "approved" ? "✅ Onaylandı" : "❌ Reddedildi";
+        const actionsHtml = p.status === "pending"
+          ? '<div class="prop-actions">' +
+              '<button class="btn-approve" data-decide="' + esc(p.id) + '" data-action="approve">✅ Onayla ve Uygula</button>' +
+              '<button class="btn-reject" data-decide="' + esc(p.id) + '" data-action="reject">❌ Reddet</button>' +
+            '</div>'
+          : '<div class="muted" style="font-size:12px;">Karar: ' + statusLabel + ' · ' + fmtTime(p.decided_unix) + (p.admin_note ? ' · Not: ' + esc(p.admin_note) : '') + '</div>';
+        return '<div class="prop-card ' + esc(p.status) + '">' +
+          '<div class="prop-head">' +
+            '<div><span class="badge ' + esc(p.kind) + '">' + esc(KIND_LABELS[p.kind] || p.kind) + '</span>' +
+            '<span class="prop-title" style="margin-left:8px;">' + esc(p.title) + '</span></div>' +
+            '<span class="muted" style="font-size:12px;">' + statusLabel + ' · ' + fmtTime(p.created_unix) + ' · Tetik: ' + esc(p.triggered_by) + '</span>' +
+          '</div>' +
+          '<div class="prop-summary">' + esc(p.summary) + '</div>' +
+          (p.reasoning ? '<div class="prop-reason">💡 <strong>Universea Gerekçesi:</strong> ' + esc(p.reasoning) + '</div>' : '') +
+          '<details><summary>Teknik JSON Detayını Göster</summary><pre>' + esc(prettyPayload) + '</pre></details>' +
+          actionsHtml +
+        '</div>';
+      }).join("");
+    }
+
+    const sList = $("dyn-systems-list");
+    if (!d.dynamic_systems || d.dynamic_systems.length === 0) {
+      sList.innerHTML = '<div class="muted">Henüz onaylanmış dinamik yıldız sistemi yok.</div>';
+    } else {
+      sList.innerHTML = d.dynamic_systems.map((s) =>
+        '<div class="prop-card approved">' +
+          '<div class="prop-head">' +
+            '<div class="prop-title">🪐 ' + esc(s.name) + ' <span class="muted" style="font-size:12px;">(' + esc(s.id) + ')</span></div>' +
+            '<span class="muted" style="font-size:12px;">İlk Keşfeden: <strong style="color:var(--amber);">' + esc(s.discovered_by) + '</strong> · ' + s.distance_ly + ' LY (' + esc(s.parent_system_id) + ' →)</span>' +
+          '</div>' +
+          '<div class="prop-summary">' + esc(s.subtitle) + ' — ' + esc(s.lore) + '</div>' +
+          '<div class="muted" style="font-size:12px;">Koordinat: (' + s.map_x + ', ' + s.map_y + ') · İstasyonlar: ' + ((s.stations || []).map((st) => esc(st.name)).join(", ") || "—") + '</div>' +
+        '</div>'
+      ).join("");
+    }
+
+    const lList = $("logs-list");
+    if (!d.logs || d.logs.length === 0) {
+      lList.innerHTML = '<div class="muted">Henüz çağrı kaydı yok.</div>';
+    } else {
+      lList.innerHTML = d.logs.map((l) =>
+        '<div class="log-row"><div><strong>' + (l.ok ? "✅" : "⚠️") + ' ' + esc(l.trigger_name) + '</strong> ' +
+        '<span class="muted">(' + esc(l.model) + ')</span>' +
+        (l.error_text ? '<div style="color:var(--amber);">' + esc(l.error_text) + '</div>' : '') +
+        '</div><div class="muted" style="white-space:nowrap;">' + fmtTime(l.ts_unix) + '</div></div>'
+      ).join("");
+    }
+  }
+
+  $("btn-login").onclick = async () => {
+    const k = $("admin-key-input").value.trim();
+    if (!k) return;
+    adminKey = k;
+    $("login-err").textContent = "";
+    try {
+      await loadOverview();
+      sessionStorage.setItem(KEY_STORAGE, adminKey);
+    } catch (e) {
+      $("login-err").textContent = e.message;
+      adminKey = "";
+    }
+  };
+  $("admin-key-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") $("btn-login").click();
+  });
+  $("btn-logout").onclick = () => {
+    sessionStorage.removeItem(KEY_STORAGE);
+    adminKey = "";
+    location.reload();
+  };
+  $("btn-refresh").onclick = () => loadOverview().then(() => toast("Güncellendi."));
+
+  $("btn-save-cfg").onclick = async () => {
+    try {
+      await api("/api/config", {
+        method: "POST",
+        body: JSON.stringify({
+          model: $("cfg-model").value.trim(),
+          daily_system_limit: parseInt($("cfg-limit").value, 10) || 2,
+          auto_approve_systems: $("cfg-auto").value === "1",
+          system_prompt: $("cfg-prompt").value.trim(),
+        }),
+      });
+      toast("Universea ayarları kaydedildi!");
+      await loadOverview();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  async function runAction(action, btn) {
+    btn.disabled = true;
+    try {
+      const res = await api("/api/run", {
+        method: "POST",
+        body: JSON.stringify({ action }),
+      });
+      toast("Universea tamamlandı (" + action + ")" + (res.result && res.result.used_ai ? " [OpenRouter AI]" : " [Yerel Yedek]") + "!");
+      await loadOverview();
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+  $("btn-run-director").onclick = (e) => runAction("director", e.currentTarget);
+  $("btn-run-missions").onclick = (e) => runAction("missions", e.currentTarget);
+  $("btn-run-discovery").onclick = (e) => runAction("test_discovery", e.currentTarget);
+  $("btn-run-news").onclick = (e) => runAction("announcement", e.currentTarget);
+  $("btn-post-sys-notice").onclick = async () => {
+    const inp = $("sys-notice-input");
+    const txt = inp.value.trim();
+    if (!txt) return;
+    try {
+      await api("/api/run", { method: "POST", body: JSON.stringify({ action: "system_notice", text: txt }) });
+      inp.value = "";
+      toast("Sistem duyurusu Galaktik Panoda yayınlandı!");
+    } catch (e) { toast(e.message, true); }
+  };
+
+  $("proposals-list").addEventListener("click", async (e) => {
+    const btn = e.target.closest("button[data-decide]");
+    if (!btn) return;
+    const id = btn.dataset.decide;
+    const decision = btn.dataset.action;
+    btn.disabled = true;
+    try {
+      const res = await api("/api/decide", {
+        method: "POST",
+        body: JSON.stringify({ id, decision }),
+      });
+      toast(decision === "approve" ? ("Onaylandı: " + (res.effect || "Uygulandı!")) : "Öneri reddedildi.");
+      await loadOverview();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+    }
+  });
+
+  if (adminKey) {
+    loadOverview().catch(() => {
+      sessionStorage.removeItem(KEY_STORAGE);
+      adminKey = "";
+    });
+  }
+})();`;
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (request.method === "GET" && (path === "/" || path === "/index.html")) {
+      return new Response(ADMIN_HTML, {
+        headers: { "Content-Type": "text/html; charset=utf-8", ...SEC_HEADERS },
+      });
+    }
+    if (request.method === "GET" && path === "/admin.js") {
+      return new Response(ADMIN_JS, {
+        headers: { "Content-Type": "application/javascript; charset=utf-8", ...SEC_HEADERS },
+      });
+    }
+
+    if (!path.startsWith("/api/")) {
+      return new Response("Not Found", { status: 404, headers: SEC_HEADERS });
+    }
+
+    const configuredKey = env && env.ADMIN_KEY ? String(env.ADMIN_KEY).trim() : "";
+    if (!configuredKey) {
+      return jsonResp({
+        ok: false,
+        error: "ADMIN_KEY secret henüz tanımlanmamış. Terminalde `npx wrangler secret put ADMIN_KEY -c wrangler.admin.toml` ile belirleyin.",
+      }, 503);
+    }
+    const providedKey = request.headers.get("X-Admin-Key") || "";
+    if (providedKey !== configuredKey) {
+      return jsonResp({ ok: false, error: "Yetkisiz erişim: Admin anahtarı geçersiz." }, 401);
+    }
+
+    const db = env.DB;
+
+    if (request.method === "GET" && path === "/api/overview") {
+      const [cfg, dynWorld, propRes, logRes, pilotStats, mCnt] = await Promise.all([
+        getUniverseaConfig(db),
+        loadDynamicUniverse(db, BASE_WORLD),
+        db.prepare("SELECT * FROM universea_proposals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_unix DESC LIMIT 50").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT * FROM universea_logs ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT COUNT(*) as cnt, AVG(credits) as avg_cr FROM pilots").first().catch(() => ({ cnt: 0, avg_cr: 0 })),
+        db.prepare("SELECT COUNT(*) as cnt FROM board_missions").first().catch(() => ({ cnt: 0 })),
+      ]);
+      return jsonResp({
+        ok: true,
+        has_openrouter_key: Boolean(env && env.OPENROUTER_API_KEY && String(env.OPENROUTER_API_KEY).trim()),
+        config: cfg,
+        stats: {
+          pilots: pilotStats?.cnt || 0,
+          avg_credits: Math.round(pilotStats?.avg_cr || 0),
+          board_missions: mCnt?.cnt || 0,
+          total_systems: Object.keys(dynWorld.allSystems).length,
+          dynamic_systems_count: dynWorld.dynamicSystems.length,
+          dynamic_stations_count: dynWorld.dynamicStations.length,
+        },
+        proposals: propRes.results || [],
+        dynamic_systems: dynWorld.dynamicSystems,
+        dynamic_stations: dynWorld.dynamicStations,
+        logs: logRes.results || [],
+      });
+    }
+
+    if (request.method === "POST") {
+      let body = {};
+      try { body = await request.json(); } catch { return jsonResp({ ok: false, error: "Geçersiz JSON" }, 400); }
+
+      if (path === "/api/config") {
+        const updates = {};
+        if (typeof body.model === "string" && body.model.trim()) updates.model = body.model.trim();
+        if (typeof body.system_prompt === "string" && body.system_prompt.trim()) updates.system_prompt = body.system_prompt.trim();
+        if (body.daily_system_limit !== undefined) {
+          updates.daily_system_limit = String(Math.max(1, Math.min(20, parseInt(body.daily_system_limit, 10) || 2)));
+        }
+        if (body.auto_approve_systems !== undefined) {
+          updates.auto_approve_systems = body.auto_approve_systems ? "1" : "0";
+        }
+        await setUniverseaConfig(db, updates);
+        return jsonResp({ ok: true, config: await getUniverseaConfig(db) });
+      }
+
+      if (path === "/api/run") {
+        const act = String(body.action || "director");
+        if (act === "missions") {
+          const res = await generateAutonomousMissions(env, db, BASE_WORLD, "admin_manual");
+          return jsonResp({ ok: true, action: act, result: res });
+        }
+        if (act === "announcement") {
+          const res = await generateUniverseaAnnouncement(env, db, BASE_WORLD, "admin_manual");
+          return jsonResp({ ok: true, action: act, result: res });
+        }
+        if (act === "system_notice") {
+          const txt = String(body.text || "").trim().slice(0, 320);
+          if (!txt) return jsonResp({ ok: false, error: "Duyuru metni boş olamaz." }, 400);
+          await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+            .bind("system", `⚙️ [SİSTEM DUYURUSU] ${txt}`, nowUnix()).run();
+          return jsonResp({ ok: true, action: act, result: { text: txt } });
+        }
+        if (act === "test_discovery") {
+          const world = await loadDynamicUniverse(db, BASE_WORLD);
+          const dynList = world.dynamicSystems;
+          const frontierId = dynList.length > 0 ? dynList[dynList.length - 1].id : "karanlik_kusak";
+          const res = await handleFrontierDiscovery(env, db, BASE_WORLD, {
+            pilotName: String(body.pilot_name || "AdminKeşif"),
+            parentSystemId: String(body.parent_system_id || frontierId),
+            anomalyId: `${frontierId}_anomali`,
+            force: true,
+          });
+          return jsonResp({ ok: true, action: act, result: res });
+        }
+        const res = await runUniverseaDirectorCycle(env, db, BASE_WORLD, "admin_manual");
+        return jsonResp({ ok: true, action: "director", result: res });
+      }
+
+      if (path === "/api/decide") {
+        const pid = String(body.id || "");
+        const decision = String(body.decision || "");
+        const note = String(body.admin_note || "").slice(0, 200);
+        const prop = await db.prepare("SELECT * FROM universea_proposals WHERE id = ?1").bind(pid).first();
+        if (!prop) return jsonResp({ ok: false, error: "Öneri bulunamadı." }, 404);
+        if (prop.status !== "pending") return jsonResp({ ok: false, error: "Bu öneri zaten karara bağlanmış." }, 400);
+        if (decision === "approve") {
+          const applied = await applyProposal(env, db, BASE_WORLD, prop, note);
+          return jsonResp({ ok: true, decision: "approved", effect: applied.effect });
+        }
+        if (decision === "reject") {
+          await db.prepare("UPDATE universea_proposals SET status = 'rejected', decided_unix = ?1, admin_note = ?2 WHERE id = ?3")
+            .bind(nowUnix(), note, pid).run();
+          return jsonResp({ ok: true, decision: "rejected" });
+        }
+        return jsonResp({ ok: false, error: "Geçersiz karar (approve/reject)." }, 400);
+      }
+    }
+
+    return jsonResp({ ok: false, error: "Not Found" }, 404);
+  },
+};
