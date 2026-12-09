@@ -116,9 +116,10 @@ pub fn build_render_frame_json(
             BodyKind::Anomaly => "anomaly",
         };
         out.push_str(&format!(
-            "{{\"id\":{},\"kind\":{},\"pos\":[{:.1},{:.1},{:.1}],\"radius\":{:.1},\"color\":{},\"color2\":{},\"rings\":{}}}",
+            "{{\"id\":{},\"kind\":{},\"planet_type\":{},\"pos\":[{:.1},{:.1},{:.1}],\"radius\":{:.1},\"color\":{},\"color2\":{},\"rings\":{}}}",
             escape_json(&b.id),
             escape_json(k),
+            escape_json(&b.planet_type),
             b.pos.x, b.pos.y, b.pos.z,
             b.radius,
             escape_json(&b.color),
@@ -135,6 +136,7 @@ pub fn build_render_frame_json(
             StationKind::Refinery => "refinery",
             StationKind::MiningPost => "mining",
             StationKind::Research => "research",
+            StationKind::Shipyard => "shipyard",
         };
         out.push_str(&format!(
             "{{\"id\":{},\"kind\":{},\"name\":{},\"pos\":[{:.1},{:.1},{:.1}],\"radius\":{:.1}}}",
@@ -326,6 +328,7 @@ pub fn build_render_frame_json(
                     StationKind::Refinery => "refinery",
                     StationKind::MiningPost => "mining",
                     StationKind::Research => "research",
+                    StationKind::Shipyard => "shipyard",
                 };
                 let is_target = target_id == Some(st.id.as_str());
                 objs.push(ProjectedObj {

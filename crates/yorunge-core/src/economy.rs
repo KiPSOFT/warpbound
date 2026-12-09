@@ -153,6 +153,33 @@ pub struct EconomyState {
 }
 
 impl EconomyState {
+    pub fn ensure_station_market(&mut self, station_id: &str) {
+        if self.markets.contains_key(station_id) {
+            return;
+        }
+        let make_slot = |c: Commodity, stock: f64, target: f64, prod: f64, cons: f64| MarketSlot {
+            commodity: c,
+            stock,
+            target_stock: target,
+            production_per_sec: prod,
+            consumption_per_sec: cons,
+        };
+        self.markets.insert(
+            station_id.to_string(),
+            StationMarket {
+                station_id: station_id.to_string(),
+                slots: vec![
+                    make_slot(Commodity::Cevher, 75.0, 90.0, 0.14, 0.04),
+                    make_slot(Commodity::Metal, 65.0, 80.0, 0.10, 0.06),
+                    make_slot(Commodity::Gida, 60.0, 80.0, 0.06, 0.12),
+                    make_slot(Commodity::Teknoloji, 50.0, 70.0, 0.05, 0.08),
+                    make_slot(Commodity::YakitHucresi, 70.0, 85.0, 0.08, 0.08),
+                    make_slot(Commodity::Tibbi, 55.0, 75.0, 0.05, 0.10),
+                ],
+            },
+        );
+    }
+
     pub fn new(universe: &Universe) -> Self {
         let mut markets = BTreeMap::new();
 
@@ -257,6 +284,22 @@ impl EconomyState {
                     make_slot(Commodity::Tibbi, 16.0, 50.0, 0.0, 0.12),
                     make_slot(Commodity::Metal, 30.0, 50.0, 0.0, 0.06),
                     make_slot(Commodity::YakitHucresi, 25.0, 70.0, 0.0, 0.15),
+                ],
+            },
+        );
+
+        // Merkez Yörünge Tersanesi (consumes Metal & Teknoloji for shipbuilding)
+        markets.insert(
+            "merkez_tersanesi".into(),
+            StationMarket {
+                station_id: "merkez_tersanesi".into(),
+                slots: vec![
+                    make_slot(Commodity::Metal, 28.0, 110.0, 0.0, 0.28),
+                    make_slot(Commodity::Teknoloji, 32.0, 95.0, 0.04, 0.22),
+                    make_slot(Commodity::YakitHucresi, 110.0, 90.0, 0.18, 0.05),
+                    make_slot(Commodity::Gida, 55.0, 75.0, 0.04, 0.10),
+                    make_slot(Commodity::Tibbi, 60.0, 70.0, 0.05, 0.08),
+                    make_slot(Commodity::Cevher, 40.0, 60.0, 0.0, 0.05),
                 ],
             },
         );

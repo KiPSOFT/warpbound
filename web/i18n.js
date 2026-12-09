@@ -400,6 +400,7 @@
   const STATIONS_EN = {
     merkez_limani: "Core Harbor",
     yorunge_pazari: "Orbital Market",
+    merkez_tersanesi: "Core Orbital Shipyard",
     kusak_rafinerisi: "Belt Refinery",
     maden_karakolu: "Mining Outpost",
     sinir_arastirma: "Frontier Research Station",
@@ -408,17 +409,28 @@
 
   const BODIES_EN = {
     merkez_gunesi: "Core Sun",
+    kavruk_1: "Scorched I",
     anayurt: "Homeworld",
     kaya: "Crater Moon",
+    merkez_kemeri: "Core Asteroid Belt",
+    altin_dev: "Golden Ring",
     kizil_cuce: "Red Dwarf",
+    volkan_1: "Ember Core",
     demirtasi: "Ironstone",
     kusak_kemeri: "Belt Asteroid Field",
-    sinir_yildizi: "Frontier Star",
+    firtina_devi: "Crimson Storm",
+    sinir_yildizi: "Frontier Star A",
+    sinir_yildizi_b: "Frontier Star B",
+    asit_dunya: "Sulfur Veil",
     mavi_dev: "Blue Giant",
+    sinir_kemeri: "Frontier Debris Belt",
     buzul: "Glacier World",
     sinir_anomali: "Dark Belt Warp Signature",
     solgun_yildiz: "Pale Star",
+    alaca_dunya: "Twilight World",
     kristal_kemeri: "Crystal Mining Field",
+    metan_dunya: "Dark Titan",
+    karanlik_anomali: "Unknown Frontier Warp Signature",
   };
 
   const SHIPS_EN = {
@@ -797,6 +809,26 @@
     listeners.add(fn);
   }
 
+  function registerDynamicTranslations(dynamicSystems, dynamicStations) {
+    if (Array.isArray(dynamicSystems)) {
+      for (const s of dynamicSystems) {
+        if (!s || !s.id) continue;
+        if (s.name_en) SYSTEMS_EN[s.id] = s.name_en;
+        for (const b of s.bodies || []) {
+          if (b && b.id && b.name_en) BODIES_EN[b.id] = b.name_en;
+        }
+        for (const st of s.stations || []) {
+          if (st && st.id && st.name_en) STATIONS_EN[st.id] = st.name_en;
+        }
+      }
+    }
+    if (Array.isArray(dynamicStations)) {
+      for (const st of dynamicStations) {
+        if (st && st.id && st.name_en) STATIONS_EN[st.id] = st.name_en;
+      }
+    }
+  }
+
   window.I18N = {
     getLang: () => currentLang,
     setLang,
@@ -808,6 +840,7 @@
     trStation,
     trBody,
     trEntity,
+    registerDynamicTranslations,
     trShip,
     trShipRole,
     trShipDesc,

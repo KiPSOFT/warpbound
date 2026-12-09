@@ -112,3 +112,68 @@ CREATE TABLE IF NOT EXISTS global_notices (
   text TEXT NOT NULL,
   ts_unix INTEGER NOT NULL
 );
+
+-- Universea AI Game Master & Dynamic Universe Tables
+CREATE TABLE IF NOT EXISTS dynamic_systems (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  lore TEXT NOT NULL DEFAULT '',
+  map_x REAL NOT NULL,
+  map_y REAL NOT NULL,
+  sun_color TEXT NOT NULL DEFAULT '#ffdca8',
+  parent_system_id TEXT NOT NULL,
+  lane_id TEXT NOT NULL,
+  distance_ly REAL NOT NULL DEFAULT 8.0,
+  discovered_by TEXT NOT NULL DEFAULT 'Universea',
+  discovered_unix INTEGER NOT NULL DEFAULT 0,
+  bodies_json TEXT NOT NULL DEFAULT '[]',
+  stations_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS dynamic_stations (
+  id TEXT PRIMARY KEY,
+  system_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'outpost',
+  pos_x REAL NOT NULL,
+  pos_y REAL NOT NULL,
+  pos_z REAL NOT NULL,
+  radius REAL NOT NULL DEFAULT 220.0,
+  dock_r REAL NOT NULL DEFAULT 580.0,
+  fuel_price REAL NOT NULL DEFAULT 1.9,
+  has_shipyard INTEGER NOT NULL DEFAULT 0,
+  has_research INTEGER NOT NULL DEFAULT 0,
+  description TEXT NOT NULL DEFAULT '',
+  created_unix INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS universea_proposals (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  reasoning TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'pending',
+  triggered_by TEXT NOT NULL DEFAULT 'cron',
+  created_unix INTEGER NOT NULL DEFAULT 0,
+  decided_unix INTEGER,
+  admin_note TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS universea_config (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS universea_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trigger_name TEXT NOT NULL,
+  model TEXT NOT NULL,
+  prompt_summary TEXT NOT NULL DEFAULT '',
+  result_summary TEXT NOT NULL DEFAULT '',
+  ok INTEGER NOT NULL DEFAULT 1,
+  error_text TEXT NOT NULL DEFAULT '',
+  ts_unix INTEGER NOT NULL DEFAULT 0
+);

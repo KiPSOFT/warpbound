@@ -14,6 +14,7 @@ pub struct CelestialBody {
     pub id: String,
     pub name: String,
     pub kind: BodyKind,
+    pub planet_type: String,
     pub pos: Vec3,
     pub radius: f64,
     pub color: String,
@@ -31,6 +32,7 @@ pub enum StationKind {
     Refinery,
     MiningPost,
     Research,
+    Shipyard,
 }
 
 #[derive(Clone, Debug)]
@@ -94,14 +96,15 @@ impl Universe {
     pub fn new() -> Self {
         let mut systems = Vec::new();
 
-        // 1. MERKEZ SİSTEMİ
+        // 1. MERKEZ SİSTEMİ (G-tipi Sarı Yıldız — 360° Gerçekçi Eşmerkezli Yörüngeler)
+        // Yıldız merkezde: (0, 0, -28000) | 4 farklı çeyrekte gezegenler (asla yan yana dizilmez!)
         systems.push(StarSystem {
             id: "merkez".into(),
             name: "Merkez Sistemi".into(),
             subtitle: "Başlangıç Limanı ve Ticaret Merkezi".into(),
             map_x: 0.0,
             map_y: 0.0,
-            sun_dir: Vec3::new(-0.62, 0.35, 0.70).norm(),
+            sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
             sun_color: "#ffdf9e".into(),
             unlocked: true,
             bodies: vec![
@@ -109,40 +112,90 @@ impl Universe {
                     id: "merkez_gunesi".into(),
                     name: "Merkez Güneşi".into(),
                     kind: BodyKind::Star,
-                    pos: Vec3::new(-38000.0, 21000.0, 42000.0),
-                    radius: 4200.0,
+                    planet_type: "star".into(),
+                    pos: Vec3::new(0.0, 0.0, -28000.0),
+                    radius: 4400.0,
                     color: "#ffe6a3".into(),
                     secondary_color: "#ff9b42".into(),
                     has_rings: false,
                     scannable: true,
                     scan_reward: 220,
-                    description: "G-tipi kararlı ana kol yıldızı. Ticaret rotalarının odak noktası.".into(),
+                    description: "G-tipi kararlı ana kol yıldızı. Merkez Sistemi'nin kütleçekim merkezi.".into(),
+                },
+                CelestialBody {
+                    id: "kavruk_1".into(),
+                    name: "Kavruk I".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "scorched_rock".into(),
+                    // R = 15,000 m, angle = -140° (yıldızın arka-sol tarafında!)
+                    pos: Vec3::new(-11500.0, -240.0, -37600.0),
+                    radius: 1350.0,
+                    color: "#9a8572".into(),
+                    secondary_color: "#57483d".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 250,
+                    description: "Yıldıza en yakın kavruk iç yörünge gezegeni. Yoğun kraterli silikat kabuk.".into(),
                 },
                 CelestialBody {
                     id: "anayurt".into(),
                     name: "Anayurt".into(),
                     kind: BodyKind::Planet,
-                    pos: Vec3::new(-4200.0, -1400.0, 12500.0),
+                    planet_type: "terran".into(),
+                    // R = 30,500 m, angle = +98° (yaşanabilir bölge, Merkez Limanı yörüngesinde!)
+                    pos: Vec3::new(-4600.0, -350.0, 2200.0),
                     radius: 3200.0,
                     color: "#3e7cb8".into(),
                     secondary_color: "#69b09a".into(),
-                    has_rings: true,
+                    has_rings: false,
                     scannable: true,
                     scan_reward: 260,
-                    description: "Okyanusları ve ince buz halkalarıyla Merkez Sistemi'nin yaşanabilir gezegeni.".into(),
+                    description: "Yaşanabilir bölgenin kalbindeki mavi okyanuslu ana gezegen.".into(),
                 },
                 CelestialBody {
                     id: "kaya".into(),
                     name: "Kaya Uydusu".into(),
                     kind: BodyKind::Moon,
-                    pos: Vec3::new(5600.0, 1100.0, 11200.0),
+                    planet_type: "rocky_moon".into(),
+                    // Anayurt'un uydusu (~8.2 km uzakta yörüngede)
+                    pos: Vec3::new(-11400.0, 260.0, 6800.0),
                     radius: 1150.0,
                     color: "#8e887f".into(),
                     secondary_color: "#57524c".into(),
                     has_rings: false,
                     scannable: true,
                     scan_reward: 240,
-                    description: "Anayurt'un kraterli doğal uydusu. Eski yörünge gözlemevlerine ev sahipliği yapar.".into(),
+                    description: "Anayurt yörüngesindeki kraterli doğal uydu.".into(),
+                },
+                CelestialBody {
+                    id: "merkez_kemeri".into(),
+                    name: "Merkez Asteroit Kuşağı".into(),
+                    kind: BodyKind::AsteroidBelt,
+                    planet_type: "belt".into(),
+                    // R = 44,500 m, orta donma çizgisinde (Anayurt ile Altın Halka arasında!)
+                    pos: Vec3::new(31460.0, 220.0, -59460.0),
+                    radius: 1400.0,
+                    color: "#b8a28c".into(),
+                    secondary_color: "#6e5c4a".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 310,
+                    description: "Anayurt ile Altın Halka arasındaki orta asteroit kuşağı.".into(),
+                },
+                CelestialBody {
+                    id: "altin_dev".into(),
+                    name: "Altın Halka".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "gas_giant_gold".into(),
+                    // R = 61,000 m, angle = +15° (kuşağın dışındaki gaz devi!)
+                    pos: Vec3::new(58920.0, 1450.0, -12210.0),
+                    radius: 4200.0,
+                    color: "#e2c385".into(),
+                    secondary_color: "#9e7c48".into(),
+                    has_rings: true,
+                    scannable: true,
+                    scan_reward: 340,
+                    description: "Dış yörüngedeki görkemli buz halkalı altın gaz devi.".into(),
                 },
             ],
             stations: vec![
@@ -157,29 +210,43 @@ impl Universe {
                     has_shipyard: true,
                     has_research: false,
                     fuel_price_per_unit: 1.5,
-                    description: "Ana yörünge ticaret merkezi, tersane ve lojistik üssü.".into(),
+                    description: "Anayurt yörüngesindeki ana ticaret merkezi, tersane ve lojistik üssü.".into(),
                 },
                 Station {
                     id: "yorunge_pazari".into(),
                     name: "Yörünge Pazarı".into(),
                     system_id: "merkez".into(),
                     kind: StationKind::Outpost,
-                    pos: Vec3::new(3400.0, 280.0, 5600.0),
+                    pos: Vec3::new(4200.0, 240.0, 7400.0),
                     radius: 190.0,
                     dock_radius: 550.0,
                     has_shipyard: false,
                     has_research: false,
                     fuel_price_per_unit: 1.8,
-                    description: "Kaya Uydusu rotasında hızlı kurye ve serbest ticaret karakolu.".into(),
+                    description: "Anayurt-Kaya Lagrange noktasındaki hızlı kurye ve serbest ticaret karakolu.".into(),
+                },
+                Station {
+                    id: "merkez_tersanesi".into(),
+                    name: "Merkez Yörünge Tersanesi".into(),
+                    system_id: "merkez".into(),
+                    kind: StationKind::Shipyard,
+                    // Altın Halka yörüngesinde (gezegen yüzeyinden ~7 km açıkta)
+                    pos: Vec3::new(52600.0, 1180.0, -9200.0),
+                    radius: 270.0,
+                    dock_radius: 760.0,
+                    has_shipyard: true,
+                    has_research: false,
+                    fuel_price_per_unit: 1.55,
+                    description: "Altın Halka yörüngesindeki açık-çerçeveli kuru havuz ve filo tersanesi.".into(),
                 },
             ],
             asteroids: vec![],
         });
 
-        // 2. KUŞAK SİSTEMİ
+        // 2. KUŞAK SİSTEMİ (K-tipi Kızıl Cüce — Kepler Yörüngeleri + Orta Kuşak)
         let mut belt_asteroids = Vec::new();
         let mut rng = Rng::new(0xC05A_7711);
-        let belt_center = Vec3::new(-2400.0, -120.0, 3900.0);
+        let belt_center = Vec3::new(-40400.0, -140.0, -11290.0);
         for i in 0..24 {
             let angle = (i as f64 / 24.0) * std::f64::consts::TAU + rng.range(-0.15, 0.15);
             let dist = rng.range(380.0, 1450.0);
@@ -205,7 +272,7 @@ impl Universe {
             subtitle: "Madencilik ve Rafineri Bölgesi".into(),
             map_x: 7.5,
             map_y: 2.5,
-            sun_dir: Vec3::new(0.75, 0.28, 0.59).norm(),
+            sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
             sun_color: "#ff9b63".into(),
             unlocked: true,
             bodies: vec![
@@ -213,20 +280,38 @@ impl Universe {
                     id: "kizil_cuce".into(),
                     name: "Kızıl Cüce".into(),
                     kind: BodyKind::Star,
-                    pos: Vec3::new(42000.0, 15000.0, 34000.0),
-                    radius: 3600.0,
+                    planet_type: "star".into(),
+                    pos: Vec3::new(0.0, 0.0, -26000.0),
+                    radius: 3800.0,
                     color: "#ff8c52".into(),
                     secondary_color: "#d94524".into(),
                     has_rings: false,
                     scannable: true,
                     scan_reward: 320,
-                    description: "Turuncu-kızıl ışık saçan yoğun cüce yıldız.".into(),
+                    description: "Turuncu-kızıl ışık saçan yoğun K-tipi cüce yıldız.".into(),
+                },
+                CelestialBody {
+                    id: "volkan_1".into(),
+                    name: "Kor Çekirdek".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "lava_world".into(),
+                    // R = 14,500 m, yıldızın sağ-arkasında
+                    pos: Vec3::new(11880.0, -850.0, -34320.0),
+                    radius: 1650.0,
+                    color: "#d94e1f".into(),
+                    secondary_color: "#2b1612".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 360,
+                    description: "Yıldıza aşırı yakın yörüngedeki magma nehirli lav gezegeni.".into(),
                 },
                 CelestialBody {
                     id: "demirtasi".into(),
                     name: "Demirtaşı".into(),
                     kind: BodyKind::Planet,
-                    pos: Vec3::new(5800.0, -1800.0, 14500.0),
+                    planet_type: "iron_rust".into(),
+                    // R = 28,600 m, Kuşak Rafinerisi yörüngesinde
+                    pos: Vec3::new(5600.0, -240.0, 2100.0),
                     radius: 2800.0,
                     color: "#a85a3a".into(),
                     secondary_color: "#69311e".into(),
@@ -239,6 +324,8 @@ impl Universe {
                     id: "kusak_kemeri".into(),
                     name: "Kuşak Kemeri".into(),
                     kind: BodyKind::AsteroidBelt,
+                    planet_type: "belt".into(),
+                    // R = 43,000 m, orta donma çizgisinde!
                     pos: belt_center,
                     radius: 1350.0,
                     color: "#b09980".into(),
@@ -246,7 +333,22 @@ impl Universe {
                     has_rings: false,
                     scannable: true,
                     scan_reward: 400,
-                    description: "Cevher bakımından zengin yoğun asteroit kuşağı. Madencilik lazeriyle kazılabilir.".into(),
+                    description: "Cevher bakımından zengin yoğun orta asteroit kuşağı. Madencilik lazeriyle kazılabilir.".into(),
+                },
+                CelestialBody {
+                    id: "firtina_devi".into(),
+                    name: "Kızıl Fırtına".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "gas_giant_crimson".into(),
+                    // R = 60,000 m, dış yörüngede
+                    pos: Vec3::new(-25360.0, 1650.0, -80380.0),
+                    radius: 3900.0,
+                    color: "#cc663d".into(),
+                    secondary_color: "#e6ccb0".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 420,
+                    description: "Kuşak dış yörüngesinde dev siklon fırtınaları barındıran kızıl gaz devi.".into(),
                 },
             ],
             stations: vec![
@@ -261,80 +363,131 @@ impl Universe {
                     has_shipyard: true,
                     has_research: false,
                     fuel_price_per_unit: 1.6,
-                    description: "Ham cevheri işlenmiş metale çeviren dev endüstriyel rafineri.".into(),
+                    description: "Demirtaşı yörüngesinde ham cevheri işlenmiş metale çeviren dev rafineri.".into(),
                 },
                 Station {
                     id: "maden_karakolu".into(),
                     name: "Maden Karakolu".into(),
                     system_id: "kusak".into(),
                     kind: StationKind::MiningPost,
-                    pos: Vec3::new(-3800.0, -160.0, 4400.0),
-                    radius: 185.0,
-                    dock_radius: 540.0,
+                    pos: Vec3::new(-36800.0, -100.0, -9800.0),
+                    radius: 215.0,
+                    dock_radius: 600.0,
                     has_shipyard: false,
                     has_research: false,
                     fuel_price_per_unit: 2.0,
-                    description: "Kuşak Kemeri kenarında madenciler için ileri ikmal ve yükleme istasyonu.".into(),
+                    description: "Kuşak Kemeri kenarında ağır plazma kırıcılı madencilik platformu.".into(),
                 },
             ],
             asteroids: belt_asteroids,
         });
 
-        // 3. SINIR SİSTEMİ
+        // 3. SINIR SİSTEMİ (İKİLİ YILDIZ SİSTEMİ: B-tipi Mavi Dev + K-tipi Turuncu Eşlikçi!)
         systems.push(StarSystem {
             id: "sinir".into(),
             name: "Sınır Sistemi".into(),
-            subtitle: "Araştırma ve Keşif Bölgesi".into(),
+            subtitle: "İkili Yıldız Araştırma ve Keşif Bölgesi".into(),
             map_x: 14.0,
             map_y: -3.5,
-            sun_dir: Vec3::new(-0.35, 0.62, 0.70).norm(),
+            sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
             sun_color: "#b7dcff".into(),
             unlocked: true,
             bodies: vec![
                 CelestialBody {
                     id: "sinir_yildizi".into(),
-                    name: "Sınır Yıldızı".into(),
+                    name: "Sınır Yıldızı A".into(),
                     kind: BodyKind::Star,
-                    pos: Vec3::new(-22000.0, 36000.0, 42000.0),
-                    radius: 4000.0,
+                    planet_type: "star".into(),
+                    pos: Vec3::new(-3800.0, 0.0, -28900.0),
+                    radius: 4400.0,
                     color: "#cfe8ff".into(),
                     secondary_color: "#6bb4ff".into(),
                     has_rings: false,
                     scannable: true,
                     scan_reward: 420,
-                    description: "Parlak mavi-beyaz tayflı genç yıldız.".into(),
+                    description: "Parlak mavi-beyaz tayflı ikili sistem birincil dev yıldızı.".into(),
+                },
+                CelestialBody {
+                    id: "sinir_yildizi_b".into(),
+                    name: "Sınır Yıldızı B".into(),
+                    kind: BodyKind::Star,
+                    planet_type: "star".into(),
+                    pos: Vec3::new(4600.0, 420.0, -27100.0),
+                    radius: 2900.0,
+                    color: "#ffbe73".into(),
+                    secondary_color: "#d95b24".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 440,
+                    description: "Sınır Yıldızı A ile ortak kütle merkezi etrafında dönen turuncu eşlikçi yıldız.".into(),
+                },
+                CelestialBody {
+                    id: "asit_dunya".into(),
+                    name: "Sülfür Bulutu".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "venusian_haze".into(),
+                    // R = 19,000 m, sağ-arka çeyrek
+                    pos: Vec3::new(16110.0, -920.0, -38070.0),
+                    radius: 1950.0,
+                    color: "#e6c468".into(),
+                    secondary_color: "#9c752b".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 450,
+                    description: "İkili yıldızın sıcak iç yörüngesinde sülfürik bulutlarla örtülü gezegen.".into(),
                 },
                 CelestialBody {
                     id: "mavi_dev".into(),
                     name: "Mavi Dev".into(),
                     kind: BodyKind::Planet,
-                    pos: Vec3::new(-6400.0, 1800.0, 16500.0),
+                    planet_type: "gas_giant_blue".into(),
+                    // R = 31,100 m, Sınır Araştırma İstasyonu yörüngesinde
+                    pos: Vec3::new(-6800.0, 220.0, 2300.0),
                     radius: 4400.0,
                     color: "#2f5f9e".into(),
                     secondary_color: "#6ba4d9".into(),
                     has_rings: true,
                     scannable: true,
                     scan_reward: 520,
-                    description: "Geniş halkalı gaz devi. Üst atmosferinde yüksek enerjili fırtınalar görülür.".into(),
+                    description: "Geniş halkalı mavi gaz devi. Üst atmosferinde yüksek enerjili fırtınalar görülür.".into(),
+                },
+                CelestialBody {
+                    id: "sinir_kemeri".into(),
+                    name: "Sınır Enkaz Kuşağı".into(),
+                    kind: BodyKind::AsteroidBelt,
+                    planet_type: "belt".into(),
+                    // R = 45,500 m, orta-dış kuşak
+                    pos: Vec3::new(-39400.0, 320.0, -50750.0),
+                    radius: 1400.0,
+                    color: "#9eb4c7".into(),
+                    secondary_color: "#52697d".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 470,
+                    description: "İkili yıldızın kütleçekim rezonansında toplanmış buzlu asteroit kuşağı.".into(),
                 },
                 CelestialBody {
                     id: "buzul".into(),
                     name: "Buzul".into(),
                     kind: BodyKind::Planet,
-                    pos: Vec3::new(6200.0, -900.0, 12800.0),
-                    radius: 2000.0,
+                    planet_type: "ice_world".into(),
+                    // R = 62,000 m, doğu dış yörüngede
+                    pos: Vec3::new(58260.0, -1450.0, -6800.0),
+                    radius: 2200.0,
                     color: "#a7cde0".into(),
                     secondary_color: "#5f8ca3".into(),
                     has_rings: false,
                     scannable: true,
                     scan_reward: 480,
-                    description: "Kalın buz kabuğu altında yeraltı okyanusu barındıran soğuk dünya.".into(),
+                    description: "Dış soğuk yörüngede yeraltı okyanusu barındıran çatlak buz dünyası.".into(),
                 },
                 CelestialBody {
                     id: "sinir_anomali".into(),
                     name: "Karanlık Kuşak Warp İzi".into(),
                     kind: BodyKind::Anomaly,
-                    pos: Vec3::new(3800.0, 420.0, 6200.0),
+                    planet_type: "anomaly".into(),
+                    // R = 76,000 m, en dış sınırda
+                    pos: Vec3::new(23480.0, 520.0, 44280.0),
                     radius: 320.0,
                     color: "#6df0d8".into(),
                     secondary_color: "#9a6bff".into(),
@@ -355,14 +508,14 @@ impl Universe {
                 has_shipyard: true,
                 has_research: true,
                 fuel_price_per_unit: 2.1,
-                description: "Keşif verilerinin toplandığı, yeni warp rotalarının onaylandığı bilim üssü.".into(),
+                description: "Mavi Dev yörüngesinde keşif verilerinin toplandığı ve yeni warp rotalarının onaylandığı bilim üssü.".into(),
             }],
             asteroids: vec![],
         });
 
-        // 4. KARANLIK KUŞAK (Keşif ile açılan yeni maden sahası - Phase 4 expansion!)
+        // 4. KARANLIK KUŞAK (Yaşlı Morötesi Yıldız — Alaca -> Orta Kristal Kuşağı -> Karanlık Titan)
         let mut deep_asteroids = Vec::new();
-        let deep_center = Vec3::new(2200.0, 120.0, 4600.0);
+        let deep_center = Vec3::new(6200.0, 120.0, 3800.0);
         for i in 0..18 {
             let angle = (i as f64 / 18.0) * std::f64::consts::TAU + rng.range(-0.1, 0.1);
             let dist = rng.range(350.0, 1200.0);
@@ -387,7 +540,7 @@ impl Universe {
             subtitle: "Keşfedilen Derin Maden Sahası".into(),
             map_x: 21.5,
             map_y: 1.5,
-            sun_dir: Vec3::new(0.45, 0.45, 0.77).norm(),
+            sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
             sun_color: "#c6a8ff".into(),
             unlocked: false, // Unlocked when sinir_anomali route is delivered!
             bodies: vec![
@@ -395,7 +548,8 @@ impl Universe {
                     id: "solgun_yildiz".into(),
                     name: "Solgun Yıldız".into(),
                     kind: BodyKind::Star,
-                    pos: Vec3::new(28000.0, 26000.0, 46000.0),
+                    planet_type: "star".into(),
+                    pos: Vec3::new(0.0, 0.0, -26000.0),
                     radius: 3400.0,
                     color: "#d4c2ff".into(),
                     secondary_color: "#7f5cd6".into(),
@@ -405,9 +559,26 @@ impl Universe {
                     description: "Morötesi parıltılı yaşlı yıldız.".into(),
                 },
                 CelestialBody {
+                    id: "alaca_dunya".into(),
+                    name: "Alaca Dünya".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "biolum_world".into(),
+                    // R = 16,500 m, iç-orta yörüngede
+                    pos: Vec3::new(-14290.0, -880.0, -17750.0),
+                    radius: 2600.0,
+                    color: "#4452b8".into(),
+                    secondary_color: "#22e0cc".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 690,
+                    description: "Gece yarımküresinde biyolüminesans ormanları parlayan gizemli dünya.".into(),
+                },
+                CelestialBody {
                     id: "kristal_kemeri".into(),
                     name: "Kristal Maden Sahası".into(),
                     kind: BodyKind::AsteroidBelt,
+                    planet_type: "belt".into(),
+                    // R = 30,500 m, orta kuşakta!
                     pos: deep_center,
                     radius: 1300.0,
                     color: "#9fd4e8".into(),
@@ -415,7 +586,37 @@ impl Universe {
                     has_rings: false,
                     scannable: true,
                     scan_reward: 750,
-                    description: "Yüksek saflıkta cevher içeren bakir asteroit sahası.".into(),
+                    description: "Yüksek saflıkta cevher içeren bakir orta asteroit sahası.".into(),
+                },
+                CelestialBody {
+                    id: "metan_dunya".into(),
+                    name: "Karanlık Titan".into(),
+                    kind: BodyKind::Planet,
+                    planet_type: "methane_tundra".into(),
+                    // R = 48,000 m, dış yörüngede
+                    pos: Vec3::new(37820.0, 1480.0, -55550.0),
+                    radius: 2900.0,
+                    color: "#c8904a".into(),
+                    secondary_color: "#2c3448".into(),
+                    has_rings: true,
+                    scannable: true,
+                    scan_reward: 780,
+                    description: "Dış soğuk yörüngede hidrokarbon gölleri ve kehribar sisli atmosfer.".into(),
+                },
+                CelestialBody {
+                    id: "karanlik_anomali".into(),
+                    name: "Bilinmeyen Sınır Warp İzi".into(),
+                    kind: BodyKind::Anomaly,
+                    planet_type: "anomaly".into(),
+                    // R = 64,000 m, en dış sınırda
+                    pos: Vec3::new(-33920.0, 620.0, 28270.0),
+                    radius: 320.0,
+                    color: "#7fffe4".into(),
+                    secondary_color: "#c084ff".into(),
+                    has_rings: false,
+                    scannable: true,
+                    scan_reward: 1350,
+                    description: "Karanlık Kuşak'ın ötesine uzanan gizemli warp sinyali. Taranıp teslim edildiğinde Universea yeni bir yıldız sistemi keşfini çözümler!".into(),
                 },
             ],
             stations: vec![Station {
@@ -424,12 +625,12 @@ impl Universe {
                 system_id: "karanlik_kusak".into(),
                 kind: StationKind::MiningPost,
                 pos: Vec3::new(0.0, 0.0, 2400.0),
-                radius: 210.0,
-                dock_radius: 580.0,
+                radius: 220.0,
+                dock_radius: 600.0,
                 has_shipyard: false,
                 has_research: false,
                 fuel_price_per_unit: 2.3,
-                description: "Yeni açılan Karanlık Kuşak maden sahasındaki ileri ikmal platformu.".into(),
+                description: "Yeni açılan Karanlık Kuşak maden sahasındaki ileri madencilik platformu.".into(),
             }],
             asteroids: deep_asteroids,
         });
@@ -503,6 +704,87 @@ impl Universe {
             }
         }
         None
+    }
+
+    pub fn upsert_dynamic_system(
+        &mut self,
+        mut sys: StarSystem,
+        parent_system_id: &str,
+        lane_id: &str,
+        distance_ly: f64,
+        discovered_by: Option<String>,
+    ) {
+        if sys.asteroids.is_empty() {
+            let mut seed: u64 = 0x517cc1b727220a95;
+            for b in sys.id.bytes() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(b as u64);
+            }
+            let mut rng = Rng::new(seed | 1);
+            // Spawn mineable asteroids right around the system's mid-system AsteroidBelt body!
+            let center = sys
+                .bodies
+                .iter()
+                .find(|b| b.kind == BodyKind::AsteroidBelt)
+                .map(|b| b.pos)
+                .unwrap_or(Vec3::new(-2200.0, 140.0, 4400.0));
+            for i in 0..16 {
+                let ang = (i as f64 / 16.0) * std::f64::consts::TAU + rng.range(-0.2, 0.2);
+                let dist = rng.range(420.0, 1250.0);
+                sys.asteroids.push(Asteroid {
+                    id: format!("{}_ast_{}", sys.id, i + 1),
+                    pos: Vec3::new(
+                        center.x + ang.cos() * dist,
+                        center.y + rng.range(-220.0, 220.0),
+                        center.z + ang.sin() * dist,
+                    ),
+                    radius: rng.range(24.0, 56.0),
+                    ore_remaining: rng.range(8.0, 18.0),
+                    max_ore: 18.0,
+                    rot_phase: rng.range(0.0, 6.28),
+                });
+            }
+        }
+        let sys_id = sys.id.clone();
+        if let Some(existing) = self.systems.iter_mut().find(|s| s.id == sys_id) {
+            let extra_stations: Vec<Station> = existing
+                .stations
+                .iter()
+                .filter(|st| !sys.stations.iter().any(|ns| ns.id == st.id))
+                .cloned()
+                .collect();
+            *existing = sys;
+            existing.stations.extend(extra_stations);
+        } else {
+            self.systems.push(sys);
+        }
+        if !lane_id.is_empty() && !parent_system_id.is_empty() {
+            if let Some(lane) = self.warp_lanes.iter_mut().find(|l| l.id == lane_id) {
+                lane.discovered = true;
+                if discovered_by.is_some() {
+                    lane.discovered_by = discovered_by;
+                }
+            } else {
+                self.warp_lanes.push(WarpLane {
+                    id: lane_id.to_string(),
+                    from_system: parent_system_id.to_string(),
+                    to_system: sys_id,
+                    distance_ly: distance_ly.max(2.0),
+                    discovered: true,
+                    discovered_by,
+                    anomaly_body_id: None,
+                });
+            }
+        }
+    }
+
+    pub fn upsert_dynamic_station(&mut self, st: Station) {
+        if let Some(sys) = self.systems.iter_mut().find(|s| s.id == st.system_id) {
+            if let Some(existing) = sys.stations.iter_mut().find(|x| x.id == st.id) {
+                *existing = st;
+            } else {
+                sys.stations.push(st);
+            }
+        }
     }
 
     pub fn system_distance_ly(&self, from_id: &str, to_id: &str) -> Option<f64> {

@@ -12,3 +12,8 @@ node_modules/
 *.key
 .DS_Store
 /web/yorunge.wasm
+/cloudflare/universea.js
+/cloudflare/admin-worker.js
+/wrangler.admin.toml
+*.bundle
+/flange.*

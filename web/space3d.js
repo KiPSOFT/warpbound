@@ -34,7 +34,7 @@
   const FS_PLANET = `
     precision highp float;
     uniform vec3 uSunDir;
-    uniform int uPlanetType; // 0=anayurt, 1=demirtasi, 2=mavi_dev, 3=buzul, 4=kaya
+    uniform int uPlanetType; // 0..19 (20 astrophysical planet archetypes!)
     uniform float uTime;
     varying vec3 vObjPos;
     varying vec3 vWorldNorm;
@@ -74,67 +74,199 @@
       vec3 l = normalize(uSunDir);
       vec3 v = normalize(vViewDir);
 
-      // Micro-bump height gradient for crisp rocky/mountain relief
       float h0 = fbm(p * 4.5);
       float hx = fbm((p + vec3(0.02, 0.0, 0.0)) * 4.5);
       float hy = fbm((p + vec3(0.0, 0.02, 0.0)) * 4.5);
-      vec3 bumpN = normalize(n + vec3(h0 - hx, h0 - hy, 0.0) * 1.4);
+      vec3 bumpN = normalize(n + vec3(h0 - hx, h0 - hy, 0.0) * 1.45);
 
       vec3 albedo = vec3(0.5);
       vec3 atmoColor = vec3(0.35, 0.72, 1.0);
+      vec3 emissive = vec3(0.0);
       float specStrength = 0.08;
+      float atmoStrength = 0.78;
       vec3 useN = n;
 
       if (uPlanetType == 0) {
-        // Anayurt: rich sapphire oceans, detailed green/desert/mountain continents, polar caps, drifting clouds
+        // 0. Lava World: obsidian basalt plates cracked by incandescent magma rivers
+        float h = fbm(p * 5.2);
+        float rift = 1.0 - smoothstep(0.0, 0.11, abs(h - 0.50));
+        albedo = mix(vec3(0.09, 0.07, 0.08), vec3(0.24, 0.16, 0.14), h);
+        emissive = mix(vec3(0.95, 0.22, 0.02), vec3(1.0, 0.82, 0.25), rift) * rift * 1.35;
+        useN = bumpN;
+        atmoColor = vec3(1.0, 0.36, 0.10);
+        specStrength = 0.12;
+      } else if (uPlanetType == 1) {
+        // 1. Scorched Rock: Mercury-like sun-baked silicate craters
+        float h = fbm(p * 5.8);
+        float cr = smoothstep(0.22, 0.45, noise(p * 14.0));
+        albedo = mix(vec3(0.26, 0.22, 0.19), vec3(0.66, 0.58, 0.50), h * 0.65 + cr * 0.35);
+        useN = bumpN;
+        atmoColor = vec3(0.85, 0.65, 0.45);
+        atmoStrength = 0.22;
+      } else if (uPlanetType == 2) {
+        // 2. Sulfur Volcanic (Io): vivid yellow-ochre sulfur plains & glowing vents
+        float h = fbm(p * 4.8);
+        float vent = smoothstep(0.74, 0.86, fbm(p * 9.0));
+        albedo = mix(vec3(0.56, 0.44, 0.10), vec3(0.95, 0.86, 0.28), h);
+        albedo = mix(albedo, vec3(0.45, 0.15, 0.06), smoothstep(0.62, 0.78, h0));
+        emissive = vec3(1.0, 0.42, 0.05) * vent * 0.85;
+        useN = bumpN;
+        atmoColor = vec3(0.98, 0.80, 0.24);
+        atmoStrength = 0.55;
+      } else if (uPlanetType == 3) {
+        // 3. Venusian Haze: dense swirling sulfuric golden-cream cloud deck
+        float sw = fbm(p * 3.8 + vec3(uTime * 0.015, 0.0, 0.0));
+        float band = sin(p.y * 10.0 + sw * 4.5) * 0.5 + 0.5;
+        albedo = mix(vec3(0.76, 0.56, 0.22), vec3(0.96, 0.87, 0.62), band * 0.55 + sw * 0.45);
+        atmoColor = vec3(1.0, 0.82, 0.42);
+        specStrength = 0.18;
+        atmoStrength = 1.05;
+      } else if (uPlanetType == 4) {
+        // 4. Hot Jupiter: super-heated crimson-amber gas giant with glowing thermal bands
+        float sw = fbm(p * 4.5 + vec3(uTime * 0.022, 0.0, 0.0));
+        float band = sin(p.y * 20.0 + sw * 5.0) * 0.5 + 0.5;
+        albedo = mix(vec3(0.42, 0.08, 0.05), vec3(0.94, 0.42, 0.12), band);
+        emissive = vec3(0.95, 0.28, 0.04) * smoothstep(0.68, 0.90, sw) * 0.55;
+        atmoColor = vec3(1.0, 0.46, 0.18);
+        specStrength = 0.15;
+      } else if (uPlanetType == 5) {
+        // 5. Terran (Anayurt): sapphire oceans, green/mountain continents, polar caps, drifting clouds
         float h = fbm(p * 3.2);
         float detail = fbm(p * 11.0);
         float isLand = smoothstep(0.495, 0.525, h);
-        vec3 deepOcean = vec3(0.04, 0.18, 0.44);
-        vec3 shallowOcean = vec3(0.10, 0.46, 0.72);
-        vec3 ocean = mix(deepOcean, shallowOcean, smoothstep(0.30, 0.50, h));
-        vec3 forest = vec3(0.16, 0.44, 0.24);
-        vec3 highland = vec3(0.62, 0.54, 0.34);
-        vec3 mountain = vec3(0.76, 0.74, 0.70);
-        vec3 land = mix(forest, highland, smoothstep(0.54, 0.68, h + (detail - 0.5) * 0.16));
-        land = mix(land, mountain, smoothstep(0.72, 0.84, h + detail * 0.12));
+        vec3 ocean = mix(vec3(0.04, 0.18, 0.44), vec3(0.10, 0.46, 0.72), smoothstep(0.30, 0.50, h));
+        vec3 land = mix(vec3(0.16, 0.44, 0.24), vec3(0.62, 0.54, 0.34), smoothstep(0.54, 0.68, h + (detail - 0.5) * 0.16));
+        land = mix(land, vec3(0.76, 0.74, 0.70), smoothstep(0.72, 0.84, h + detail * 0.12));
         albedo = mix(ocean, land, isLand);
         useN = normalize(mix(n, bumpN, isLand * 0.85));
-
         float polar = smoothstep(0.75, 0.88, abs(p.y) + (h - 0.5) * 0.18);
         albedo = mix(albedo, vec3(0.92, 0.96, 1.0), polar);
-
-        float cloudNoise = fbm(p * 4.8 + vec3(uTime * 0.012, 0.0, uTime * 0.004));
-        float clouds = smoothstep(0.52, 0.74, cloudNoise);
+        float clouds = smoothstep(0.52, 0.74, fbm(p * 4.8 + vec3(uTime * 0.012, 0.0, uTime * 0.004)));
         albedo = mix(albedo, vec3(0.96, 0.98, 1.0), clouds * 0.68);
         specStrength = mix(0.55, 0.06, isLand) * (1.0 - clouds * 0.75);
         atmoColor = vec3(0.36, 0.78, 1.0);
-      } else if (uPlanetType == 1) {
-        // Demirtaşı: rust-iron strata, deep canyon ridges, volcanic craters
+      } else if (uPlanetType == 6) {
+        // 6. Ocean World: deep global sea with turquoise coral archipelagos & cyclone clouds
+        float h = fbm(p * 4.2);
+        float isle = smoothstep(0.66, 0.71, h);
+        vec3 sea = mix(vec3(0.02, 0.15, 0.38), vec3(0.08, 0.58, 0.74), smoothstep(0.35, 0.66, h));
+        albedo = mix(sea, vec3(0.28, 0.64, 0.38), isle);
+        float clouds = smoothstep(0.54, 0.76, fbm(p * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
+        albedo = mix(albedo, vec3(0.95, 0.99, 1.0), clouds * 0.72);
+        specStrength = (1.0 - isle) * 0.65 * (1.0 - clouds * 0.7);
+        atmoColor = vec3(0.24, 0.84, 1.0);
+      } else if (uPlanetType == 7) {
+        // 7. Desert Dune: golden ochre sand seas & wind-carved mesas
+        float h = fbm(p * 4.4);
+        float dunes = sin(p.x * 26.0 + p.z * 18.0 + h * 5.0) * 0.5 + 0.5;
+        albedo = mix(vec3(0.64, 0.42, 0.18), vec3(0.92, 0.74, 0.42), h * 0.7 + dunes * 0.3);
+        useN = bumpN;
+        atmoColor = vec3(0.96, 0.76, 0.44);
+        specStrength = 0.06;
+        atmoStrength = 0.55;
+      } else if (uPlanetType == 8) {
+        // 8. Jungle Super-Earth: lush emerald-jade canopy continents & humid teal seas
+        float h = fbm(p * 3.5);
+        float isLand = smoothstep(0.42, 0.46, h);
+        vec3 sea = vec3(0.04, 0.28, 0.36);
+        vec3 canopy = mix(vec3(0.06, 0.34, 0.16), vec3(0.22, 0.62, 0.28), fbm(p * 9.0));
+        albedo = mix(sea, canopy, isLand);
+        float clouds = smoothstep(0.50, 0.72, fbm(p * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
+        albedo = mix(albedo, vec3(0.92, 0.98, 0.96), clouds * 0.62);
+        useN = normalize(mix(n, bumpN, isLand * 0.7));
+        specStrength = mix(0.45, 0.05, isLand);
+        atmoColor = vec3(0.32, 0.90, 0.72);
+      } else if (uPlanetType == 9) {
+        // 9. Savanna Steppe: warm terracotta/amber plains & turquoise inland seas
+        float h = fbm(p * 3.6);
+        float isLand = smoothstep(0.44, 0.48, h);
+        albedo = mix(vec3(0.08, 0.38, 0.52), mix(vec3(0.68, 0.52, 0.24), vec3(0.46, 0.52, 0.22), fbm(p * 8.0)), isLand);
+        useN = normalize(mix(n, bumpN, isLand * 0.8));
+        atmoColor = vec3(0.52, 0.82, 0.94);
+        specStrength = mix(0.42, 0.07, isLand);
+      } else if (uPlanetType == 10) {
+        // 10. Iron Rust (Demirtaşı): Mars-like rust-iron strata, canyon ridges, dusty caps
         float h = fbm(p * 4.6);
         float band = sin(p.y * 12.0 + h * 4.5) * 0.5 + 0.5;
         albedo = mix(vec3(0.34, 0.12, 0.07), vec3(0.82, 0.40, 0.22), h * 0.68 + band * 0.32);
+        albedo = mix(albedo, vec3(0.88, 0.86, 0.84), smoothstep(0.84, 0.93, abs(p.y)));
         useN = bumpN;
         atmoColor = vec3(0.92, 0.48, 0.28);
         specStrength = 0.07;
-      } else if (uPlanetType == 2) {
-        // Mavi Dev: turbulent banded gas giant with storm swirls
+      } else if (uPlanetType == 11) {
+        // 11. Bioluminescent World: deep indigo twilight world with glowing cyan-violet flora
+        float h = fbm(p * 4.0);
+        float isLand = smoothstep(0.48, 0.53, h);
+        albedo = mix(vec3(0.05, 0.07, 0.22), vec3(0.14, 0.12, 0.34), isLand);
+        float bio = smoothstep(0.58, 0.78, fbm(p * 10.0)) * isLand;
+        emissive = mix(vec3(0.08, 0.92, 0.85), vec3(0.68, 0.28, 1.0), h0) * bio * 0.75;
+        useN = normalize(mix(n, bumpN, isLand * 0.75));
+        atmoColor = vec3(0.48, 0.52, 1.0);
+        specStrength = mix(0.45, 0.08, isLand);
+      } else if (uPlanetType == 12) {
+        // 12. Tidally Locked Eyeball World: scorched sunward eye, green twilight ring, frozen night side
+        float sunFace = dot(n, l);
+        float h = fbm(p * 4.2);
+        vec3 hotEye = mix(vec3(0.76, 0.46, 0.20), vec3(0.92, 0.76, 0.48), h);
+        vec3 twilight = mix(vec3(0.06, 0.26, 0.48), vec3(0.16, 0.52, 0.30), smoothstep(0.48, 0.54, h));
+        vec3 frozen = mix(vec3(0.55, 0.72, 0.86), vec3(0.90, 0.96, 1.0), h);
+        albedo = mix(frozen, twilight, smoothstep(-0.12, 0.18, sunFace));
+        albedo = mix(albedo, hotEye, smoothstep(0.32, 0.62, sunFace));
+        useN = bumpN;
+        atmoColor = vec3(0.58, 0.84, 1.0);
+        specStrength = 0.28;
+      } else if (uPlanetType == 13) {
+        // 13. Blue Gas Giant (Mavi Dev): Neptune-like cobalt bands & bright storm swirls
         float swirl = fbm(p * 4.2 + vec3(uTime * 0.01, 0.0, 0.0));
         float bands = sin(p.y * 18.0 + swirl * 4.0) * 0.5 + 0.5;
         albedo = mix(vec3(0.09, 0.22, 0.46), vec3(0.48, 0.76, 0.96), bands);
         albedo = mix(albedo, vec3(0.80, 0.92, 1.0), smoothstep(0.66, 0.84, swirl) * 0.60);
         atmoColor = vec3(0.42, 0.78, 1.0);
         specStrength = 0.14;
-      } else if (uPlanetType == 3) {
-        // Buzul: cryo-ice fractured world with cyan glacial rifts
+      } else if (uPlanetType == 14) {
+        // 14. Gold Ringed Giant (Saturn): warm champagne-ochre equatorial bands
+        float swirl = fbm(p * 3.6 + vec3(uTime * 0.008, 0.0, 0.0));
+        float bands = sin(p.y * 22.0 + swirl * 2.4) * 0.5 + 0.5;
+        albedo = mix(vec3(0.66, 0.54, 0.34), vec3(0.94, 0.86, 0.66), bands);
+        albedo = mix(albedo, vec3(0.48, 0.36, 0.22), smoothstep(0.75, 0.95, abs(p.y)) * 0.55);
+        atmoColor = vec3(0.95, 0.84, 0.58);
+        specStrength = 0.12;
+      } else if (uPlanetType == 15) {
+        // 15. Crimson Storm Giant (Jupiter): rust/cream turbulent belts & storm eddies
+        float swirl = fbm(p * 5.0 + vec3(uTime * 0.014, 0.0, 0.0));
+        float bands = sin(p.y * 24.0 + swirl * 4.2) * 0.5 + 0.5;
+        albedo = mix(vec3(0.64, 0.26, 0.14), vec3(0.94, 0.84, 0.70), bands);
+        albedo = mix(albedo, vec3(0.84, 0.22, 0.10), smoothstep(0.68, 0.82, swirl) * 0.65);
+        atmoColor = vec3(0.96, 0.62, 0.40);
+        specStrength = 0.12;
+      } else if (uPlanetType == 16) {
+        // 16. Emerald Gas Giant: exotic jade-teal swirling ammonia clouds
+        float swirl = fbm(p * 4.4 + vec3(uTime * 0.012, 0.0, 0.0));
+        float bands = sin(p.y * 19.0 + swirl * 3.8) * 0.5 + 0.5;
+        albedo = mix(vec3(0.06, 0.36, 0.30), vec3(0.34, 0.84, 0.68), bands);
+        albedo = mix(albedo, vec3(0.78, 0.98, 0.90), smoothstep(0.68, 0.85, swirl) * 0.5);
+        atmoColor = vec3(0.32, 0.95, 0.76);
+        specStrength = 0.14;
+      } else if (uPlanetType == 17) {
+        // 17. Ice World (Buzul): cryo-ice fractured shell with cyan subsurface rifts
         float h = fbm(p * 5.4);
         float crack = smoothstep(0.45, 0.51, abs(h - 0.5) * 4.2);
         albedo = mix(vec3(0.24, 0.50, 0.68), vec3(0.86, 0.95, 1.0), crack);
         useN = bumpN;
         atmoColor = vec3(0.58, 0.90, 1.0);
         specStrength = 0.42;
+      } else if (uPlanetType == 18) {
+        // 18. Methane Tundra (Titan): amber haze over dark hydrocarbon seas & frost
+        float h = fbm(p * 4.6);
+        float sea = smoothstep(0.44, 0.49, h);
+        albedo = mix(vec3(0.10, 0.12, 0.18), vec3(0.68, 0.52, 0.32), sea);
+        float haze = fbm(p * 3.2 + vec3(uTime * 0.009, 0.0, 0.0));
+        albedo = mix(albedo, vec3(0.86, 0.64, 0.34), haze * 0.45);
+        atmoColor = vec3(0.96, 0.68, 0.32);
+        specStrength = mix(0.48, 0.08, sea);
+        atmoStrength = 1.0;
       } else {
-        // Kaya Uydusu: sharp cratered lunar surface with basalt maria
+        // 19. Rocky Moon (Kaya): sharp cratered lunar surface with basalt maria
         float h = fbm(p * 5.2);
         float c2 = noise(p * 12.0);
         float craters = smoothstep(0.20, 0.42, c2);
@@ -142,18 +274,19 @@
         useN = bumpN;
         atmoColor = vec3(0.65, 0.68, 0.72);
         specStrength = 0.05;
+        atmoStrength = 0.18;
       }
 
       float ndl = dot(useN, l);
       float diffuse = smoothstep(-0.32, 0.78, ndl);
-      float fillLight = max(0.0, dot(useN, normalize(vec3(-0.55, 0.35, -0.75)))) * 0.24;
+      float fillLight = max(0.0, dot(useN, normalize(vec3(-0.55, 0.35, -0.75)))) * 0.22;
       float fresnel = pow(1.0 - max(0.0, dot(n, v)), 2.8);
       vec3 halfVec = normalize(l + v);
       float spec = pow(max(0.0, dot(useN, halfVec)), 36.0) * specStrength * max(0.0, ndl);
 
-      vec3 lit = albedo * (0.12 + diffuse * 0.96 + fillLight) + vec3(1.0, 0.96, 0.88) * spec;
+      vec3 lit = albedo * (0.11 + diffuse * 0.96 + fillLight) + vec3(1.0, 0.96, 0.88) * spec + emissive;
       float atmoMask = fresnel * smoothstep(-0.45, 0.55, dot(n, l));
-      vec3 finalColor = lit + atmoColor * atmoMask * (uPlanetType == 4 ? 0.20 : 0.80);
+      vec3 finalColor = lit + atmoColor * atmoMask * atmoStrength;
       gl_FragColor = vec4(finalColor, 1.0);
     }
   `;
@@ -264,6 +397,7 @@
   const FS_STATION = `
     precision highp float;
     uniform vec3 uSunDir;
+    uniform sampler2D uHullTex;
     varying vec3 vLocalPos;
     varying vec3 vLocalNorm;
     varying vec3 vWorldNorm;
@@ -274,12 +408,8 @@
       return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
     }
 
-    float finishNoise(vec2 uv) {
-      vec2 cell = floor(uv);
-      vec2 t = fract(uv);
-      t = t * t * (3.0 - 2.0 * t);
-      return mix(mix(hash2(cell), hash2(cell + vec2(1.0, 0.0)), t.x),
-                 mix(hash2(cell + vec2(0.0, 1.0)), hash2(cell + vec2(1.0)), t.x), t.y);
+    float luma(vec3 c) {
+      return dot(c, vec3(0.299, 0.587, 0.114));
     }
 
     void main() {
@@ -288,50 +418,78 @@
       vec3 v = normalize(vViewDir);
       float matCode = vColor.a;
 
-      // Pure emissive glow elements (shuttlebay forcefields, furnace vents, deflector dishes)
+      // Glowing emissive elements (shuttlebay forcefields, molten smelters, subspace dishes, docking beacons)
       if (matCode > 0.7) {
-        float pulse = 0.92 + 0.08 * sin(vLocalPos.x * 18.0 + vLocalPos.y * 18.0);
-        float edgeRim = pow(1.0 - max(0.0, dot(n, v)), 2.0);
-        gl_FragColor = vec4(vColor.rgb * (0.78 + edgeRim * 0.20) * pulse, 1.0);
+        float ndv = max(0.0, dot(n, v));
+        float grid = 0.86 + 0.14 * smoothstep(-0.4, 0.7, sin(vLocalPos.x * 75.0 + vLocalPos.z * 75.0));
+        vec3 core = mix(vColor.rgb * 0.78, vec3(0.92, 0.98, 1.0), pow(ndv, 2.0) * 0.42);
+        gl_FragColor = vec4(core * grid * 1.08, 1.0);
         return;
       }
 
-      vec3 an = abs(normalize(vLocalNorm));
-      // Sample a continuous finish in model space across curved and flat surfaces.
-      vec2 finishUV = vec2(dot(vLocalPos, vec3(1.7, 0.35, -0.8)),
-                           dot(vLocalPos, vec3(0.6, 2.1, 1.3)));
-      float grain = finishNoise(finishUV * vec2(2.0, 10.0));
-      float patina = finishNoise(finishUV);
-      vec3 hullAlbedo = vColor.rgb * (0.90 + 0.12 * patina + 0.04 * grain);
-      vec2 triUV = an.x > an.z ? vLocalPos.zy : vLocalPos.xy;
+      // Glossy smoked-glass observation domes / skylights (matCode ~ 0.5)
+      if (matCode > 0.4 && matCode <= 0.65) {
+        float ndv = max(0.0, dot(n, v));
+        float fresnel = pow(1.0 - ndv, 2.8);
+        vec3 halfVec = normalize(l + v);
+        float specSun = pow(max(0.0, dot(n, halfVec)), 120.0) * 1.45;
+        vec3 glassCol = vec3(0.03, 0.05, 0.08) + vec3(0.45, 0.62, 0.80) * fresnel * 0.70 + vec3(0.95, 0.98, 1.0) * specSun;
+        gl_FragColor = vec4(glassCol, 1.0);
+        return;
+      }
 
-      // Crisp Square Architectural Viewport Windows using uniform triplanar UV (never stretched!)
+      // Smooth 3D Triplanar Metallic Hull Plating Texture + Micro-Bump Relief!
+      vec3 an = abs(normalize(vLocalNorm));
+      vec3 blend = pow(an, vec3(4.0));
+      blend /= (blend.x + blend.y + blend.z + 0.0001);
+      float tileScale = 1.85;
+      vec2 uvX = vLocalPos.zy * tileScale;
+      vec2 uvY = vLocalPos.xz * tileScale;
+      vec2 uvZ = vLocalPos.xy * tileScale;
+      vec3 tx = texture2D(uHullTex, uvX).rgb;
+      vec3 ty = texture2D(uHullTex, uvY).rgb;
+      vec3 tz = texture2D(uHullTex, uvZ).rgb;
+      vec3 texCol = tx * blend.x + ty * blend.y + tz * blend.z;
+
+      vec2 domUV = an.y > 0.58 ? uvY : (an.x > an.z ? uvX : uvZ);
+      float eps = 0.0028;
+      float h0 = luma(texture2D(uHullTex, domUV).rgb);
+      float hx = luma(texture2D(uHullTex, domUV + vec2(eps, 0.0)).rgb);
+      float hy = luma(texture2D(uHullTex, domUV + vec2(0.0, eps)).rgb);
+      vec3 bumpN = normalize(n + vec3(h0 - hx, h0 - hy, 0.0) * 0.72);
+
+      float texLuma = luma(texCol);
+      vec3 detailTint = mix(vec3(1.0), texCol * 1.34, 0.78);
+      vec3 hullAlbedo = vColor.rgb * detailTint;
+
+      // Crisp Architectural Viewport Windows on vertical hull walls (matCode ~ 0.25)
       float winMask = 0.0;
       if (matCode > 0.15 && an.y < 0.45) {
-        vec2 wUV = vec2(triUV.x * 34.0, vLocalPos.y * 28.0);
+        vec2 triUV = an.x > an.z ? vLocalPos.zy : vLocalPos.xy;
+        vec2 wUV = vec2(triUV.x * 38.0, vLocalPos.y * 32.0);
         vec2 wc = floor(wUV);
         vec2 wf = fract(wUV);
-        vec2 pane = 1.0 - smoothstep(vec2(0.18, 0.09), vec2(0.28, 0.18), abs(wf - 0.5));
+        vec2 pane = 1.0 - smoothstep(vec2(0.18, 0.10), vec2(0.28, 0.18), abs(wf - 0.5));
         float inPane = pane.x * pane.y;
-        float deckRow = step(0.35, hash2(vec2(0.0, wc.y * 1.7)));
-        float lit = step(0.42, hash2(wc + vec2(5.1, 2.7)));
+        float deckRow = step(0.32, hash2(vec2(0.0, wc.y * 1.7)));
+        float lit = step(0.40, hash2(wc + vec2(5.1, 2.7)));
         winMask = inPane * deckRow * lit;
       }
 
-      // Balanced Filmic 3-Point PBR-Style Lighting (never blows out to flat white!)
-      float keyLight = max(0.0, dot(n, l));
-      float fillLight = max(0.0, dot(n, normalize(vec3(-0.4, 0.5, -0.7)))) * 0.22;
-      float backRim = pow(1.0 - max(0.0, dot(n, v)), 3.2) * (0.035 + 0.12 * keyLight);
+      // Machined 3-Point Metallic Aerospace Lighting
+      float keyLight = max(0.0, dot(bumpN, l));
+      float fillLight = max(0.0, dot(bumpN, normalize(vec3(-0.4, 0.5, -0.7)))) * 0.24;
+      float backRim = pow(1.0 - max(0.0, dot(n, v)), 3.2) * (0.04 + 0.16 * keyLight);
       vec3 halfVec = normalize(l + v);
-      float spec = pow(max(0.0, dot(n, halfVec)), 56.0) * (0.30 + 0.10 * grain) * keyLight;
+      float specMask = clamp(texLuma * 1.30, 0.25, 1.15);
+      float spec = pow(max(0.0, dot(bumpN, halfVec)), 64.0) * 0.48 * specMask * keyLight;
 
       float rad = length(vLocalPos.xz);
       float ao = 0.78 + 0.22 * clamp(rad * 0.65 + abs(vLocalPos.y) * 0.8, 0.0, 1.0);
-      vec3 lit = hullAlbedo * (0.16 + keyLight * 0.72 + fillLight) * ao
-               + vec3(0.86, 0.93, 1.0) * spec
+      vec3 lit = hullAlbedo * (0.17 + keyLight * 0.75 + fillLight) * ao
+               + vec3(0.88, 0.94, 1.0) * spec
                + vec3(0.38, 0.72, 0.96) * backRim;
 
-      // Soft filmic tone-mapping so bright highlights stay sculptural and metallic
       lit = lit / (lit + vec3(0.45)) * 1.32;
 
       vec3 winColor = vec3(1.0, 0.86, 0.56);
@@ -872,6 +1030,68 @@
       quad(last.a, last.b, last.c, last.d, [0, 1, 0]);
     }
 
+    // Chamfered architectural Starbase ring (octagonal beveled cross-section + clean sealed endcaps on open C-arcs!)
+    addBeveledRing(innerR, outerR, height, bevel, segs, topRgba, sideRgba, yOff = 0, arcStart = 0, arcSpan = Math.PI * 2) {
+      const h = height * 0.5;
+      const b = Math.min(bevel, (outerR - innerR) * 0.32, h * 0.45);
+      // 8-point chamfered cross-section profile in (r, y) going CCW around the ring tube
+      const prof = [
+        [innerR + b, yOff + h,     0,  1,    topRgba],  // 0: top inner
+        [outerR - b, yOff + h,     0,  1,    topRgba],  // 1: top outer
+        [outerR,     yOff + h - b, 0.7, 0.7, topRgba],  // 2: outer upper chamfer
+        [outerR,     yOff - h + b, 1,  0,    sideRgba], // 3: outer wall bottom
+        [outerR - b, yOff - h,     0.7,-0.7, topRgba],  // 4: outer lower chamfer
+        [innerR + b, yOff - h,     0, -1,    topRgba],  // 5: bottom inner
+        [innerR,     yOff - h + b,-0.7,-0.7, topRgba],  // 6: inner lower chamfer
+        [innerR,     yOff + h - b,-1,  0,    sideRgba], // 7: inner wall top
+      ];
+      const P = prof.length;
+      const segNorms = [
+        [0, 1], [0.707, 0.707], [1, 0], [0.707, -0.707],
+        [0, -1], [-0.707, -0.707], [-1, 0], [-0.707, 0.707],
+      ];
+      const segCols = [topRgba, topRgba, sideRgba, topRgba, topRgba, topRgba, sideRgba, topRgba];
+      for (let i = 0; i < segs; i++) {
+        const a0 = arcStart + (i / segs) * arcSpan;
+        const a1 = arcStart + ((i + 1) / segs) * arcSpan;
+        const c0 = Math.cos(a0), s0 = Math.sin(a0);
+        const c1 = Math.cos(a1), s1 = Math.sin(a1);
+        for (let k = 0; k < P; k++) {
+          const k1 = (k + 1) % P;
+          const [r0, y0] = prof[k];
+          const [r1, y1] = prof[k1];
+          const [nr, ny] = segNorms[k];
+          const rgba = segCols[k];
+          const base = this.pos.length / 3;
+          this._v(c0 * r0, y0, s0 * r0, c0 * nr, ny, s0 * nr, rgba);
+          this._v(c0 * r1, y1, s0 * r1, c0 * nr, ny, s0 * nr, rgba);
+          this._v(c1 * r1, y1, s1 * r1, c1 * nr, ny, s1 * nr, rgba);
+          this._v(c1 * r0, y0, s1 * r0, c1 * nr, ny, s1 * nr, rgba);
+          this.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        }
+      }
+      // Seal both ends cleanly if this is an open C-arc!
+      if (arcSpan < Math.PI * 2 - 0.01) {
+        const addEndCap = (ang, dirSign) => {
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          const nx = -sa * dirSign, nz = ca * dirSign;
+          const rMid = (innerR + outerR) * 0.5;
+          const cIdx = this._v(ca * rMid, yOff, sa * rMid, nx, 0, nz, sideRgba);
+          const start = this.pos.length / 3;
+          for (let k = 0; k < P; k++) {
+            this._v(ca * prof[k][0], prof[k][1], sa * prof[k][0], nx, 0, nz, sideRgba);
+          }
+          for (let k = 0; k < P; k++) {
+            const k1 = (k + 1) % P;
+            if (dirSign > 0) this.idx.push(cIdx, start + k, start + k1);
+            else this.idx.push(cIdx, start + k1, start + k);
+          }
+        };
+        addEndCap(arcStart, -1);
+        addEndCap(arcStart + arcSpan, 1);
+      }
+    }
+
     // Flat-beveled architectural Starbase ring (can be full 360 or open C-arc!)
     addFlatRing(innerR, outerR, height, segs, rgba, yOff = 0, arcStart = 0, arcSpan = Math.PI * 2) {
       const h = height * 0.5;
@@ -999,167 +1219,285 @@
     }
   }
 
-  // Faithful 3D Starbase models matching our 4 hero station designs!
+  // Faithful 1-to-1 Textured 3D Starbase Models matching web/assets/station-*.png!
   function buildStationMesh(gl, kind) {
     const b = new StationMeshBuilder();
-    // Material codes in alpha: 0.0 = plated hull, 0.25 = windowed plated hull, 0.95 = glowing emissive
-    const pearl = [0.84, 0.89, 0.96, 0.0];
-    const pearlWin = [0.82, 0.88, 0.95, 0.25];
-    const slate = [0.46, 0.54, 0.66, 0.0];
-    const gunmetal = [0.44, 0.43, 0.42, 0.0];
-    const steelWin = [0.52, 0.50, 0.48, 0.25];
-    const cyan = [0.35, 0.92, 1.0, 0.95];
-    const amber = [1.0, 0.68, 0.26, 0.95];
-    const violet = [0.56, 0.62, 1.0, 0.95];
+    // Material codes in alpha: 0.0 = textured hull, 0.25 = windowed hull, 0.50 = smoked glass, 0.95 = glowing emissive
+    const pearl = [0.86, 0.90, 0.96, 0.0];
+    const pearlWin = [0.84, 0.89, 0.95, 0.25];
+    const silver = [0.68, 0.74, 0.82, 0.0];
+    const slate = [0.42, 0.49, 0.60, 0.0];
+    const darkSteel = [0.22, 0.25, 0.30, 0.0];
+    const gunmetal = [0.44, 0.44, 0.45, 0.0];
+    const steelWin = [0.54, 0.53, 0.52, 0.25];
+    const rust = [0.48, 0.34, 0.24, 0.0];
+    const obsidian = [0.04, 0.05, 0.07, 0.0];
+    const glass = [0.06, 0.12, 0.20, 0.50];
+    const cyan = [0.24, 0.90, 1.0, 0.95];
+    const amber = [1.0, 0.72, 0.26, 0.95];
+    const violet = [0.48, 0.52, 1.0, 0.95];
 
     if (kind === "hub") {
-      // MERKEZ LİMANI: Monumental Earth Spacedock-Inspired Vertical Starport!
-      // Iconic mushroom-domed upper crown + 4 recessed glowing cyan starship docking bays + tall tapered central stem
+      // MERKEZ LİMANI: 1-to-1 with web/assets/station-hub.png!
+      // Wide chamfered orbital habitat ring + central domed core with recessed glowing cyan shuttlebay + 3 sweeping T-shaped docking arms!
+      b.addBeveledRing(0.56, 0.90, 0.17, 0.045, 56, pearl, pearlWin, 0.0);
+      b.addBeveledRing(0.60, 0.86, 0.04, 0.012, 56, silver, slate, 0.092);
+      b.addBeveledRing(0.60, 0.86, 0.04, 0.012, 56, slate, darkSteel, -0.092);
+
+      // Central tiered command dome core (r = 0.43)
       b.addLathe([
-        [0.01, -1.18, slate],
-        [0.14, -1.10, slate],
-        [0.20, -0.96, pearlWin],
-        [0.16, -0.84, slate],
-        [0.24, -0.62, pearlWin],
-        [0.20, -0.45, slate],
-        [0.28, -0.22, pearlWin],
-        [0.34, -0.02, slate],
-        [0.64,  0.14, pearl],
-        [0.98,  0.24, pearlWin],
-        [1.06,  0.34, pearlWin], // Wide monumental upper crown waist (with docking doors!)
-        [1.06,  0.50, pearlWin],
-        [0.96,  0.62, pearl],
-        [0.74,  0.76, pearlWin],
-        [0.46,  0.88, pearl],
-        [0.24,  0.96, slate],
-        [0.18,  1.06, pearlWin],
-        [0.08,  1.16, slate],
-        [0.01,  1.24, cyan],
-      ], 48, pearl);
+        [0.01, -0.22, slate],
+        [0.24, -0.20, darkSteel],
+        [0.36, -0.13, silver],
+        [0.43, -0.05, pearlWin],
+        [0.44,  0.07, pearlWin],
+        [0.38,  0.16, pearl],
+        [0.25,  0.22, pearlWin],
+        [0.16,  0.27, silver],
+        [0.10,  0.30, pearl],
+        [0.01,  0.31, pearl],
+      ], 44, pearl);
 
-      // Concentric structural service rings around the tapering stem
-      b.addFlatRing(0.24, 0.36, 0.05, 36, slate, -0.52);
-      b.addFlatRing(0.18, 0.28, 0.04, 32, slate, -0.82);
-      // Glowing cyan ventral core & upper command beacon ring
-      b.addFlatRing(0.20, 0.24, 0.04, 28, cyan, -1.04);
-      b.addFlatRing(0.20, 0.26, 0.035, 28, amber, 0.94);
+      // Recessed glowing cyan central shuttlebay cavern on +Z face (matching station-hub.png!)
+      b.addPrism(
+        [-0.22, -0.02, 0.30], [0.22, -0.02, 0.30], [0.18, 0.13, 0.28], [-0.18, 0.13, 0.28],
+        [-0.24, -0.02, 0.45], [0.24, -0.02, 0.45], [0.19, 0.12, 0.43], [-0.19, 0.12, 0.43],
+        darkSteel
+      );
+      b.addShipBox(0, 0.055, 0.445, 0.34, 0.095, 0.03, cyan);
+      b.addShipBox(0, -0.055, 0.448, 0.28, 0.045, 0.025, cyan);
 
-      // 4 Massive Recessed Glowing Cyan Starship Docking Bay Doors around the Spacedock crown waist!
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * Math.PI * 2;
+      // 3 Sweeping T-Shaped Hammerhead Docking Arms (120° apart, arching smoothly over the main ring!)
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + Math.PI * 0.5 + Math.PI / 3;
         const ca = Math.cos(a), sa = Math.sin(a);
-        // Armored docking bay collar frame
-        b.addBox(ca * 1.04, 0.42, sa * 1.04, 0.14, 0.20, 0.36, -a, slate);
-        // Luminous cyan pressurized docking gate inside collar
-        b.addBox(ca * 1.08, 0.42, sa * 1.08, 0.07, 0.13, 0.26, -a, cyan);
-        // Approach guide beacon lights flanking each bay
-        const px = -sa * 0.22, pz = ca * 0.22;
-        b.addBox(ca * 1.09 + px, 0.42, sa * 1.09 + pz, 0.04, 0.04, 0.04, -a, amber);
-        b.addBox(ca * 1.09 - px, 0.42, sa * 1.09 - pz, 0.04, 0.04, 0.04, -a, amber);
-      }
-
-      // Upper crown vertical fin ribs & sensor antennas
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + 0.52;
-        b.addBox(Math.cos(a) * 0.55, 0.84, Math.sin(a) * 0.55, 0.28, 0.06, 0.05, -a, slate);
+        // Radial arm bridge from central core out past the ring to r = 1.12
+        b.addBox(ca * 0.74, 0.075, sa * 0.74, 0.78, 0.095, 0.20, -a, pearl);
+        b.addBox(ca * 0.74, 0.125, sa * 0.74, 0.74, 0.022, 0.11, -a, silver);
+        b.addBox(ca * 0.74, -0.055, sa * 0.74, 0.72, 0.08, 0.18, -a, slate);
+        // Swept T-bar hammerhead docking pier at r = 1.12 (with glowing docking bay windows)
+        b.addBox(ca * 1.12, 0.04, sa * 1.12, 0.18, 0.11, 0.64, -a, pearlWin);
+        b.addBox(ca * 1.12, 0.098, sa * 1.12, 0.13, 0.02, 0.56, -a, silver);
+        // Glowing docking bay portal on outer tip of each T-arm
+        b.addBox(ca * 1.215, 0.035, sa * 1.215, 0.03, 0.06, 0.16, -a, darkSteel);
+        b.addBox(ca * 1.225, 0.035, sa * 1.225, 0.015, 0.04, 0.12, -a, amber);
       }
     } else if (kind === "refinery") {
-      // KUŞAK RAFİNERİSİ: Regula I Ribbed Core + Open-Frame Capital Drydock & Ore Smelter!
-      b.addLathe([
-        [0.02, -0.95, gunmetal],
-        [0.24, -0.82, steelWin],
-        [0.34, -0.60, gunmetal],
-        [0.44, -0.35, steelWin],
-        [0.46,  0.35, steelWin],
-        [0.34,  0.60, gunmetal],
-        [0.22,  0.82, steelWin],
-        [0.02,  0.96, amber],
-      ], 28, steelWin);
-      // Heavy Drydock Gantry Ring & 4 Towering Cylindrical Ore Processing Silos
-      b.addFlatRing(0.76, 0.98, 0.14, 32, gunmetal, 0.0);
-      b.addFlatRing(0.80, 0.94, 0.05, 32, amber, 0.09);
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * Math.PI * 2 + 0.78;
-        const ca = Math.cos(a), sa = Math.sin(a);
-        b.addBox(ca * 0.62, 0.0, sa * 0.62, 0.56, 0.14, 0.18, -a, gunmetal);
-        b.addCylinder(ca * 0.88, 0.10, sa * 0.88, 0.20, 0.20, 0.92, 16, steelWin);
-        b.addCylinder(ca * 0.88, 0.02, sa * 0.88, 0.22, 0.22, 0.14, 16, amber); // Molten furnace band
+      // KUŞAK RAFİNERİSİ: 1-to-1 with web/assets/station-refinery.png!
+      // 6 Towering Ribbed Cylindrical Ore Silos + 3 Molten-Amber Smelter Furnaces + Huge Octagonal Open Hangar Bay!
+      const siloPos = [
+        [-0.58, 0.22, -0.18, 0.88],
+        [-0.30, 0.26, -0.44, 0.94],
+        [ 0.02, 0.28, -0.52, 0.96],
+        [ 0.34, 0.26, -0.42, 0.92],
+        [ 0.58, 0.20, -0.16, 0.86],
+        [-0.46, 0.12,  0.18, 0.78],
+      ];
+      for (const [sx, sy, sz, sh] of siloPos) {
+        const yB = sy - sh * 0.5, yT = sy + sh * 0.5;
+        b.addOffsetLatheY(sx, sz, [
+          [0.01, yB - 0.06, darkSteel],
+          [0.14, yB, darkSteel],
+          [0.20, yB + 0.08, gunmetal],
+          [0.20, yT - 0.10, steelWin],
+          [0.15, yT, gunmetal],
+          [0.08, yT + 0.05, darkSteel],
+          [0.01, yT + 0.06, darkSteel],
+        ], 20, gunmetal);
+        // Industrial armor collar bands & vertical antenna mast
+        b.addOffsetLatheY(sx, sz, [
+          [0.215, sy - 0.14, darkSteel],
+          [0.215, sy - 0.08, darkSteel],
+        ], 16, darkSteel);
+        b.addShipBox(sx, yT + 0.16, sz, 0.018, 0.22, 0.018, silver);
       }
-      // Illuminated forward cargo drydock cradle
-      b.addBox(0, -0.05, 0.96, 0.48, 0.30, 0.34, 0, gunmetal);
-      b.addBox(0, -0.05, 1.12, 0.34, 0.18, 0.06, 0, cyan);
-    } else if (kind === "research") {
-      // SINIR ARAŞTIRMA İSTASYONU: Regula I Science Core + Twin C-Rings & Blue-Violet Subspace Dish!
-      b.addLathe([
-        [0.01, -1.10, slate],
-        [0.04, -0.78, slate],
-        [0.22, -0.52, pearlWin],
-        [0.36, -0.24, pearlWin],
-        [0.38,  0.24, pearlWin],
-        [0.28,  0.48, pearl],
-        [0.14,  0.66, slate],
-        [0.03,  1.08, slate],
-        [0.01,  1.15, cyan],
-      ], 32, pearlWin);
-      // Open C-shaped outer flat science ring + inner habitat ring
-      b.addFlatRing(0.88, 1.14, 0.11, 44, pearlWin, 0.0, 0.42, Math.PI * 2 - 0.84);
-      b.addFlatRing(0.50, 0.68, 0.14, 36, pearlWin, 0.02);
-      for (let i = 0; i < 4; i++) {
-        const a = (i / 4) * Math.PI * 2 + 0.78;
-        b.addBox(Math.cos(a) * 0.64, 0.0, Math.sin(a) * 0.64, 0.98, 0.07, 0.09, -a, pearl);
-      }
-      // Concave Glowing Blue-Violet Subspace Deflector Dish on forward core
-      b.addSphere(0, 0.0, 0.40, 0.28, 0.28, 0.10, 22, slate);
-      b.addSphere(0, 0.0, 0.45, 0.23, 0.23, 0.06, 22, violet);
-      b.addSphere(0, 0.0, 0.50, 0.06, 0.06, 0.06, 12, cyan);
-    } else {
-      // YÖRÜNGE PAZARI / MADEN KARAKOLU: Deep Space Nine (Terok Nor) Inspired 3-Pylon Docking Ring Spaceport!
-      // Outer Docking Ring + Inner Habitat Ring + Central Ops Command Tower
-      b.addFlatRing(0.82, 1.06, 0.14, 48, pearlWin, 0.0);
-      b.addFlatRing(0.86, 1.02, 0.18, 48, slate, 0.0);
-      b.addFlatRing(0.38, 0.56, 0.16, 36, pearlWin, 0.04);
-      // Central Ops Tower & Lower Fusion Core (Lathe)
-      b.addLathe([
-        [0.02, -0.68, slate],
-        [0.14, -0.52, slate],
-        [0.24, -0.24, pearlWin],
-        [0.32,  0.02, pearlWin],
-        [0.26,  0.24, pearl],
-        [0.18,  0.42, pearlWin],
-        [0.22,  0.52, pearl], // Ops Command Deck
-        [0.12,  0.62, slate],
-        [0.02,  0.76, cyan],
-      ], 28, pearl);
 
-      // 3 Radial Concourse Spokes + 3 Iconic Sweeping Curved Docking Pylons (arching BOTH up and down!)
-      for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * Math.PI * 2;
+      // 3 Glowing Molten-Amber Smelter Furnaces in the heart of the refinery + overhead exhaust conduits!
+      for (let i = -1; i <= 1; i++) {
+        const fx = i * 0.24, fz = -0.02;
+        b.addOffsetLatheY(fx, fz, [
+          [0.11, -0.18, darkSteel],
+          [0.10, -0.04, amber],
+          [0.095, 0.06, amber],
+          [0.085, 0.10, darkSteel],
+          [0.075, 0.26, rust],
+          [0.01,  0.28, darkSteel],
+        ], 18, rust);
+        // Curved exhaust pipe arching back to the rear silos
+        b.addStrut(fx, 0.26, fz, fx, 0.34, -0.32, 0.055, 0.055, darkSteel);
+      }
+      // Overhead steel truss gantry bridge spanning the silos
+      b.addShipBox(0.0, 0.44, -0.26, 1.18, 0.055, 0.07, darkSteel);
+      b.addShipBox(0.0, 0.36, -0.26, 1.18, 0.035, 0.05, gunmetal);
+
+      // Massive Front Chamfered Octagonal Open Hangar Bay (+Z) with warm golden interior deck & landing apron!
+      b.addLatheZ(0.08, -0.14, [
+        [0.01, 0.01, -0.45, darkSteel],
+        [0.48, 0.32, -0.42, gunmetal],
+        [0.48, 0.32,  0.48, gunmetal],
+        [0.44, 0.29,  0.54, darkSteel],
+        // Step inward into deep lit hangar cavern!
+        [0.34, 0.21,  0.54, obsidian],
+        [0.32, 0.19,  0.12, amber],
+        [0.01, 0.01,  0.10, amber],
+      ], 8, gunmetal);
+      // Extended front landing apron & approach guide beacons
+      b.addShipBox(0.08, -0.34, 0.66, 0.64, 0.045, 0.32, darkSteel);
+      b.addShipBox(-0.24, -0.31, 0.78, 0.04, 0.03, 0.04, amber);
+      b.addShipBox( 0.40, -0.31, 0.78, 0.04, 0.03, 0.04, amber);
+      // Heavy rear ballast hull block
+      b.addShipBox(0.0, -0.24, -0.24, 1.05, 0.28, 0.72, darkSteel);
+    } else if (kind === "research") {
+      // SINIR ARAŞTIRMA İSTASYONU: 1-to-1 with web/assets/station-research.png!
+      // Tall multi-tiered science spire + BOTH Inner & Outer C-Rings cleanly open toward +Z + Unobstructed Parabolic Blue-Violet Dish!
+      b.addLathe([
+        [0.01, -1.04, slate],
+        [0.025,-0.74, silver],
+        [0.14, -0.58, darkSteel],
+        [0.24, -0.42, pearlWin],
+        [0.32, -0.18, pearlWin],
+        [0.36,  0.06, pearlWin],
+        [0.32,  0.22, slate],
+        [0.42,  0.30, pearlWin], // Upper saucer observation collar (matching station-research.png!)
+        [0.42,  0.37, pearl],
+        [0.26,  0.46, pearl],
+        [0.14,  0.54, silver],
+        [0.025, 0.66, silver],
+        [0.012, 1.14, silver],
+        [0.004, 1.18, cyan],
+      ], 44, pearl);
+      // Secondary dorsal & ventral antenna needle arrays (matching station-research.png!)
+      for (const [ax, az, ay0, ay1] of [
+        [-0.08, -0.06, 0.50, 0.94],
+        [ 0.09, -0.04, 0.50, 0.84],
+        [-0.06,  0.07, 0.50, 0.76],
+        [ 0.07,  0.06, -0.92, -0.52],
+        [-0.06, -0.05, -0.86, -0.52],
+      ]) {
+        b.addShipBox(ax, (ay0 + ay1) * 0.5, az, 0.014, ay1 - ay0, 0.014, silver);
+      }
+
+      // BOTH Inner & Outer Beveled C-Rings cleanly open toward +Z (angle = PI/2)! ZERO clipping with the dish!
+      const openHalfAngle = 0.56; // ~64° unobstructed front aperture for the subspace dish!
+      const cStart = Math.PI * 0.5 + openHalfAngle;
+      const cSpan = Math.PI * 2 - openHalfAngle * 2;
+      b.addBeveledRing(0.88, 1.14, 0.13, 0.036, 48, pearl, pearlWin, -0.02, cStart, cSpan);
+      b.addBeveledRing(0.54, 0.72, 0.15, 0.040, 40, pearl, pearlWin,  0.02, cStart + 0.14, cSpan - 0.28);
+
+      // Cylindrical research lab modules connecting central core -> inner C-ring & transit spokes -> outer C-ring!
+      const spokeAngles = [Math.PI * 0.5 + 1.18, Math.PI * 0.5 - 1.18, Math.PI * 1.5 + 0.65, Math.PI * 1.5 - 0.65];
+      for (const a of spokeAngles) {
         const ca = Math.cos(a), sa = Math.sin(a);
-        // Horizontal transit spoke connecting Ops -> Habitat Ring -> Docking Ring
-        b.addBox(ca * 0.54, 0.02, sa * 0.54, 0.72, 0.09, 0.13, -a, pearl);
-        // Smooth 8-point watertight UPPER curved docking pylon talon
-        b.addCurvedPylon(a, [
-          [0.94, 0.04, 0.085, 0.11],
-          [1.02, 0.18, 0.082, 0.105],
-          [1.06, 0.34, 0.078, 0.098],
-          [1.05, 0.50, 0.072, 0.090],
-          [0.99, 0.66, 0.065, 0.082],
-          [0.90, 0.80, 0.056, 0.074],
-          [0.78, 0.92, 0.048, 0.065],
-        ], pearlWin);
-        // Smooth 8-point watertight LOWER curved docking pylon talon
-        b.addCurvedPylon(a, [
-          [0.94, -0.04, 0.085, 0.11],
-          [1.02, -0.18, 0.082, 0.105],
-          [1.06, -0.34, 0.078, 0.098],
-          [1.04, -0.49, 0.070, 0.088],
-          [0.97, -0.64, 0.062, 0.078],
-          [0.87, -0.76, 0.052, 0.068],
-          [0.76, -0.86, 0.044, 0.058],
-        ], slate);
-        // Glowing cyan docking clamps at upper & lower pylon tips
-        b.addBox(ca * 0.76, 0.93, sa * 0.76, 0.08, 0.06, 0.10, -a, cyan);
-        b.addBox(ca * 0.74, -0.87, sa * 0.74, 0.07, 0.05, 0.09, -a, amber);
+        b.addBox(ca * 0.44, 0.02, sa * 0.44, 0.26, 0.11, 0.13, -a, steelWin);
+        b.addBox(ca * 0.80, 0.00, sa * 0.80, 0.22, 0.065, 0.075, -a, silver);
+      }
+
+      // Unobstructed Concave Parabolic Blue-Violet Subspace Deflector Dish aimed straight out through the +Z C-ring gap!
+      b.addLatheZ(0, 0.02, [
+        [0.01, 0.01, 0.30, darkSteel],
+        [0.16, 0.16, 0.34, silver],
+        [0.18, 0.18, 0.46, pearl],
+        // Outer parabolic dish rim flaring out at z = +0.58 (completely clear of both C-rings!)
+        [0.34, 0.34, 0.60, silver],
+        [0.35, 0.35, 0.62, darkSteel],
+        // Deep concave glowing blue-violet dish interior!
+        [0.32, 0.32, 0.62, violet],
+        [0.22, 0.22, 0.53, violet],
+        [0.10, 0.10, 0.49, cyan],
+        // Central forward subspace receiver emitter cone
+        [0.055, 0.055, 0.56, slate],
+        [0.028, 0.028, 0.64, cyan],
+        [0.004, 0.004, 0.66, pearl],
+      ], 36, violet);
+    } else if (kind === "mining") {
+      // 5. Heavy Asteroid Mining Rig: central plasma ore-crusher core, 6 ore silos & 3 heavy extractor cranes!
+      b.addCylinder(0, 0.0, 0, 0.24, 0.30, 1.15, 20, darkSteel);
+      b.addCylinder(0, 0.12, 0, 0.36, 0.32, 0.34, 24, pearlWin);
+      b.addCylinder(0, -0.28, 0, 0.20, 0.14, 0.42, 18, amber); // Glowing plasma ore-crusher funnel
+      b.addBeveledRing(0.44, 0.56, 0.08, 0.015, 28, slate, darkSteel, 0.42);
+      b.addCylinder(0, 0.68, 0, 0.08, 0.02, 0.44, 12, pearl);
+      // 6 pressurized cylindrical ore silos around the core
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const sx = Math.cos(a) * 0.44, sz = Math.sin(a) * 0.44;
+        b.addCylinder(sx, -0.06, sz, 0.11, 0.11, 0.52, 14, silver);
+        b.addCylinder(sx, 0.22, sz, 0.11, 0.07, 0.08, 14, amber);
+      }
+      // 3 heavy radial crane booms with glowing drill/grapple tips
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2 + 0.35;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        b.addBox(ca * 0.72, 0.14, sa * 0.72, 0.78, 0.09, 0.12, -a, slate);
+        b.addBox(ca * 1.08, -0.10, sa * 1.08, 0.12, 0.48, 0.14, -a, darkSteel);
+        b.addBox(ca * 1.08, -0.36, sa * 1.08, 0.16, 0.08, 0.16, -a, cyan);
+      }
+    } else if (kind === "shipyard") {
+      // 6. Sleek Orbital Drydock / Shipyard (stationary, Starfleet-inspired open cylindrical truss cradle!)
+      // Twin longitudinal cylindrical keel rails (port & starboard)
+      for (const sgn of [-1, 1]) {
+        b.addBox(sgn * 0.44, -0.26, 0, 0.065, 0.065, 1.56, 0, darkSteel);
+        b.addBox(sgn * 0.44,  0.34, 0, 0.055, 0.055, 1.56, 0, silver);
+        b.addBox(sgn * 0.40, -0.21, 0, 0.024, 0.024, 1.50, 0, cyan); // Glowing drydock guide rails
+      }
+      // 6 slender beveled structural cradle ribs spanning the drydock bay
+      for (let i = 0; i < 6; i++) {
+        const z = -0.65 + i * 0.26;
+        b.addBox(-0.44, 0.04, z, 0.048, 0.62, 0.048, 0, pearl);
+        b.addBox( 0.44, 0.04, z, 0.048, 0.62, 0.048, 0, pearl);
+        b.addBox(0,  0.36, z, 0.92, 0.048, 0.055, 0, pearlWin);
+        b.addBox(0, -0.28, z, 0.92, 0.044, 0.055, 0, slate);
+        b.addBox(-0.40, 0.14, z, 0.018, 0.16, 0.028, 0, cyan);
+        b.addBox( 0.40, 0.14, z, 0.018, 0.16, 0.028, 0, cyan);
+      }
+      // Sleek dorsal command bridge module & beacon spire (port-aft)
+      b.addCylinder(0, 0.46, -0.26, 0.20, 0.24, 0.14, 24, pearlWin);
+      b.addCylinder(0, 0.56, -0.26, 0.12, 0.16, 0.08, 24, glass);
+      b.addCylinder(0, 0.68, -0.26, 0.025, 0.01, 0.18, 12, amber);
+    } else {
+      // YÖRÜNGE PAZARI / İLERİ KARAKOL: 1-to-1 with web/assets/station-outpost.png!
+      // Multi-tiered circular terraced command saucer + raised control tower + 4 X-shaped radial piers with glowing cyan docking bays & twin side pads!
+      b.addLathe([
+        [0.01, -0.32, darkSteel],
+        [0.24, -0.26, slate],
+        [0.48, -0.16, silver],
+        [0.68, -0.06, darkSteel],
+        [0.72,  0.02, pearlWin],
+        [0.64,  0.10, pearl],
+        [0.54,  0.14, slate],
+        [0.50,  0.22, pearlWin],
+        [0.38,  0.28, pearl],
+        [0.28,  0.34, darkSteel],
+        [0.24,  0.42, glass],
+        [0.16,  0.48, pearl],
+        [0.01,  0.50, pearl],
+      ], 48, pearl);
+      // Glowing cyan accent ring around saucer terrace + top control bridge tower with antennas
+      b.addBeveledRing(0.52, 0.56, 0.024, 0.006, 48, cyan, cyan, 0.145);
+      b.addShipBox(0, 0.56, 0, 0.18, 0.12, 0.22, silver);
+      b.addShipBox(0, 0.58, 0.112, 0.14, 0.045, 0.015, glass);
+      b.addShipBox(-0.05, 0.70, -0.04, 0.015, 0.18, 0.015, silver);
+      b.addShipBox( 0.05, 0.68, -0.02, 0.012, 0.14, 0.012, silver);
+
+      // 4 Heavy Radial X-Shaped Docking Piers (90° apart) with beveled roofs, cyan end hangars & twin side landing pads!
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        const px = -sa, pz = ca; // perpendicular tangent vector
+        // Main armored pier body + raised beveled roof spine
+        b.addBox(ca * 0.78, 0.00, sa * 0.78, 0.82, 0.16, 0.26, -a, pearlWin);
+        b.addBox(ca * 0.76, 0.095, sa * 0.76, 0.76, 0.045, 0.19, -a, pearl);
+        // End-cap glowing cyan hangar bay door
+        b.addBox(ca * 1.195, -0.005, sa * 1.195, 0.04, 0.13, 0.22, -a, darkSteel);
+        b.addBox(ca * 1.215, -0.005, sa * 1.215, 0.018, 0.085, 0.16, -a, cyan);
+        // Twin projecting cyan-lit shuttle landing pads flanking BOTH sides of each pier!
+        for (const sgn of [-1, 1]) {
+          for (const distR of [0.84, 1.02]) {
+            const lx = ca * distR + px * (sgn * 0.21);
+            const lz = sa * distR + pz * (sgn * 0.21);
+            b.addBox(lx, -0.04, lz, 0.095, 0.024, 0.16, -a, slate);
+            b.addBox(ca * distR + px * (sgn * 0.135), 0.00, sa * distR + pz * (sgn * 0.135), 0.065, 0.055, 0.02, -a, cyan);
+          }
+        }
       }
     }
     return b.build(gl);
@@ -1202,12 +1540,28 @@
     ]);
   }
 
-  function planetTypeFromId(id) {
-    if (id === "anayurt") return 0;
-    if (id === "demirtasi") return 1;
-    if (id === "mavi_dev") return 2;
-    if (id === "buzul") return 3;
-    return 4;
+  const PLANET_TYPE_INDEX = {
+    lava_world: 0, scorched_rock: 1, sulfur_volcanic: 2, venusian_haze: 3, hot_jupiter: 4,
+    terran: 5, ocean_world: 6, desert_dune: 7, jungle_super: 8, savanna_steppe: 9,
+    iron_rust: 10, biolum_world: 11, eyeball_locked: 12,
+    gas_giant_blue: 13, gas_giant_gold: 14, gas_giant_crimson: 15, gas_giant_emerald: 16,
+    ice_world: 17, methane_tundra: 18, rocky_moon: 19,
+  };
+
+  function planetTypeFromBody(b) {
+    if (b && b.planet_type && PLANET_TYPE_INDEX[b.planet_type] !== undefined) {
+      return PLANET_TYPE_INDEX[b.planet_type];
+    }
+    const id = (b && b.id) || "";
+    if (id === "anayurt") return 5;
+    if (id === "demirtasi") return 10;
+    if (id === "mavi_dev") return 13;
+    if (id === "buzul") return 17;
+    if (id === "kaya") return 19;
+    if (b && b.kind === "moon") return 19;
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = ((h * 31) + id.charCodeAt(i)) | 0;
+    return Math.abs(h) % 20;
   }
 
   // --- 1-to-1 Procedural 3D Models for All 4 WARPBOUND Ship Classes (+Z = Bow, +Y = Dorsal, +X = Starboard) ---
@@ -1846,7 +2200,8 @@
         refinery: buildStationMesh(gl, "refinery"),
         research: buildStationMesh(gl, "research"),
         outpost: buildStationMesh(gl, "outpost"),
-        mining: buildStationMesh(gl, "outpost"),
+        mining: buildStationMesh(gl, "mining"),
+        shipyard: buildStationMesh(gl, "shipyard"),
       };
 
       this.shipMeshes = {
@@ -1973,13 +2328,24 @@
       gl.vertexAttribPointer(aPNorm, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sphereIdx);
 
+      const starBody = frame.world3d.bodies.find((b) => b.kind === "star");
       const ringedBodies = [];
       for (const b of frame.world3d.bodies) {
         if (b.kind !== "planet" && b.kind !== "moon") continue;
+        // True physical lighting direction from the system's actual star to each planet!
+        let pSunDir = sunDir;
+        if (starBody && starBody.pos) {
+          const dx = starBody.pos[0] - b.pos[0];
+          const dy = starBody.pos[1] - b.pos[1];
+          const dz = starBody.pos[2] - b.pos[2];
+          const dl = Math.hypot(dx, dy, dz) || 1;
+          pSunDir = [dx / dl, dy / dl, dz / dl];
+        }
+        gl.uniform3fv(gl.getUniformLocation(this.progPlanet, "uSunDir"), pSunDir);
         gl.uniform3fv(gl.getUniformLocation(this.progPlanet, "uObjPos"), b.pos);
         gl.uniform1f(gl.getUniformLocation(this.progPlanet, "uRadius"), b.radius);
         gl.uniform1f(gl.getUniformLocation(this.progPlanet, "uSpin"), time * 0.045);
-        gl.uniform1i(gl.getUniformLocation(this.progPlanet, "uPlanetType"), planetTypeFromId(b.id));
+        gl.uniform1i(gl.getUniformLocation(this.progPlanet, "uPlanetType"), planetTypeFromBody(b));
         gl.drawElements(gl.TRIANGLES, this.sphereCount, gl.UNSIGNED_SHORT, 0);
         if (b.rings) ringedBodies.push(b);
       }
@@ -1996,6 +2362,9 @@
       const aSPos = gl.getAttribLocation(this.progStation, "aPos");
       const aSNorm = gl.getAttribLocation(this.progStation, "aNorm");
       const aSCol = gl.getAttribLocation(this.progStation, "aColor");
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.shipHullTex);
+      gl.uniform1i(gl.getUniformLocation(this.progStation, "uHullTex"), 0);
 
       for (const st of frame.world3d.stations) {
         const mesh = this.stationMeshes[st.kind] || this.stationMeshes.hub;
@@ -2012,7 +2381,8 @@
 
         gl.uniform3fv(gl.getUniformLocation(this.progStation, "uObjPos"), st.pos);
         gl.uniform1f(gl.getUniformLocation(this.progStation, "uRadius"), st.radius * 1.18);
-        gl.uniform1f(gl.getUniformLocation(this.progStation, "uSpin"), time * 0.14);
+        const stSpin = st.kind === "shipyard" ? 0.0 : st.kind === "mining" ? time * 0.04 : time * 0.10;
+        gl.uniform1f(gl.getUniformLocation(this.progStation, "uSpin"), stSpin);
         gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
       }
 

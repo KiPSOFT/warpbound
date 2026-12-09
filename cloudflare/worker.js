@@ -1,5 +1,13 @@
 // WARPBOUND — Cloudflare Worker + D1 (SQLite) + Static Assets Backend
 // Zero external dependencies. 100% API-compatible with web/app.js.
+import { COMMODITIES, STATIONS, SYSTEMS, BODIES, BASE_WORLD } from "./world-data.js";
+import {
+  getUniverseaConfig,
+  loadDynamicUniverse,
+  generateAutonomousMissions,
+  handleFrontierDiscovery,
+  runUniverseaDirectorCycle,
+} from "./universea.js";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -8,50 +16,10 @@ const CORS_HEADERS = {
 };
 
 const SHIPS = {
-  mekik: { id: "mekik", name: "Kırlangıç M-1 (Mekik)", price: 0, base_cargo: 12, base_fuel: 100, base_warp: 10.5, sensor_range: 15000, burn: 3.4 },
-  yuk_gemisi: { id: "yuk_gemisi", name: "Kervan Y-4 (Yük Gemisi)", price: 4200, base_cargo: 72, base_fuel: 170, base_warp: 12.0, sensor_range: 15000, burn: 4.2 },
-  madenci: { id: "madenci", name: "Kazıcı D-3 (Madenci Gemisi)", price: 3600, base_cargo: 46, base_fuel: 145, base_warp: 11.5, sensor_range: 15000, burn: 3.8 },
-  kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 5400, base_cargo: 24, base_fuel: 220, base_warp: 20.0, sensor_range: 22000, burn: 2.5 },
-};
-
-const COMMODITIES = {
-  cevher: { id: "cevher", name: "Ham Cevher", base: 48 },
-  metal: { id: "metal", name: "İşlenmiş Metal", base: 95 },
-  gida: { id: "gida", name: "Gıda Erzakı", base: 42 },
-  teknoloji: { id: "teknoloji", name: "Teknoloji Modülü", base: 165 },
-  yakit_hucresi: { id: "yakit_hucresi", name: "Yakıt Hücresi", base: 68 },
-  tibbi: { id: "tibbi", name: "Tıbbi Malzeme", base: 115 },
-};
-
-const STATIONS = {
-  merkez_limani: { id: "merkez_limani", name: "Merkez Limanı", system_id: "merkez", pos: [0, 0, 2200], dock_r: 720, fuel_price: 1.4, has_shipyard: true, has_research: false },
-  yorunge_pazari: { id: "yorunge_pazari", name: "Yörünge Pazarı", system_id: "merkez", pos: [5200, 180, 3200], dock_r: 680, fuel_price: 1.6, has_shipyard: false, has_research: false },
-  kusak_rafinerisi: { id: "kusak_rafinerisi", name: "Kuşak Rafinerisi", system_id: "kusak", pos: [-1800, 120, 2600], dock_r: 720, fuel_price: 1.5, has_shipyard: true, has_research: false },
-  maden_karakolu: { id: "maden_karakolu", name: "Maden Karakolu", system_id: "kusak", pos: [3400, -140, 4200], dock_r: 680, fuel_price: 1.7, has_shipyard: false, has_research: false },
-  sinir_arastirma: { id: "sinir_arastirma", name: "Sınır Araştırma İstasyonu", system_id: "sinir", pos: [1200, 240, 3100], dock_r: 740, fuel_price: 1.9, has_shipyard: false, has_research: true },
-  derin_platform: { id: "derin_platform", name: "Derin Maden Platformu", system_id: "karanlik_kusak", pos: [-1200, 90, 2900], dock_r: 700, fuel_price: 2.2, has_shipyard: false, has_research: false },
-};
-
-const SYSTEMS = {
-  merkez: { id: "merkez", name: "Merkez Sistemi", coords: [0, 0] },
-  kusak: { id: "kusak", name: "Kuşak Sistemi", coords: [6.4, 3.2] },
-  sinir: { id: "sinir", name: "Sınır Sistemi", coords: [11.8, -5.4] },
-  karanlik_kusak: { id: "karanlik_kusak", name: "Karanlık Kuşak", coords: [19.5, -9.8] },
-};
-
-const BODIES = {
-  merkez_gunesi: { id: "merkez_gunesi", name: "Merkez Güneşi", system_id: "merkez", pos: [-38000, 21000, 42000], radius: 4200, reward: 220, kind: "body", lane_id: null },
-  anayurt: { id: "anayurt", name: "Anayurt", system_id: "merkez", pos: [-4200, -1400, 12500], radius: 3200, reward: 260, kind: "body", lane_id: null },
-  kaya: { id: "kaya", name: "Kaya Uydusu", system_id: "merkez", pos: [5600, 1100, 11200], radius: 1150, reward: 240, kind: "body", lane_id: null },
-  kizil_cuce: { id: "kizil_cuce", name: "Kızıl Cüce", system_id: "kusak", pos: [42000, 15000, 34000], radius: 3600, reward: 320, kind: "body", lane_id: null },
-  demirtasi: { id: "demirtasi", name: "Demirtaşı", system_id: "kusak", pos: [5800, -1800, 14500], radius: 2800, reward: 380, kind: "body", lane_id: null },
-  kusak_kemeri: { id: "kusak_kemeri", name: "Kuşak Kemeri", system_id: "kusak", pos: [-2400, -120, 3900], radius: 1350, reward: 400, kind: "body", lane_id: null },
-  sinir_yildizi: { id: "sinir_yildizi", name: "Sınır Yıldızı", system_id: "sinir", pos: [-22000, 36000, 42000], radius: 4000, reward: 420, kind: "body", lane_id: null },
-  mavi_dev: { id: "mavi_dev", name: "Mavi Dev", system_id: "sinir", pos: [-6400, 1800, 16500], radius: 4400, reward: 520, kind: "body", lane_id: null },
-  buzul: { id: "buzul", name: "Buzul", system_id: "sinir", pos: [6200, -900, 12800], radius: 2000, reward: 480, kind: "body", lane_id: null },
-  sinir_anomali: { id: "sinir_anomali", name: "Karanlık Kuşak Warp İzi", system_id: "sinir", pos: [3800, 420, 6200], radius: 320, reward: 1100, kind: "route", lane_id: "sinir_karanlik" },
-  solgun_yildiz: { id: "solgun_yildiz", name: "Solgun Yıldız", system_id: "karanlik_kusak", pos: [28000, 26000, 46000], radius: 3400, reward: 650, kind: "body", lane_id: null },
-  kristal_kemeri: { id: "kristal_kemeri", name: "Kristal Maden Sahası", system_id: "karanlik_kusak", pos: [2200, 120, 4600], radius: 1300, reward: 750, kind: "body", lane_id: null },
+  mekik: { id: "mekik", name: "Kırlangıç M-1 (Mekik)", price: 0, base_cargo: 12, base_fuel: 100, base_warp: 10.5, max_speed: 420, sensor_range: 15000, burn: 3.4 },
+  yuk_gemisi: { id: "yuk_gemisi", name: "Kervan Y-4 (Yük Gemisi)", price: 4200, base_cargo: 72, base_fuel: 170, base_warp: 12.0, max_speed: 310, sensor_range: 15000, burn: 4.2 },
+  madenci: { id: "madenci", name: "Kazıcı D-3 (Madenci Gemisi)", price: 3600, base_cargo: 46, base_fuel: 145, base_warp: 11.5, max_speed: 345, sensor_range: 15000, burn: 3.8 },
+  kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 5400, base_cargo: 24, base_fuel: 220, base_warp: 20.0, max_speed: 470, sensor_range: 22000, burn: 2.5 },
 };
 
 const DEFAULT_MISSIONS = [
@@ -59,9 +27,37 @@ const DEFAULT_MISSIONS = [
   { id: "cf_m2", title: "Kuşak Rafinerisi — Ham Cevher Nakliye Sözleşmesi", kind: "nakliye", origin_station_id: "merkez_limani", target_station_id: "kusak_rafinerisi", target_system_id: "kusak", target_station_name: "Kuşak Rafinerisi", commodity_id: "cevher", amount: 8, reward: 1180, time_remaining: 1500, cargo_provided: 0 },
   { id: "cf_m3", title: "Maden Karakolu — Acil Tıbbi Malzeme Kuryesi", kind: "kurye", origin_station_id: "merkez_limani", target_station_id: "maden_karakolu", target_system_id: "kusak", target_station_name: "Maden Karakolu", commodity_id: "tibbi", amount: 4, reward: 980, time_remaining: 1400, cargo_provided: 1 },
   { id: "cf_m4", title: "Sınır Araştırma İstasyonu — Teknoloji Modülü Kuryesi", kind: "kurye", origin_station_id: "merkez_limani", target_station_id: "sinir_arastirma", target_system_id: "sinir", target_station_name: "Sınır Araştırma İstasyonu", commodity_id: "teknoloji", amount: 3, reward: 1640, time_remaining: 1800, cargo_provided: 1 },
+  { id: "cf_m5", title: "Merkez Ticaret Limanı — İşlenmiş Metal Nakliyesi", kind: "nakliye", origin_station_id: "kusak_rafinerisi", target_station_id: "merkez_limani", target_system_id: "merkez", target_station_name: "Merkez Ticaret Limanı", commodity_id: "metal", amount: 6, reward: 1050, time_remaining: 1500, cargo_provided: 0 },
 ];
 
 const nowUnix = () => Math.floor(Date.now() / 1000);
+function isWarpAnomalyBody(b) {
+  return Boolean(b && (b.kind === "route" || b.kind === "anomaly" || b.frontier_discovery || String(b.id || "").endsWith("_anomali")));
+}
+
+function checkAnomalyUnlocked(b, allBodies, exp) {
+  if (!isWarpAnomalyBody(b)) return { unlocked: true };
+  const scanned = Array.isArray(exp?.scanned_bodies) ? exp.scanned_bodies : [];
+  if (scanned.includes(b.id)) return { unlocked: true };
+  if (b.id === "sinir_anomali") {
+    const nonAnomScanned = scanned.filter((id) => !isWarpAnomalyBody(allBodies[id])).length;
+    const need = 2;
+    if (nonAnomScanned >= need) return { unlocked: true };
+    return {
+      unlocked: false,
+      error: `Şifreli warp sinyali! Rotayı çözmek için önce en az ${need} gök cismini tarayın (${nonAnomScanned}/${need}).`,
+    };
+  }
+  const sysBodies = Object.values(allBodies).filter((x) => x.system_id === b.system_id && !isWarpAnomalyBody(x));
+  const need = Math.max(1, Math.min(sysBodies.length, Math.max(3, Math.ceil(sysBodies.length * 0.75))));
+  const have = sysBodies.filter((x) => scanned.includes(x.id)).length;
+  if (have >= need) return { unlocked: true };
+  return {
+    unlocked: false,
+    error: `Şifreli sınır warp sinyali! Bu sistemdeki gök cisimlerinden en az ${need} tanesini tarayarak sinyali çözün (${have}/${need}).`,
+  };
+}
+
 const dist3 = (a, b) => Math.hypot((a[0] || 0) - (b[0] || 0), (a[1] || 0) - (b[1] || 0), (a[2] || 0) - (b[2] || 0));
 const dist2 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
@@ -91,6 +87,28 @@ async function guestName(secret) {
   if (typeof secret !== "string" || !/^[0-9a-f]{48}$/.test(secret)) return null;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret));
   return "Guest-" + hex(digest).slice(0, 24);
+}
+
+function getOwnedShips(exp, activeShipId) {
+  const set = new Set(["mekik"]);
+  if (activeShipId && SHIPS[activeShipId]) set.add(activeShipId);
+  if (exp && Array.isArray(exp.owned_ships)) {
+    for (const sid of exp.owned_ships) {
+      if (SHIPS[sid]) set.add(sid);
+    }
+  }
+  return [...set];
+}
+
+function getShipLocations(exp, ownedShips, activeShipId) {
+  const locs = {};
+  const raw = exp && exp.ship_locations && typeof exp.ship_locations === "object" ? exp.ship_locations : {};
+  for (const sid of ownedShips) {
+    if (sid === activeShipId) continue;
+    const stId = raw[sid];
+    locs[sid] = stId && STATIONS[stId] ? stId : "merkez_limani";
+  }
+  return locs;
 }
 
 function shipCaps(pilot) {
@@ -245,8 +263,9 @@ async function advancePilotTimers(db, pilotRow) {
         exp.visited_systems.push(pilotRow.system_id);
         pilotRow.exploration_json = JSON.stringify(exp);
       }
-      const st = ap.target_station_id ? STATIONS[ap.target_station_id] : null;
-      const tb = ap.target_body_id ? BODIES[ap.target_body_id] : null;
+      const dynWorld = await loadDynamicUniverse(db, BASE_WORLD);
+      const st = ap.target_station_id ? dynWorld.allStations[ap.target_station_id] : null;
+      const tb = ap.target_body_id ? dynWorld.allBodies[ap.target_body_id] : null;
       if (st) {
         pilotRow.pos_x = st.pos[0];
         pilotRow.pos_y = st.pos[1];
@@ -262,6 +281,29 @@ async function advancePilotTimers(db, pilotRow) {
         pilotRow.pos_z = dest[2];
         pilotRow.docked_station_id = null;
         pilotRow.last_notice = `${tb.name} hedefine ulaşıldı. Taramaya hazır!`;
+      } else {
+        pilotRow.pos_x = 0;
+        pilotRow.pos_y = 45;
+        pilotRow.pos_z = 450;
+        pilotRow.docked_station_id = null;
+        pilotRow.last_notice = `${ap.target_name || pilotRow.system_id} sistemine ulaşıldı.`;
+      }
+      // Auto-deliver any active missions ready at this station (matches yorunge-core 1-to-1!)
+      if (st && missions.length > 0) {
+        const remainingMissions = [];
+        for (const m of missions) {
+          if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount) {
+            cargo = removeCargo(cargo, m.commodity, m.amount);
+            pilotRow.credits += m.reward;
+            await db.prepare(
+              "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
+            ).bind(m.id, pilotRow.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, m.reward, now).run();
+            pilotRow.last_notice = `Görev teslim edildi: ${m.title} (+${m.reward} GPL)!`;
+          } else {
+            remainingMissions.push(m);
+          }
+        }
+        missions = remainingMissions;
       }
       ap = null;
       pilotRow._apArrived = true;
@@ -320,7 +362,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
   const myPos = [p.pos_x, p.pos_y, p.pos_z];
 
   // Board missions, completed missions, global notices, markets, remote players, chats
-  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, dmRes, discRes, laneRes] = await Promise.all([
+  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg] = await Promise.all([
     db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
@@ -332,6 +374,8 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(p.pilot_name).all(),
     db.prepare("SELECT discovery_id as id, name, kind, first_discoverer FROM shared_discoveries").all(),
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
+    loadDynamicUniverse(db, BASE_WORLD),
+    getUniverseaConfig(db),
   ]);
 
   let market = null;
@@ -373,13 +417,15 @@ async function buildSyncPayload(db, p, forcePose = false) {
     });
   }
 
-  const boardMissions = (boardRes.results || []).map((m) => ({
-    id: m.id, title: m.title, kind: m.kind, origin_station_id: m.origin_station_id,
-    target_station_id: m.target_station_id, target_system_id: m.target_system_id,
-    target_station_name: m.target_station_name, commodity: m.commodity_id,
-    commodity_name: (COMMODITIES[m.commodity_id] && COMMODITIES[m.commodity_id].name) || m.commodity_id,
-    amount: m.amount, reward: m.reward, time_remaining: m.time_remaining, cargo_provided: Boolean(m.cargo_provided),
-  }));
+  const boardMissions = (boardRes.results || [])
+    .filter((m) => !p.docked_station_id || m.target_station_id !== p.docked_station_id)
+    .map((m) => ({
+      id: m.id, title: m.title, kind: m.kind, origin_station_id: m.origin_station_id,
+      target_station_id: m.target_station_id, target_system_id: m.target_system_id,
+      target_station_name: m.target_station_name, commodity: m.commodity_id,
+      commodity_name: (COMMODITIES[m.commodity_id] && COMMODITIES[m.commodity_id].name) || m.commodity_id,
+      amount: m.amount, reward: m.reward, time_remaining: m.time_remaining, cargo_provided: Boolean(m.cargo_provided),
+    }));
 
   const completedMissions = (compRes.results || []).map((cm) => ({
     mission_id: cm.mission_id, pilot_name: cm.pilot_name, title: cm.title, kind: cm.kind,
@@ -399,6 +445,8 @@ async function buildSyncPayload(db, p, forcePose = false) {
       credits: p.credits,
       fuel: p.fuel,
       ship_id: p.ship_id,
+      owned_ships: getOwnedShips(exp, p.ship_id),
+      ship_locations: getShipLocations(exp, getOwnedShips(exp, p.ship_id), p.ship_id),
       upgrades: { cargo_level: p.cargo_level || 0, fuel_level: p.fuel_level || 0, warp_level: p.warp_level || 0 },
       cargo,
       docked_station_id: p.docked_station_id || null,
@@ -408,7 +456,9 @@ async function buildSyncPayload(db, p, forcePose = false) {
         target_system_id: ap.target_system_id,
         target_station_id: ap.target_station_id || null,
         target_body_id: ap.target_body_id || null,
-        stage_code: ap.stage_code || "cruising",
+        stage_code: ap.stage_code === "warp_transit" && ap.start_unix && (now - ap.start_unix) < 2
+          ? "warp_charging"
+          : (ap.stage_code || "cruising"),
         eta_sec: Math.max(0, (ap.arrive_unix || now) - now),
       } : null,
       notice: p.last_notice || "",
@@ -422,6 +472,9 @@ async function buildSyncPayload(db, p, forcePose = false) {
     station_chat: (stChatRes.results || []).reverse(),
     direct_messages: (dmRes.results || []).reverse(),
     warp_lanes: (laneRes.results || []).map((l) => ({ id: l.id, discovered: Boolean(l.discovered), discovered_by: l.discovered_by || null })),
+    dynamic_systems: dynWorld.dynamicSystems,
+    dynamic_stations: dynWorld.dynamicStations,
+    active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
     exploration: {
       visited_systems: exp.visited_systems || ["merkez"],
       scanned_bodies: exp.scanned_bodies || [],
@@ -433,7 +486,16 @@ async function buildSyncPayload(db, p, forcePose = false) {
 }
 
 export default {
-  async fetch(request, env) {
+  async scheduled(event, env, ctx) {
+    try {
+      await ensureSeedData(env.DB);
+      await runUniverseaDirectorCycle(env, env.DB, BASE_WORLD, "cron");
+    } catch (err) {
+      console.error("Universea cron error:", err);
+    }
+  },
+
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -446,7 +508,94 @@ export default {
     }
 
     if (request.method === "GET" && path === "/api/health") {
-      return jsonResp({ ok: true, online: true, engine: "cloudflare-d1" });
+      return jsonResp({ ok: true, online: true, engine: "cloudflare-d1", universea: true });
+    }
+
+    if (request.method === "GET" && path === "/api/pano") {
+      const db = env.DB;
+      await ensureSeedData(db);
+      const now = nowUnix();
+      const [
+        creditsRes,
+        missionsRes,
+        discRes,
+        noticesRes,
+        dynWorld,
+        uniCfg,
+        totalPilotsRow,
+        onlinePilotsRow,
+        totalCompRow,
+        totalDiscRow,
+      ] = await Promise.all([
+        db.prepare("SELECT pilot_name, credits, ship_id, system_id, exploration_json, last_seen_unix FROM pilots ORDER BY credits DESC LIMIT 25").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT pilot_name, COUNT(*) as completed_count, SUM(reward) as total_reward FROM completed_missions GROUP BY pilot_name ORDER BY completed_count DESC, total_reward DESC LIMIT 25").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT first_discoverer as pilot_name, COUNT(*) as discovery_count FROM shared_discoveries GROUP BY first_discoverer ORDER BY discovery_count DESC LIMIT 25").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT id, kind, text, ts_unix FROM global_notices ORDER BY id DESC LIMIT 50").all().catch(() => ({ results: [] })),
+        loadDynamicUniverse(db, BASE_WORLD),
+        getUniverseaConfig(db),
+        db.prepare("SELECT COUNT(*) as c FROM pilots").first().catch(() => ({ c: 0 })),
+        db.prepare("SELECT COUNT(*) as c FROM pilots WHERE last_seen_unix >= ?1").bind(now - 90).first().catch(() => ({ c: 0 })),
+        db.prepare("SELECT COUNT(*) as c FROM completed_missions").first().catch(() => ({ c: 0 })),
+        db.prepare("SELECT COUNT(*) as c FROM shared_discoveries").first().catch(() => ({ c: 0 })),
+      ]);
+
+      const byCredits = (creditsRes.results || []).map((row) => {
+        const exp = parseJsonSafe(row.exploration_json, {});
+        const sp = SHIPS[row.ship_id] || SHIPS.mekik;
+        const sys = dynWorld.allSystems[row.system_id];
+        return {
+          pilot_name: row.pilot_name,
+          credits: row.credits || 0,
+          ship_id: row.ship_id || "mekik",
+          ship_name: sp.name,
+          system_id: row.system_id || "merkez",
+          system_name: sys ? sys.name : (row.system_id || "merkez"),
+          owned_ships_count: getOwnedShips(exp, row.ship_id).length,
+          online: now - (row.last_seen_unix || 0) <= 90,
+        };
+      });
+
+      const byMissions = (missionsRes.results || []).map((row) => ({
+        pilot_name: row.pilot_name,
+        completed_count: row.completed_count || 0,
+        total_reward: row.total_reward || 0,
+      }));
+
+      const byDiscoveries = (discRes.results || []).map((row) => ({
+        pilot_name: row.pilot_name,
+        discovery_count: row.discovery_count || 0,
+      }));
+
+      return jsonResp({
+        ok: true,
+        stats: {
+          total_pilots: totalPilotsRow?.c || 0,
+          online_pilots: onlinePilotsRow?.c || 0,
+          total_systems: Object.keys(dynWorld.allSystems).length,
+          dynamic_systems_count: dynWorld.dynamicSystems.length,
+          completed_missions_total: totalCompRow?.c || 0,
+          total_discoveries: totalDiscRow?.c || 0,
+        },
+        active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
+        announcements: noticesRes.results || [],
+        leaderboard: {
+          by_credits: byCredits,
+          by_missions: byMissions,
+          by_discoveries: byDiscoveries,
+        },
+        dynamic_systems: dynWorld.dynamicSystems.map((s) => ({
+          id: s.id,
+          name: s.name,
+          name_en: s.name_en || s.name,
+          subtitle: s.subtitle,
+          subtitle_en: s.subtitle_en || s.subtitle,
+          lore: s.lore,
+          lore_en: s.lore_en || s.lore,
+          discovered_by: s.discovered_by,
+          discovered_unix: s.discovered_unix,
+          distance_ly: s.distance_ly,
+        })),
+      });
     }
 
     if (request.method !== "POST") {
@@ -559,6 +708,11 @@ export default {
           }
         }
       }
+      const ownedShipSet = new Set(["mekik", shipId]);
+      if (gs && Array.isArray(gs.owned_ships)) {
+        for (const sid of gs.owned_ships) if (SHIPS[sid]) ownedShipSet.add(sid);
+      }
+      const migratedShipLocs = getShipLocations({ ship_locations: gs && gs.ship_locations }, [...ownedShipSet], shipId);
       const pilotRow = {
         pilot_name: name,
         email,
@@ -583,6 +737,8 @@ export default {
           scanned_bodies: [...scannedSet],
           charted_routes: [...chartedSet],
           pending_data: pendingMigrated,
+          owned_ships: [...ownedShipSet],
+          ship_locations: migratedShipLocs,
         }),
         last_notice: migrated ? `Hoş geldin ${name}! Anonim ilerlemen hesabına aktarıldı.` : `Hoş geldin ${name}!`,
         last_seen_unix: now,
@@ -670,49 +826,96 @@ export default {
     if (path === "/api/sync") {
       const isInitial = Boolean(body.initial);
       const apJustArrived = Boolean(p._apArrived);
+      let posUpdated = false;
       if (!isInitial && !apJustArrived && !p.docked_station_id && !p.autopilot_json) {
         if (Array.isArray(body.pos) && body.pos.length === 3) {
           p.pos_x = Number(body.pos[0]) || p.pos_x;
           p.pos_y = Number(body.pos[1]) || p.pos_y;
           p.pos_z = Number(body.pos[2]) || p.pos_z;
+          posUpdated = true;
         }
         if (typeof body.fuel === "number" && body.fuel >= 0 && body.fuel <= p.fuel) {
           p.fuel = body.fuel;
+          posUpdated = true;
         }
       }
       p.last_seen_unix = now;
+      // Targeted UPDATE only (NEVER full-row INSERT OR REPLACE in /api/sync!) so concurrent /api/action
+      // writes (deliver_mission, buy/sell, complete_scan) can NEVER be overwritten by a stale /api/sync!
+      if (posUpdated) {
+        await db.prepare(
+          "UPDATE pilots SET pos_x = ?1, pos_y = ?2, pos_z = ?3, fuel = ?4, last_seen_unix = ?5 WHERE pilot_name = ?6"
+        ).bind(p.pos_x, p.pos_y, p.pos_z, p.fuel, now, p.pilot_name).run();
+      } else {
+        await db.prepare(
+          "UPDATE pilots SET last_seen_unix = ?1 WHERE pilot_name = ?2"
+        ).bind(now, p.pilot_name).run();
+      }
       const syncExp = parseJsonSafe(p.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
       if (!Array.isArray(syncExp.visited_systems)) syncExp.visited_systems = ["merkez"];
       if (p.system_id && !syncExp.visited_systems.includes(p.system_id)) {
         syncExp.visited_systems.push(p.system_id);
         p.exploration_json = JSON.stringify(syncExp);
+        await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2").bind(p.exploration_json, p.pilot_name).run();
       }
-      await savePilot(db, p);
       return jsonResp(await buildSyncPayload(db, p, isInitial || apJustArrived));
     }
 
     if (path === "/api/action") {
       const cmd = String(body.cmd || "");
       const caps = shipCaps(p);
+      const dynWorld = await loadDynamicUniverse(db, BASE_WORLD);
+      const allSystems = dynWorld.allSystems;
+      const allStations = dynWorld.allStations;
+      const allBodies = dynWorld.allBodies;
       let cargo = parseJsonSafe(p.cargo_json, []);
       let missions = parseJsonSafe(p.active_missions_json, []);
       let exp = parseJsonSafe(p.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
       let msg = "";
 
       if (cmd === "dock") {
-        const st = Object.values(STATIONS).find((s) => s.system_id === p.system_id && dist3([p.pos_x, p.pos_y, p.pos_z], s.pos) <= s.dock_r + 160);
+        // Use client's latest flight position if within reasonable sync drift (prevents 1.5s sync lag rejecting valid dock!)
+        let dockPos = [p.pos_x, p.pos_y, p.pos_z];
+        if (Array.isArray(body.pos) && body.pos.length === 3) {
+          const cp = body.pos.map(Number);
+          if (cp.every(Number.isFinite) && dist3(dockPos, cp) <= 2600) {
+            dockPos = cp;
+          }
+        }
+        const st = Object.values(allStations).find((s) => s.system_id === p.system_id && dist3(dockPos, s.pos) <= s.dock_r + 220);
         if (!st) return jsonResp({ ok: false, error: "Yanaşma menzilinde istasyon yok." }, 400);
         p.docked_station_id = st.id;
         [p.pos_x, p.pos_y, p.pos_z] = st.pos;
         p.autopilot_json = null;
         msg = `${st.name} istasyonuna yanaşıldı.`;
+        // Auto-deliver any missions ready at this station (keeps D1 cargo/missions in sync with WASM!)
+        if (missions.length > 0) {
+          const remaining = [];
+          for (const m of missions) {
+            if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount) {
+              cargo = removeCargo(cargo, m.commodity, m.amount);
+              p.credits += m.reward;
+              await db.prepare(
+                "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
+              ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, m.reward, now).run();
+              msg = `Görev teslim edildi: ${m.title} (+${m.reward} GPL)!`;
+            } else {
+              remaining.push(m);
+            }
+          }
+          missions = remaining;
+        }
       } else if (cmd === "undock") {
-        const st = p.docked_station_id ? STATIONS[p.docked_station_id] : null;
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         p.docked_station_id = null;
-        if (st) p.pos_z = st.pos[2] - 420;
+        if (st) {
+          p.pos_x = st.pos[0];
+          p.pos_y = st.pos[1] + 25;
+          p.pos_z = st.pos[2] - ((st.radius || 220) + 280);
+        }
         msg = st ? `${st.name} istasyonundan ayrılındı.` : "İstasyondan ayrılındı.";
       } else if (cmd === "refuel") {
-        const st = p.docked_station_id ? STATIONS[p.docked_station_id] : null;
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "İstasyona yanaşın." }, 400);
         const missing = Math.max(0, caps.maxFuel - p.fuel);
         if (missing < 0.5) return jsonResp({ ok: true, message: "Yakıt deposu zaten dolu.", sync: await buildSyncPayload(db, p, true) });
@@ -742,10 +945,19 @@ export default {
         const mid = String(body.id || "");
         const bm = await db.prepare("SELECT * FROM board_missions WHERE id = ?1").bind(mid).first();
         if (!bm) return jsonResp({ ok: false, error: "Görev bulunamadı." }, 400);
+        if (p.docked_station_id && p.docked_station_id === bm.target_station_id) {
+          return jsonResp({ ok: false, error: "Bulunduğunuz istasyonun kendi teslimat görevi buradan alınamaz." }, 400);
+        }
         if (bm.cargo_provided && caps.cargoCap - cargoUsed(cargo) < bm.amount) {
           return jsonResp({ ok: false, error: "Ambar kapasitesi yetersiz." }, 400);
         }
         await db.prepare("DELETE FROM board_missions WHERE id = ?1").bind(mid).run();
+        const remBoard = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first().catch(() => ({ c: 4 }));
+        if ((remBoard?.c || 0) < 3) {
+          const replenish = generateAutonomousMissions(env, db, BASE_WORLD, "board_low").catch(() => {});
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(replenish);
+          else await replenish;
+        }
         if (bm.cargo_provided) cargo = addCargo(cargo, bm.commodity_id, bm.amount);
         missions.push({
           id: bm.id, title: bm.title, kind: bm.kind, origin_station_id: bm.origin_station_id,
@@ -770,7 +982,7 @@ export default {
         ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, m.reward, now).run();
         msg = `Görev teslim edildi: ${m.title} (+${m.reward} Kr)!`;
       } else if (cmd === "buy_commodity" || cmd === "sell_commodity") {
-        const st = p.docked_station_id ? STATIONS[p.docked_station_id] : null;
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "İstasyona yanaşın." }, 400);
         const cid = String(body.commodity || "");
         if (!COMMODITIES[cid]) return jsonResp({ ok: false, error: "Geçersiz mal." }, 400);
@@ -797,7 +1009,7 @@ export default {
           msg = `${sellAmt}t ${COMMODITIES[cid].name} satıldı (+${rev} Kr).`;
         }
       } else if (cmd === "buy_upgrade") {
-        const st = p.docked_station_id ? STATIONS[p.docked_station_id] : null;
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st || !st.has_shipyard) return jsonResp({ ok: false, error: "Tersaneli istasyona yanaşın." }, 400);
         const kind = String(body.kind || "");
         const col = kind === "cargo" ? "cargo_level" : kind === "fuel" ? "fuel_level" : kind === "warp" ? "warp_level" : null;
@@ -808,24 +1020,75 @@ export default {
         p[col] = (p[col] || 0) + 1;
         msg = `Gemi yükseltmesi tamamlandı (-${cost} Kr).`;
       } else if (cmd === "buy_ship") {
-        const st = p.docked_station_id ? STATIONS[p.docked_station_id] : null;
-        if (!st || !st.has_shipyard) return jsonResp({ ok: false, error: "Tersaneli istasyona yanaşın." }, 400);
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
+        if (!st) return jsonResp({ ok: false, error: "Gemi satın almak veya değiştirmek için bir istasyona yanaşın." }, 400);
         const target = SHIPS[String(body.ship_id || "")];
         if (!target) return jsonResp({ ok: false, error: "Geçersiz gemi." }, 400);
-        const tradeIn = Math.round(caps.spec.price * 0.65);
-        const net = Math.max(0, target.price - tradeIn);
-        if (p.credits < net) return jsonResp({ ok: false, error: "Yetersiz kredi." }, 400);
-        p.credits -= net;
-        p.ship_id = target.id;
-        p.fuel = Math.min(p.fuel, target.base_fuel + (p.fuel_level || 0) * 40);
-        msg = `Yeni gemi alındı: ${target.name}`;
+        if (p.ship_id === target.id) {
+          return jsonResp({ ok: false, error: "Zaten bu gemiyi kullanıyorsunuz." }, 400);
+        }
+        const owned = getOwnedShips(exp, p.ship_id);
+        const shipLocs = getShipLocations(exp, owned, p.ship_id);
+        const isOwned = owned.includes(target.id);
+        if (isOwned) {
+          const parkedId = shipLocs[target.id] || "merkez_limani";
+          if (parkedId !== st.id) {
+            const parkedSt = allStations[parkedId];
+            return jsonResp({
+              ok: false,
+              error: `Bu gemi ${parkedSt ? parkedSt.name : parkedId} istasyonunda park halinde. Kullanmak için oraya yanaşın.`,
+            }, 400);
+          }
+        } else if (!st.has_shipyard) {
+          return jsonResp({ ok: false, error: "Yeni gemi satın almak için tersaneli bir istasyona yanaşın." }, 400);
+        }
+        const targetCap = target.base_cargo + (p.cargo_level || 0) * 14;
+        if (cargoUsed(cargo) > targetCap) {
+          return jsonResp({ ok: false, error: `Mevcut yük (${cargoUsed(cargo)}t) yeni geminin kapasitesini (${targetCap}t) aşıyor.` }, 400);
+        }
+        const oldShipId = p.ship_id;
+        const oldSpec = SHIPS[oldShipId] || SHIPS.mekik;
+        const targetMaxFuel = target.base_fuel + (p.fuel_level || 0) * 40;
+        if (isOwned) {
+          shipLocs[oldShipId] = st.id;
+          delete shipLocs[target.id];
+          p.ship_id = target.id;
+          p.fuel = Math.min(p.fuel, targetMaxFuel);
+          exp.owned_ships = owned;
+          exp.ship_locations = shipLocs;
+          msg = `Gemi değiştirildi: ${target.name} artık aktif! (${oldSpec.name} ${st.name} istasyonuna park edildi.)`;
+        } else {
+          if (p.credits < target.price) return jsonResp({ ok: false, error: "Yetersiz Latinum (GPL)." }, 400);
+          p.credits -= target.price;
+          shipLocs[oldShipId] = st.id;
+          delete shipLocs[target.id];
+          p.ship_id = target.id;
+          p.fuel = targetMaxFuel;
+          owned.push(target.id);
+          exp.owned_ships = owned;
+          exp.ship_locations = shipLocs;
+          msg = `Yeni gemi satın alındı: ${target.name} (-${target.price} GPL)! (${oldSpec.name} ${st.name} istasyonuna park edildi.)`;
+        }
       } else if (cmd === "start_autopilot") {
-        const tSys = SYSTEMS[String(body.system_id || p.system_id)] || SYSTEMS.merkez;
-        const tSt = body.station_id ? STATIONS[body.station_id] : null;
-        const tBody = body.body_id ? BODIES[body.body_id] : null;
-        const curSys = SYSTEMS[p.system_id] || SYSTEMS.merkez;
+        const tSys = allSystems[String(body.system_id || p.system_id)] || allSystems.merkez;
+        const tSt = body.station_id ? allStations[body.station_id] : null;
+        const tBody = body.body_id ? allBodies[body.body_id] : null;
+        if (tBody) {
+          const lockCheck = checkAnomalyUnlocked(tBody, allBodies, exp);
+          if (!lockCheck.unlocked) {
+            return jsonResp({ ok: false, error: lockCheck.error }, 400);
+          }
+        }
+        const curSys = allSystems[p.system_id] || allSystems.merkez;
         const ly = dist2(curSys.coords, tSys.coords);
-        const startPos = [p.pos_x, p.pos_y, p.pos_z];
+        let startPos = [p.pos_x, p.pos_y, p.pos_z];
+        if (!p.docked_station_id && Array.isArray(body.pos) && body.pos.length === 3) {
+          const cp = body.pos.map(Number);
+          if (cp.every(Number.isFinite) && dist3(startPos, cp) <= 2600) {
+            startPos = cp;
+            [p.pos_x, p.pos_y, p.pos_z] = cp;
+          }
+        }
         let targetPos = startPos;
         if (tSt) {
           targetPos = tSt.pos;
@@ -843,9 +1106,14 @@ export default {
           ];
         }
         const inSysDist = ly <= 0.1 ? dist3(startPos, targetPos) : 0;
+        const cruiseSpeed = (caps.spec.max_speed || 420) * 1.15;
+        const cruiseDist = tSt ? Math.max(0, inSysDist - 480) : inSysDist;
+        const alignSec = 1.2;
+        const dockSec = tSt ? 2.2 : 0;
+        const decelBuffer = 1.5;
         const eta = ly > 0.1
-          ? Math.max(12, Math.round(ly * 4))
-          : Math.max(6, Math.min(24, Math.round(inSysDist / 2400)));
+          ? Math.max(9, Math.min(18, Math.round(9.4 + ly * 0.4)))
+          : Math.max(3, Math.ceil(alignSec + (cruiseDist / cruiseSpeed) + dockSec + decelBuffer));
         const fuelCost = ly > 0.1
           ? Math.ceil(ly * caps.spec.burn + 1.9 * 0.9)
           : Math.ceil(Math.max(1, (inSysDist / 1000) * 0.85));
@@ -876,8 +1144,12 @@ export default {
         msg = "Otopilot iptal edildi.";
       } else if (cmd === "complete_scan") {
         const bid = String(body.body_id || "");
-        const b = BODIES[bid];
+        const b = allBodies[bid];
         if (!b) return jsonResp({ ok: false, error: "Taranabilir cisim bulunamadı." }, 400);
+        const lockCheck = checkAnomalyUnlocked(b, allBodies, exp);
+        if (!lockCheck.unlocked) {
+          return jsonResp({ ok: false, error: lockCheck.error }, 400);
+        }
         if (!Array.isArray(exp.visited_systems)) exp.visited_systems = ["merkez"];
         if (!Array.isArray(exp.scanned_bodies)) exp.scanned_bodies = [];
         if (!Array.isArray(exp.charted_routes)) exp.charted_routes = [];
@@ -885,19 +1157,23 @@ export default {
         if (p.system_id && !exp.visited_systems.includes(p.system_id)) exp.visited_systems.push(p.system_id);
         if (!exp.scanned_bodies.includes(bid)) {
           exp.scanned_bodies.push(bid);
-          const discId = b.lane_id ? `route:${b.lane_id}` : `body:${b.id}`;
-          const discName = b.lane_id ? `Warp Rotası: ${b.name}` : b.name;
+          const isFrontier = Boolean(b.frontier_discovery);
+          const discId = b.lane_id ? `route:${b.lane_id}` : isFrontier ? `frontier:${b.id}` : `body:${b.id}`;
+          const discName = b.lane_id || isFrontier ? `Warp Rotası: ${b.name}` : b.name;
           exp.pending_data.push({
             id: discId,
             name: discName,
-            kind: b.lane_id ? "route" : "body",
+            kind: b.lane_id || isFrontier ? "route" : "body",
             reward: b.reward,
             lane_id: b.lane_id || null,
+            frontier_discovery: isFrontier,
+            parent_system_id: isFrontier ? b.system_id : null,
+            body_id: b.id,
           });
         }
         msg = `Tarama kaydedildi: ${b.name} (${b.reward} GPL). Araştırma istasyonuna teslim edin!`;
       } else if (cmd === "deliver_discoveries") {
-        const st = p.docked_station_id ? STATIONS[p.docked_station_id] : null;
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st || !st.has_research) return jsonResp({ ok: false, error: "Keşif verileri yalnızca Araştırma İstasyonlarına teslim edilebilir." }, 400);
         if (!Array.isArray(exp.charted_routes)) exp.charted_routes = [];
         if (!Array.isArray(exp.pending_data) || exp.pending_data.length === 0) {
@@ -905,6 +1181,7 @@ export default {
         }
         let total = 0;
         const unlockedNames = [];
+        const universeaNotes = [];
         for (const pd of exp.pending_data) {
           const ex = await db.prepare("SELECT first_discoverer FROM shared_discoveries WHERE discovery_id = ?1").bind(pd.id).first();
           const bonus = ex ? 1.0 : 1.5;
@@ -924,11 +1201,31 @@ export default {
                 .bind("discovery", `${p.pilot_name} yeni bir warp rotası açtı: ${pd.name}!`, now).run();
             }
           }
+          const isFrontier = Boolean(pd.frontier_discovery || (pd.id && String(pd.id).startsWith("frontier:")));
+          if (isFrontier) {
+            const parentSysId = pd.parent_system_id || (allBodies[pd.body_id]?.system_id) || "karanlik_kusak";
+            const uRes = await handleFrontierDiscovery(env, db, BASE_WORLD, {
+              pilotName: p.pilot_name,
+              parentSystemId: parentSysId,
+              anomalyId: pd.body_id || pd.id,
+            });
+            if (uRes.ok && uRes.auto_approved) {
+              unlockedNames.push(uRes.system.name);
+            } else if (uRes.ok) {
+              universeaNotes.push(`🌌 Universea "${uRes.system.name}" sistemini çözümledi ve Galaktik Konsey onayına sundu!`);
+            } else if (uRes.reason) {
+              universeaNotes.push(uRes.reason);
+            }
+          }
         }
         exp.pending_data = [];
         p.credits += total;
-        msg = unlockedNames.length > 0
-          ? `Keşif verileri teslim edildi (+${total} GPL) — Yeni rota açıldı: ${unlockedNames.join(", ")}!`
+        const extra = [
+          unlockedNames.length > 0 ? `Yeni rota/sistem açıldı: ${unlockedNames.join(", ")}!` : "",
+          ...universeaNotes,
+        ].filter(Boolean).join(" ");
+        msg = extra
+          ? `Keşif verileri teslim edildi (+${total} GPL) — ${extra}`
           : `Keşif verileri teslim edildi (+${total} GPL)!`;
       } else {
         return jsonResp({ ok: false, error: `Bilinmeyen sunucu komutu: ${cmd}` }, 400);

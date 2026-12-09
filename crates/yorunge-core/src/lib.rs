@@ -29,6 +29,8 @@ pub struct PilotState {
     pub vel: Vec3,
     pub basis: Basis,
     pub ship: ShipConfig,
+    pub owned_ships: Vec<String>,
+    pub ship_locations: BTreeMap<String, String>,
     pub fuel: f64,
     pub credits: i64,
     pub cargo: BTreeMap<Commodity, u32>,
@@ -62,6 +64,8 @@ impl PilotState {
             vel: Vec3::ZERO,
             basis: Basis::identity(),
             ship,
+            owned_ships: vec!["mekik".into()],
+            ship_locations: BTreeMap::new(),
             fuel,
             credits: 1200,
             cargo,
@@ -570,6 +574,9 @@ impl Simulation {
             .position(|m| m.id == mission_id)
             .ok_or_else(|| "Görev panoda bulunamadı.".to_string())?;
         let m = self.economy.board_missions[idx].clone();
+        if self.pilot.docked_station_id.as_deref() == Some(m.target_station_id.as_str()) {
+            return Err("Bulunduğunuz istasyonun kendi teslimat görevi buradan alınamaz. Başka bir istasyondan alın.".into());
+        }
         if m.cargo_provided && self.pilot.cargo_free() < m.amount {
             return Err(format!(
                 "Ambar kapasitesi yetersiz ({}t boş yer gerekli, mevcut boş: {}t).",
@@ -751,31 +758,72 @@ impl Simulation {
             .pilot
             .docked_station_id
             .clone()
-            .ok_or_else(|| "Gemi satın almak için tersaneli bir istasyona yanaşın.".to_string())?;
+            .ok_or_else(|| "Gemi satın almak veya değiştirmek için bir istasyona yanaşın.".to_string())?;
         let (_sys, st) = self
             .universe
             .find_station(&st_id)
             .ok_or_else(|| "İstasyon bulunamadı.".to_string())?;
-        if !st.has_shipyard {
-            return Err("Bu istasyonda tersane yok.".into());
-        }
+        let st_has_shipyard = st.has_shipyard;
+        let st_name = st.name.clone();
         let target_class = ShipClass::from_id(ship_id).ok_or_else(|| "Geçersiz gemi sınıfı.".to_string())?;
         if self.pilot.ship.class == target_class {
             return Err("Zaten bu gemi sınıfını kullanıyorsunuz.".into());
         }
+        let old_spec = self.pilot.ship.spec();
         let new_spec = target_class.spec();
-        let trade_in = (self.pilot.ship.spec().price as f64 * 0.65).round() as i64;
-        let net_cost = (new_spec.price - trade_in).max(0);
-        if self.pilot.credits < net_cost {
-            return Err(format!("Yetersiz kredi (Takas sonrası {} Kr gerekli).", net_cost));
+        let already_owned = self.pilot.owned_ships.iter().any(|s| s == new_spec.id);
+        if already_owned {
+            let parked_id = self
+                .pilot
+                .ship_locations
+                .get(new_spec.id)
+                .map(|s| s.as_str())
+                .unwrap_or("merkez_limani");
+            if parked_id != st_id.as_str() {
+                let parked_name = self
+                    .universe
+                    .find_station(parked_id)
+                    .map(|(_, s)| s.name.clone())
+                    .unwrap_or_else(|| parked_id.to_string());
+                return Err(format!(
+                    "Bu gemi {} istasyonunda park halinde. Kullanmak için oraya yanaşın.",
+                    parked_name
+                ));
+            }
+        } else if !st_has_shipyard {
+            return Err("Yeni gemi satın almak için tersaneli bir istasyona yanaşın.".into());
         }
         if self.pilot.cargo_used() > new_spec.base_cargo + self.pilot.ship.upgrades.cargo_level * 6 {
-            return Err("Mevcut yükünüz yeni geminin ambarına sığmıyor. Önce yükünüzü satın veya teslim edin.".into());
+            return Err("Mevcut yükünüz bu geminin ambarına sığmıyor. Önce yükünüzü satın veya teslim edin.".into());
         }
-        self.pilot.credits -= net_cost;
-        self.pilot.ship.class = target_class;
-        self.pilot.fuel = self.pilot.ship.max_fuel();
-        let msg = format!("Yeni gemi teslim alındı: {} (-{} Kr)!", new_spec.name, net_cost);
+        let msg = if already_owned {
+            self.pilot
+                .ship_locations
+                .insert(old_spec.id.to_string(), st_id.clone());
+            self.pilot.ship_locations.remove(new_spec.id);
+            self.pilot.ship.class = target_class;
+            self.pilot.fuel = self.pilot.fuel.min(self.pilot.ship.max_fuel());
+            format!(
+                "Gemi değiştirildi: {} artık aktif! ({} {} istasyonuna park edildi.)",
+                new_spec.name, old_spec.name, st_name
+            )
+        } else {
+            if self.pilot.credits < new_spec.price {
+                return Err(format!("Yetersiz Latinum ({} GPL gerekli).", new_spec.price));
+            }
+            self.pilot.credits -= new_spec.price;
+            self.pilot
+                .ship_locations
+                .insert(old_spec.id.to_string(), st_id.clone());
+            self.pilot.ship_locations.remove(new_spec.id);
+            self.pilot.owned_ships.push(new_spec.id.to_string());
+            self.pilot.ship.class = target_class;
+            self.pilot.fuel = self.pilot.ship.max_fuel();
+            format!(
+                "Yeni gemi satın alındı: {} (-{} GPL)! ({} {} istasyonuna park edildi.)",
+                new_spec.name, new_spec.price, old_spec.name, st_name
+            )
+        };
         self.pilot.last_notice = msg.clone();
         Ok(msg)
     }
@@ -925,6 +973,179 @@ impl Simulation {
     }
 
     pub fn apply_server_sync(&mut self, data: &json::Json) {
+        // 0. Merge Universea dynamic systems & stations BEFORE applying pilot/market/warp state!
+        if let Some(ds_arr) = data.get("dynamic_systems").and_then(|v| v.as_arr()) {
+            for ds in ds_arr {
+                let id = match ds.get("id").and_then(|v| v.as_str()) {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => continue,
+                };
+                let name = ds.get("name").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
+                let subtitle = ds.get("subtitle").and_then(|v| v.as_str()).unwrap_or("Universea Keşif Sistemi").to_string();
+                let map_x = ds.get("map_x").and_then(|v| v.as_f64()).unwrap_or(28.0);
+                let map_y = ds.get("map_y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let sun_color = ds.get("sun_color").and_then(|v| v.as_str()).unwrap_or("#ffdca8").to_string();
+                let parent_system_id = ds.get("parent_system_id").and_then(|v| v.as_str()).unwrap_or("karanlik_kusak");
+                let lane_id = ds.get("lane_id").and_then(|v| v.as_str()).unwrap_or("");
+                let distance_ly = ds.get("distance_ly").and_then(|v| v.as_f64()).unwrap_or(8.0);
+                let discovered_by = ds.get("discovered_by").and_then(|v| v.as_str()).map(str::to_string);
+
+                let mut bodies = Vec::new();
+                if let Some(b_arr) = ds.get("bodies").and_then(|v| v.as_arr()) {
+                    for b in b_arr {
+                        let bid = match b.get("id").and_then(|v| v.as_str()) {
+                            Some(s) if !s.is_empty() => s.to_string(),
+                            _ => continue,
+                        };
+                        let bkind = match b.get("kind").and_then(|v| v.as_str()).unwrap_or("planet") {
+                            "star" => universe::BodyKind::Star,
+                            "moon" => universe::BodyKind::Moon,
+                            "asteroid_belt" => universe::BodyKind::AsteroidBelt,
+                            "anomaly" | "route" => universe::BodyKind::Anomaly,
+                            _ => universe::BodyKind::Planet,
+                        };
+                        let pos_arr = b.get("pos").and_then(|v| v.as_arr());
+                        let pos = if let Some(a) = pos_arr {
+                            if a.len() == 3 {
+                                Vec3::new(
+                                    a[0].as_f64().unwrap_or(0.0),
+                                    a[1].as_f64().unwrap_or(0.0),
+                                    a[2].as_f64().unwrap_or(10000.0),
+                                )
+                            } else {
+                                Vec3::new(0.0, 0.0, 12000.0)
+                            }
+                        } else {
+                            Vec3::new(0.0, 0.0, 12000.0)
+                        };
+                        bodies.push(universe::CelestialBody {
+                            id: bid.clone(),
+                            name: b.get("name").and_then(|v| v.as_str()).unwrap_or(&bid).to_string(),
+                            kind: bkind,
+                            planet_type: b.get("planet_type").and_then(|v| v.as_str()).unwrap_or("terran").to_string(),
+                            pos,
+                            radius: b.get("radius").and_then(|v| v.as_f64()).unwrap_or(2000.0),
+                            color: b.get("color").and_then(|v| v.as_str()).unwrap_or("#7aa7d9").to_string(),
+                            secondary_color: b.get("secondary_color").and_then(|v| v.as_str()).unwrap_or("#3c5a7a").to_string(),
+                            has_rings: b.get("has_rings").and_then(|v| v.as_bool()).unwrap_or(false),
+                            scannable: true,
+                            scan_reward: b.get("reward").and_then(|v| v.as_i64()).unwrap_or(450),
+                            description: b.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        });
+                    }
+                }
+
+                let mut stations = Vec::new();
+                if let Some(st_arr) = ds.get("stations").and_then(|v| v.as_arr()) {
+                    for st in st_arr {
+                        let st_id = match st.get("id").and_then(|v| v.as_str()) {
+                            Some(s) if !s.is_empty() => s.to_string(),
+                            _ => continue,
+                        };
+                        let st_kind = match st.get("kind").and_then(|v| v.as_str()).unwrap_or("outpost") {
+                            "hub" | "trade_hub" => universe::StationKind::TradeHub,
+                            "refinery" => universe::StationKind::Refinery,
+                            "mining" | "mining_post" => universe::StationKind::MiningPost,
+                            "research" => universe::StationKind::Research,
+                            "shipyard" => universe::StationKind::Shipyard,
+                            _ => universe::StationKind::Outpost,
+                        };
+                        let pos_arr = st.get("pos").and_then(|v| v.as_arr());
+                        let pos = if let Some(a) = pos_arr {
+                            if a.len() == 3 {
+                                Vec3::new(
+                                    a[0].as_f64().unwrap_or(0.0),
+                                    a[1].as_f64().unwrap_or(0.0),
+                                    a[2].as_f64().unwrap_or(2400.0),
+                                )
+                            } else {
+                                Vec3::new(0.0, 0.0, 2400.0)
+                            }
+                        } else {
+                            Vec3::new(0.0, 0.0, 2400.0)
+                        };
+                        self.economy.ensure_station_market(&st_id);
+                        stations.push(universe::Station {
+                            id: st_id.clone(),
+                            name: st.get("name").and_then(|v| v.as_str()).unwrap_or(&st_id).to_string(),
+                            system_id: id.clone(),
+                            kind: st_kind,
+                            pos,
+                            radius: st.get("radius").and_then(|v| v.as_f64()).unwrap_or(220.0),
+                            dock_radius: st.get("dock_r").and_then(|v| v.as_f64()).unwrap_or(580.0),
+                            has_shipyard: st.get("has_shipyard").and_then(|v| v.as_bool()).unwrap_or(false),
+                            has_research: st.get("has_research").and_then(|v| v.as_bool()).unwrap_or(false),
+                            fuel_price_per_unit: st.get("fuel_price").and_then(|v| v.as_f64()).unwrap_or(2.0),
+                            description: st.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        });
+                    }
+                }
+
+                let star_sys = universe::StarSystem {
+                    id,
+                    name,
+                    subtitle,
+                    map_x,
+                    map_y,
+                    sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
+                    sun_color,
+                    unlocked: true,
+                    bodies,
+                    stations,
+                    asteroids: Vec::new(),
+                };
+                self.universe
+                    .upsert_dynamic_system(star_sys, parent_system_id, lane_id, distance_ly, discovered_by);
+            }
+        }
+        if let Some(dst_arr) = data.get("dynamic_stations").and_then(|v| v.as_arr()) {
+            for st in dst_arr {
+                let st_id = match st.get("id").and_then(|v| v.as_str()) {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => continue,
+                };
+                let sys_id = match st.get("system_id").and_then(|v| v.as_str()) {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => continue,
+                };
+                let st_kind = match st.get("kind").and_then(|v| v.as_str()).unwrap_or("outpost") {
+                    "hub" | "trade_hub" => universe::StationKind::TradeHub,
+                    "refinery" => universe::StationKind::Refinery,
+                    "mining" | "mining_post" => universe::StationKind::MiningPost,
+                    "research" => universe::StationKind::Research,
+                    _ => universe::StationKind::Outpost,
+                };
+                let pos_arr = st.get("pos").and_then(|v| v.as_arr());
+                let pos = if let Some(a) = pos_arr {
+                    if a.len() == 3 {
+                        Vec3::new(
+                            a[0].as_f64().unwrap_or(0.0),
+                            a[1].as_f64().unwrap_or(0.0),
+                            a[2].as_f64().unwrap_or(3200.0),
+                        )
+                    } else {
+                        Vec3::new(2600.0, 120.0, 3800.0)
+                    }
+                } else {
+                    Vec3::new(2600.0, 120.0, 3800.0)
+                };
+                self.economy.ensure_station_market(&st_id);
+                self.universe.upsert_dynamic_station(universe::Station {
+                    id: st_id.clone(),
+                    name: st.get("name").and_then(|v| v.as_str()).unwrap_or(&st_id).to_string(),
+                    system_id: sys_id,
+                    kind: st_kind,
+                    pos,
+                    radius: st.get("radius").and_then(|v| v.as_f64()).unwrap_or(220.0),
+                    dock_radius: st.get("dock_r").and_then(|v| v.as_f64()).unwrap_or(580.0),
+                    has_shipyard: st.get("has_shipyard").and_then(|v| v.as_bool()).unwrap_or(false),
+                    has_research: st.get("has_research").and_then(|v| v.as_bool()).unwrap_or(false),
+                    fuel_price_per_unit: st.get("fuel_price").and_then(|v| v.as_f64()).unwrap_or(2.0),
+                    description: st.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                });
+            }
+        }
+
         if let Some(p) = data.get("pilot") {
             if let Some(name) = p.get("pilot_name").and_then(|v| v.as_str()) {
                 self.pilot.pilot_name = name.to_string();
@@ -938,6 +1159,35 @@ impl Simulation {
             if let Some(sid) = p.get("ship_id").and_then(|v| v.as_str()) {
                 if let Some(cls) = ShipClass::from_id(sid) {
                     self.pilot.ship.class = cls;
+                    if !self.pilot.owned_ships.iter().any(|s| s == sid) {
+                        self.pilot.owned_ships.push(sid.to_string());
+                    }
+                }
+            }
+            if let Some(os_arr) = p.get("owned_ships").and_then(|v| v.as_arr()) {
+                for item in os_arr {
+                    if let Some(sid) = item.as_str() {
+                        if ShipClass::from_id(sid).is_some() && !self.pilot.owned_ships.iter().any(|s| s == sid) {
+                            self.pilot.owned_ships.push(sid.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(loc_obj) = p.get("ship_locations").and_then(|v| v.as_obj()) {
+                self.pilot.ship_locations.clear();
+                for (sid, st_val) in loc_obj {
+                    if let Some(st_id) = st_val.as_str() {
+                        if ShipClass::from_id(sid).is_some() && self.universe.find_station(st_id).is_some() {
+                            self.pilot.ship_locations.insert(sid.clone(), st_id.to_string());
+                        }
+                    }
+                }
+            }
+            let active_sid = self.pilot.ship.spec().id.to_string();
+            self.pilot.ship_locations.remove(&active_sid);
+            for sid in &self.pilot.owned_ships {
+                if sid != &active_sid && !self.pilot.ship_locations.contains_key(sid) {
+                    self.pilot.ship_locations.insert(sid.clone(), "merkez_limani".into());
                 }
             }
             if let Some(u) = p.get("upgrades") {
@@ -974,26 +1224,49 @@ impl Simulation {
                     self.pilot.last_notice = notice.to_string();
                 }
             }
-            // Authoritative system/pos when docked, force_pose, or system changed.
-            // During active autopilot, avoid hard-snapping pos every 1.5s sync (causes camera jitter);
-            // only snap on force_pose, system change, or initial autopilot sync.
+            // Authoritative system/pos when docked, force_pose, system changed,
+            // or when in-system cruising autopilot drifted >2.5km (e.g. tab was backgrounded).
+            // Small normal network sync lag (<2.5km) is ignored during active autopilot to avoid camera jitter.
             let force_pose = data.get("force_pose").and_then(|v| v.as_bool()).unwrap_or(false);
-            let server_ap = p.get("autopilot").and_then(|v| v.as_obj()).is_some();
+            let server_ap_obj = p.get("autopilot").and_then(|v| v.as_obj());
+            let server_ap = server_ap_obj.is_some();
+            let server_ap_stage = p
+                .get("autopilot")
+                .and_then(|v| v.get("stage_code"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             let incoming_sys = p.get("system_id").and_then(|v| v.as_str());
             let sys_changed = incoming_sys.map(|s| s != self.pilot.system_id).unwrap_or(false);
             let local_ap_active = self.pilot.autopilot.is_some();
-            if force_pose || sys_changed || self.pilot.docked_station_id.is_some() || (server_ap && !local_ap_active) {
+            let incoming_pos = p.get("pos").and_then(|v| v.as_arr()).and_then(|pos_arr| {
+                if pos_arr.len() == 3 {
+                    Some(Vec3::new(
+                        pos_arr[0].as_f64().unwrap_or(0.0),
+                        pos_arr[1].as_f64().unwrap_or(0.0),
+                        pos_arr[2].as_f64().unwrap_or(0.0),
+                    ))
+                } else {
+                    None
+                }
+            });
+            let ap_cruise_drift = server_ap
+                && local_ap_active
+                && !sys_changed
+                && server_ap_stage == "cruising"
+                && incoming_pos
+                    .map(|sp| self.pilot.pos.dist(sp) > 2500.0)
+                    .unwrap_or(false);
+            if force_pose
+                || sys_changed
+                || self.pilot.docked_station_id.is_some()
+                || (server_ap && !local_ap_active)
+                || ap_cruise_drift
+            {
                 if let Some(sys_id) = incoming_sys {
                     self.pilot.system_id = sys_id.to_string();
                 }
-                if let Some(pos_arr) = p.get("pos").and_then(|v| v.as_arr()) {
-                    if pos_arr.len() == 3 {
-                        self.pilot.pos = Vec3::new(
-                            pos_arr[0].as_f64().unwrap_or(0.0),
-                            pos_arr[1].as_f64().unwrap_or(0.0),
-                            pos_arr[2].as_f64().unwrap_or(0.0),
-                        );
-                    }
+                if let Some(sp) = incoming_pos {
+                    self.pilot.pos = sp;
                 }
             }
             if let Some(ap) = p.get("autopilot") {
@@ -1021,10 +1294,16 @@ impl Simulation {
                     if same_target && !force_pose {
                         if let Some(cur) = self.pilot.autopilot.as_mut() {
                             cur.total_eta_sec = eta_sec;
+                            if stage == AutopilotStage::WarpCharging || stage == AutopilotStage::WarpTransit {
+                                cur.stage = stage;
+                                cur.stage_timer = 0.0;
+                                cur.stage_duration = eta_sec.max(2.5);
+                                self.pilot.warp_intensity = if stage == AutopilotStage::WarpTransit { 1.0 } else { 0.50 };
+                            }
                         }
                     } else {
                         self.pilot.warp_intensity = match stage {
-                            AutopilotStage::WarpCharging => 0.45,
+                            AutopilotStage::WarpCharging => 0.50,
                             AutopilotStage::WarpTransit => 1.0,
                             AutopilotStage::WarpArrival => 0.5,
                             _ => 0.0,
@@ -1041,7 +1320,11 @@ impl Simulation {
                                 .unwrap_or_default(),
                             stage,
                             stage_timer: 0.0,
-                            stage_duration: 2.0,
+                            stage_duration: if stage == AutopilotStage::WarpTransit || stage == AutopilotStage::WarpCharging {
+                                eta_sec.max(2.5)
+                            } else {
+                                2.0
+                            },
                             total_eta_sec: eta_sec,
                             fuel_cost: 0.0,
                             fuel_paid: true,
@@ -1501,16 +1784,61 @@ impl Simulation {
             ShipUpgrades::MAX_LEVEL,
         ));
 
-        let trade_in = (self.pilot.ship.spec().price as f64 * 0.65).round() as i64;
+        out.push_str("\"owned_ships\":[");
+        for (i, sid) in self.pilot.owned_ships.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&escape_json(sid));
+        }
+        out.push_str("],");
+
+        out.push_str("\"ship_locations\":{");
+        for (i, (sid, st_id)) in self.pilot.ship_locations.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("{}:{}", escape_json(sid), escape_json(st_id)));
+        }
+        out.push_str("},");
+
         out.push_str("\"ships_catalog\":[");
         for (i, cls) in ShipClass::all().iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             let sp = cls.spec();
-            let net_price = (sp.price - trade_in).max(0);
+            let is_active = *cls == self.pilot.ship.class;
+            let is_owned = is_active || self.pilot.owned_ships.iter().any(|s| s == sp.id);
+            let net_price = if is_owned { 0 } else { sp.price };
+            let parked_id: Option<&str> = if is_owned && !is_active {
+                Some(
+                    self.pilot
+                        .ship_locations
+                        .get(sp.id)
+                        .map(|s| s.as_str())
+                        .unwrap_or("merkez_limani"),
+                )
+            } else {
+                None
+            };
+            let parked_name_json = match parked_id {
+                Some(pid) => {
+                    let pname = self
+                        .universe
+                        .find_station(pid)
+                        .map(|(_, s)| s.name.as_str())
+                        .unwrap_or(pid);
+                    escape_json(pname)
+                }
+                None => "null".into(),
+            };
+            let parked_id_json = match parked_id {
+                Some(pid) => escape_json(pid),
+                None => "null".into(),
+            };
             out.push_str(&format!(
-                "{{\"id\":{},\"name\":{},\"role\":{},\"desc\":{},\"price\":{},\"net_price\":{},\"cargo\":{},\"fuel\":{:.0},\"warp\":{:.1},\"mining\":{:.2},\"scan\":{:.2},\"owned\":{}}}",
+                "{{\"id\":{},\"name\":{},\"role\":{},\"desc\":{},\"price\":{},\"net_price\":{},\"cargo\":{},\"fuel\":{:.0},\"warp\":{:.1},\"mining\":{:.2},\"scan\":{:.2},\"active\":{},\"owned\":{},\"parked_station_id\":{},\"parked_station_name\":{}}}",
                 escape_json(sp.id),
                 escape_json(sp.name),
                 escape_json(sp.role),
@@ -1522,7 +1850,10 @@ impl Simulation {
                 sp.base_warp_range,
                 sp.mining_power,
                 sp.scan_speed,
-                if *cls == self.pilot.ship.class { "true" } else { "false" }
+                if is_active { "true" } else { "false" },
+                if is_owned { "true" } else { "false" },
+                parked_id_json,
+                parked_name_json
             ));
         }
         out.push_str("],");

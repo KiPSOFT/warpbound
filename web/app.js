@@ -351,11 +351,16 @@
   }
 
   const pendingScanSyncs = new Set();
+  let actionsInFlight = 0;
 
   function applyServerSyncPayload(sync, forceNavRedraw = true, fromBackgroundSync = false) {
     if (!sync || !sync.ok) return;
+    if (fromBackgroundSync && actionsInFlight > 0) return;
     const prevChatCount = ((mp.lastSync && mp.lastSync.station_chat) || []).length + ((mp.lastSync && mp.lastSync.direct_messages) || []).length;
     mp.lastSync = sync;
+    if (sync && (sync.dynamic_systems || sync.dynamic_stations) && typeof I.registerDynamicTranslations === "function") {
+      I.registerDynamicTranslations(sync.dynamic_systems, sync.dynamic_stations);
+    }
     const payload = fromBackgroundSync && pendingScanSyncs.size > 0 && sync.exploration
       ? { ...sync, exploration: { ...sync.exploration, pending_data: undefined } }
       : sync;
@@ -386,16 +391,21 @@
   function sendCommand(obj) {
     // If logged into authoritative multiplayer server, forward authoritative commands!
     if (mp.serverAvailable && mp.token && SERVER_AUTH_CMDS.has(obj.cmd)) {
+      actionsInFlight++;
       if (obj.cmd === "complete_scan" && obj.body_id) {
         pendingScanSyncs.add(obj.body_id);
       }
+      const actionPayload = obj.cmd === "dock" && state && Array.isArray(state.pos)
+        ? { ...obj, pos: state.pos, token: mp.token }
+        : { ...obj, token: mp.token };
       fetch("/api/action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...obj, token: mp.token }),
+        body: JSON.stringify(actionPayload),
       })
         .then((r) => r.json())
         .then((res) => {
+          actionsInFlight = Math.max(0, actionsInFlight - 1);
           if (obj.cmd === "complete_scan" && obj.body_id) {
             pendingScanSyncs.delete(obj.body_id);
           }
@@ -407,6 +417,7 @@
           }
         })
         .catch(() => {
+          actionsInFlight = Math.max(0, actionsInFlight - 1);
           if (obj.cmd === "complete_scan" && obj.body_id) {
             pendingScanSyncs.delete(obj.body_id);
           }
@@ -626,6 +637,102 @@
   let lastMissionHudSig = "";
   let lastActiveMissionCount = -1;
   let lastGuestExpireNotice = "";
+  function isWarpAnomalyBody(b) {
+    return Boolean(b && (b.kind === "anomaly" || b.kind === "route" || String(b.id || "").endsWith("_anomali")));
+  }
+
+  function getAnomalyUnlockInfo(body, sys) {
+    if (!isWarpAnomalyBody(body) || !state) return { unlocked: true, have: 0, need: 0 };
+    const exp = state.exploration || {};
+    const scanned = Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies : [];
+    if (scanned.includes(body.id)) return { unlocked: true, have: 1, need: 1 };
+    if (body.id === "sinir_anomali") {
+      const nonAnomScanned = scanned.filter((id) => !String(id).endsWith("_anomali")).length;
+      const need = 2;
+      return { unlocked: nonAnomScanned >= need, have: Math.min(nonAnomScanned, need), need, scope: "any" };
+    }
+    const sysNonAnom = (sys && Array.isArray(sys.bodies) ? sys.bodies : []).filter((x) => !isWarpAnomalyBody(x));
+    const need = Math.max(1, Math.min(sysNonAnom.length, Math.max(3, Math.ceil(sysNonAnom.length * 0.75))));
+    const have = sysNonAnom.filter((x) => scanned.includes(x.id)).length;
+    return { unlocked: have >= need, have: Math.min(have, need), need, scope: "system" };
+  }
+
+  function getStarterExplorationQuest() {
+    if (!state) return null;
+    const exp = state.exploration || {};
+    const scanned = Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies : [];
+    const pending = Array.isArray(exp.pending_data) ? exp.pending_data : [];
+    const charted = Array.isArray(exp.charted_routes) ? exp.charted_routes : [];
+    const hasPendingAnom = pending.some((pd) => pd.body_id === "sinir_anomali" || pd.lane_id === "sinir_karanlik");
+    const sinirScanned = scanned.includes("sinir_anomali");
+    // Completed once sinir_anomali has been scanned AND delivered (or route already charted)
+    if ((sinirScanned && !hasPendingAnom) || charted.includes("sinir_karanlik")) {
+      return null;
+    }
+    const nonAnomScanned = scanned.filter((id) => !String(id).endsWith("_anomali")).length;
+    const curSys = (state.systems || []).find((s) => s.id === state.system_id);
+
+    if (nonAnomScanned < 2) {
+      // Step 1: Scan 2 celestial bodies to decode the frontier warp signal coordinates
+      const unscanned = (curSys && curSys.bodies ? curSys.bodies : [])
+        .filter((b) => !isWarpAnomalyBody(b) && !scanned.includes(b.id))
+        .sort((a, b) => (a.dist_m || 0) - (b.dist_m || 0));
+      const nextBody = unscanned[0] || null;
+      return {
+        step: 1,
+        title: isEn() ? "First Discovery: Decode Frontier Signal (1/3)" : "İlk Keşif: Sınır Sinyalini Çöz (1/3)",
+        detail: isEn()
+          ? `Approach & scan 2 celestial bodies with [T] to unlock Warp Signature coordinates (${nonAnomScanned}/2)`
+          : `Warp İzi rotasını açmak için 2 gök cismini [T] ile tara (${nonAnomScanned}/2)`,
+        rewardText: isEn() ? "Unlocks Warp Signature Route" : "Ödül: Warp İzi Rotası Açılır",
+        apSys: nextBody ? state.system_id : "merkez",
+        apSt: null,
+        apBody: nextBody ? nextBody.id : null,
+        canDeliverExp: false,
+      };
+    }
+
+    if (!sinirScanned) {
+      // Step 2: Fly to Frontier System and scan the unlocked Warp Signature
+      const inSinir = state.system_id === "sinir";
+      return {
+        step: 2,
+        title: isEn() ? "First Discovery: Scan Warp Signature (2/3)" : "İlk Keşif: Warp İzini Tara (2/3)",
+        detail: isEn()
+          ? (inSinir
+              ? "Signal decoded! Fly to Dark Belt Warp Signature and press [T] to scan."
+              : "Signal decoded! Jump to Frontier System (via Belt if needed) and scan Dark Belt Warp Signature.")
+          : (inSinir
+              ? "Sinyal çözüldü! Karanlık Kuşak Warp İzi'ne uçup [T] ile tara."
+              : "Sinyal çözüldü! Sınır Sistemi'ne git (Kuşak aktarmalı) ve Karanlık Kuşak Warp İzi'ni [T] ile tara."),
+        rewardText: isEn() ? "Reward: 1,100+ GPL & New System Route" : "Ödül: 1.100+ GPL & Yeni Sistem Rotası",
+        apSys: "sinir",
+        apSt: inSinir ? null : "sinir_arastirma",
+        apBody: inSinir ? "sinir_anomali" : null,
+        canDeliverExp: false,
+      };
+    }
+
+    // Step 3: Deliver scanned warp signature data to Frontier Research Station
+    const atResearch = state.docked_station_id === "sinir_arastirma";
+    return {
+      step: 3,
+      title: isEn() ? "First Discovery: Deliver Research Data (3/3)" : "İlk Keşif: Keşif Verisini Teslim Et (3/3)",
+      detail: isEn()
+        ? (atResearch
+            ? "Docked at Frontier Research Station! Deliver your warp signature data now."
+            : "Return to Frontier Research Station and deliver your warp signature data.")
+        : (atResearch
+            ? "Sınır Araştırma İstasyonu'ndasın! Warp İzi verisini hemen teslim et."
+            : "Sınır Araştırma İstasyonu'na dön ve Warp İzi verisini teslim et."),
+      rewardText: isEn() ? "Reward: +50% First Discovery Bonus" : "Ödül: +%50 İlk Keşif Bonusu",
+      apSys: "sinir",
+      apSt: "sinir_arastirma",
+      apBody: null,
+      canDeliverExp: atResearch,
+    };
+  }
+
   function updateMissionHud() {
     if (!state) return;
     const hudEl = document.getElementById("mission-hud");
@@ -644,13 +751,36 @@
     }
 
     if (list.length === 0) {
-      if (hudEl) hudEl.classList.add("hidden");
-      const emptySig = `empty:${I.getLang()}`;
-      if (lastMissionHudSig !== emptySig) {
-        lastMissionHudSig = emptySig;
-        extraEl.textContent = "";
-        bodyEl.innerHTML = "";
+      const quest = getStarterExplorationQuest();
+      if (!quest) {
+        if (hudEl) hudEl.classList.add("hidden");
+        const emptySig = `empty:${I.getLang()}`;
+        if (lastMissionHudSig !== emptySig) {
+          lastMissionHudSig = emptySig;
+          extraEl.textContent = "";
+          bodyEl.innerHTML = "";
+        }
+        return;
       }
+      if (hudEl) hudEl.classList.remove("hidden");
+      extraEl.textContent = isEn() ? "Exploration" : "Keşif Görevi";
+      const qSig = `starter:${I.getLang()}:${quest.step}:${quest.detail}:${state.docked_station_id || ""}:${state.autopilot ? 1 : 0}`;
+      if (qSig === lastMissionHudSig) return;
+      lastMissionHudSig = qSig;
+      bodyEl.innerHTML = `
+        <div class="mh-name"><span class="badge kurye">${isEn() ? "QUEST" : "KEŞİF"}</span>${escapeHtml(quest.title)}</div>
+        <div class="mh-meta">${escapeHtml(quest.detail)}</div>
+        <div class="mh-row">
+          <span class="mh-meta amber-txt">${escapeHtml(quest.rewardText)}</span>
+          ${
+            quest.canDeliverExp
+              ? `<button class="hud-btn accent btn-sm" data-mh-deliver-exp="1">${isEn() ? "Deliver Data" : "Veriyi Teslim Et"}</button>`
+              : !state.autopilot && (quest.apSt || quest.apBody)
+              ? `<button class="hud-btn primary btn-sm" data-mh-ap-sys="${quest.apSys}" data-mh-ap-st="${quest.apSt || ""}" data-mh-ap-body="${quest.apBody || ""}">${isEn() ? "Autopilot" : "Otopilot"}</button>`
+              : `<span class="mh-meta" style="color:var(--cyan);">${isEn() ? "Route Active" : "Rota Aktif"}</span>`
+          }
+        </div>
+      `;
       return;
     }
     if (hudEl) hudEl.classList.remove("hidden");
@@ -687,6 +817,12 @@
 
   // Stable delegated click handler for Active Mission HUD (never lost on refresh!)
   document.getElementById("mission-hud").addEventListener("click", (e) => {
+    const expBtn = e.target.closest("[data-mh-deliver-exp]");
+    if (expBtn) {
+      sendCommand({ cmd: "deliver_discoveries" });
+      refreshState(true);
+      return;
+    }
     const delBtn = e.target.closest("[data-mh-deliver]");
     if (delBtn) {
       sendCommand({ cmd: "deliver_mission", id: delBtn.dataset.mhDeliver });
@@ -696,7 +832,7 @@
     const apBtn = e.target.closest("[data-mh-ap-sys]");
     if (apBtn) {
       openNav();
-      showRoutePreview(apBtn.dataset.mhApSys, apBtn.dataset.mhApSt, null);
+      showRoutePreview(apBtn.dataset.mhApSys, apBtn.dataset.mhApSt || null, apBtn.dataset.mhApBody || null);
     }
   });
 
@@ -730,18 +866,39 @@
         listEl.appendChild(row);
       }
       for (const b of curSys.bodies) {
+        const lockInfo = getAnomalyUnlockInfo(b, curSys);
         const row = document.createElement("div");
         row.className = "list-item";
-        row.innerHTML = `
-          <div class="info">
-            <span class="name">● ${escapeHtml(I.trBody(b.id, b.name))}</span>
-            <span class="meta">${fmtDist(b.dist_m)}${isEn() ? "" : ` · ${escapeHtml(b.desc)}`}</span>
-          </div>
-          <div class="actions">
-            <button class="hud-btn btn-sm" data-lock="${b.id}">${t("btn_lock")}</button>
-            <button class="hud-btn primary btn-sm" data-ap-sys="${curSys.id}" data-ap-body="${b.id}">${isEn() ? "Autopilot" : "Otopilot"}</button>
-          </div>
-        `;
+        if (!lockInfo.unlocked) {
+          const lockHint = lockInfo.scope === "any"
+            ? (isEn()
+                ? `Encrypted Signal — Scan ${lockInfo.need} celestial bodies to unlock route (${lockInfo.have}/${lockInfo.need})`
+                : `Şifreli Sinyal — Rotayı açmak için ${lockInfo.need} gök cismi tara (${lockInfo.have}/${lockInfo.need})`)
+            : (isEn()
+                ? `Encrypted Frontier Signal — Scan ${lockInfo.need} bodies in this system to decode (${lockInfo.have}/${lockInfo.need})`
+                : `Şifreli Sınır Sinyali — Rotayı açmak için bu sistemde ${lockInfo.need} gök cismi tara (${lockInfo.have}/${lockInfo.need})`);
+          row.innerHTML = `
+            <div class="info">
+              <span class="name" style="color:var(--muted);">🔒 ${escapeHtml(I.trBody(b.id, b.name))}</span>
+              <span class="meta">${escapeHtml(lockHint)}</span>
+            </div>
+            <div class="actions">
+              <button class="hud-btn btn-sm" disabled style="opacity:0.45;cursor:not-allowed;">${isEn() ? "Locked" : "Kilitli"}</button>
+            </div>
+          `;
+        } else {
+          const isAnom = isWarpAnomalyBody(b);
+          row.innerHTML = `
+            <div class="info">
+              <span class="name">${isAnom ? "✦" : "●"} ${escapeHtml(I.trBody(b.id, b.name))}</span>
+              <span class="meta">${fmtDist(b.dist_m)}${isAnom ? (isEn() ? " · Signal Decoded" : " · Sinyal Çözüldü") : ""}${isEn() ? "" : ` · ${escapeHtml(b.desc)}`}</span>
+            </div>
+            <div class="actions">
+              <button class="hud-btn btn-sm" data-lock="${b.id}">${t("btn_lock")}</button>
+              <button class="hud-btn primary btn-sm" data-ap-sys="${curSys.id}" data-ap-body="${b.id}">${isEn() ? "Autopilot" : "Otopilot"}</button>
+            </div>
+          `;
+        }
         listEl.appendChild(row);
       }
       drawSystemMap(curSys);
@@ -805,10 +962,13 @@
 
     const boardMList = document.getElementById("board-missions-list");
     boardMList.innerHTML = "";
-    if (!state.board_missions || state.board_missions.length === 0) {
+    const filteredBoardMissions = (state.board_missions || []).filter(
+      (m) => !state.docked_station_id || m.target_station_id !== state.docked_station_id
+    );
+    if (filteredBoardMissions.length === 0) {
       boardMList.innerHTML = `<div class="empty-msg">${t("missions_board_empty")}</div>`;
     } else {
-      for (const m of state.board_missions) {
+      for (const m of filteredBoardMissions) {
         const mKind = isEn() ? (m.kind === "kurye" ? "courier" : "freight") : m.kind;
         const row = document.createElement("div");
         row.className = "list-item";
@@ -925,18 +1085,58 @@
       const shipName = I.trShip(sc.id, sc.name);
       const shipRole = I.trShipRole(sc.id, sc.role);
       const shipDesc = I.trShipDesc(sc.id, sc.desc);
+      const isActive = Boolean(sc.active ?? (sc.id === state.ship_id));
+      const isOwned = Boolean(sc.owned || isActive);
+      const parkedId = isOwned && !isActive ? (sc.parked_station_id || "merkez_limani") : null;
+      const parkedName = parkedId ? I.trStation(parkedId, sc.parked_station_name || parkedId) : null;
+      const isHere = Boolean(parkedId && state.docked_station_id && state.docked_station_id === parkedId);
+      const badgeTxt = isActive
+        ? (isEn() ? "(ACTIVE)" : "(AKTİF)")
+        : isOwned
+        ? (isEn() ? "(OWNED)" : "(SAHİP)")
+        : "";
+      const btnClass = isActive
+        ? "hud-btn btn-sm"
+        : isOwned && isHere
+        ? "hud-btn accent btn-sm"
+        : isOwned
+        ? "hud-btn btn-sm"
+        : "hud-btn primary btn-sm";
+      let btnLabel = "";
+      let btnDisabled = false;
+      if (isActive) {
+        btnLabel = isEn() ? "Active Ship" : "Aktif Gemi";
+        btnDisabled = true;
+      } else if (isOwned) {
+        if (isHere) {
+          btnLabel = isEn() ? "Use Ship" : "Gemiyi Kullan";
+          btnDisabled = false;
+        } else {
+          btnLabel = isEn() ? `At ${parkedName}` : `${parkedName}`;
+          btnDisabled = true;
+        }
+      } else {
+        btnLabel = hasYard
+          ? `${isEn() ? "Buy" : "Satın Al"} (${fmtNum(sc.price)} ${t("unit_cr")})`
+          : `${isEn() ? "Shipyard Req." : "Tersane Gerekli"} (${fmtNum(sc.price)} ${t("unit_cr")})`;
+        btnDisabled = !hasYard;
+      }
+      const parkedMeta = parkedName
+        ? `<span class="meta">${isEn() ? "Parked at" : "Park Yeri"}: <strong class="amber-txt">${escapeHtml(parkedName)}</strong>${isHere ? (isEn() ? " (Here)" : " (Burada)") : ""}</span>`
+        : "";
       const row = document.createElement("div");
       row.className = "list-item";
       row.innerHTML = `
         <img class="ship-thumb" src="assets/ship-${sc.id}.png" alt="${escapeHtml(shipName)}" />
         <div class="info" style="flex:1;">
-          <span class="name">${escapeHtml(shipName)} ${sc.owned ? (isEn() ? "(OWNED)" : "(MEVCUT)") : ""}</span>
+          <span class="name">${escapeHtml(shipName)} ${badgeTxt}</span>
           <span class="meta">${escapeHtml(shipRole)} · ${t("ship_stats", { cargo: sc.cargo, fuel: sc.fuel, warp: sc.warp, mining: sc.mining, scan: sc.scan })}</span>
+          ${parkedMeta}
           <span class="meta">${escapeHtml(shipDesc)}</span>
         </div>
         <div class="actions">
-          <button class="hud-btn primary btn-sm" data-buy-ship="${sc.id}" ${!hasYard || sc.owned ? "disabled" : ""}>
-            ${sc.owned ? (isEn() ? "Active" : "Aktif") : `${fmtNum(sc.net_price)} ${t("unit_cr")}`}
+          <button class="${btnClass}" data-buy-ship="${sc.id}" ${btnDisabled ? "disabled" : ""}>
+            ${btnLabel}
           </button>
         </div>
       `;
@@ -993,6 +1193,10 @@
     } else if (btn.dataset.accept) {
       sendCommand({ cmd: "accept_mission", id: btn.dataset.accept });
       refreshState(true);
+    } else if (btn.dataset.expDeliver) {
+      sendCommand({ cmd: "deliver_discoveries" });
+      refreshState(true);
+      if (!mp.token) saveGuestStateToLocalStorage(true);
     } else if (btn.dataset.deliver) {
       sendCommand({ cmd: "deliver_mission", id: btn.dataset.deliver });
       refreshState(true);
@@ -1032,22 +1236,72 @@
       sysMapCtx.stroke();
     }
 
-    const scale = 1 / 52;
-    const cx = w * 0.5;
-    const cy = h * 0.68;
-    const mapPt = (x, z) => [cx + x * scale, cy - z * scale];
-
-    // Bodies
+    // Auto-fit bounding box so the Star, all concentric planet orbits, stations & ship fit cleanly
+    let minX = state.pos[0], maxX = state.pos[0], minZ = state.pos[2], maxZ = state.pos[2];
     for (const b of sys.bodies) {
+      if (!getAnomalyUnlockInfo(b, sys).unlocked) continue;
+      if (b.x < minX) minX = b.x;
+      if (b.x > maxX) maxX = b.x;
+      if (b.z < minZ) minZ = b.z;
+      if (b.z > maxZ) maxZ = b.z;
+    }
+    for (const st of sys.stations) {
+      if (st.x < minX) minX = st.x;
+      if (st.x > maxX) maxX = st.x;
+      if (st.z < minZ) minZ = st.z;
+      if (st.z > maxZ) maxZ = st.z;
+    }
+    const spanX = Math.max(18000, maxX - minX);
+    const spanZ = Math.max(18000, maxZ - minZ);
+    const padX = 68;
+    const padY = 44;
+    const scale = Math.min((w - padX * 2) / spanX, (h - padY * 2) / spanZ);
+    const midX = (minX + maxX) * 0.5;
+    const midZ = (minZ + maxZ) * 0.5;
+    const mapPt = (x, z) => [w * 0.5 + (x - midX) * scale, h * 0.5 - (z - midZ) * scale];
+
+    // Draw concentric orbital rings centered on the Star (or Binary Star Barycenter)!
+    const stars = sys.bodies.filter((b) => b.kind === "star");
+    if (stars.length > 0) {
+      const baryX = stars.reduce((s, st) => s + st.x, 0) / stars.length;
+      const baryZ = stars.reduce((s, st) => s + st.z, 0) / stars.length;
+      const [sx, sy] = mapPt(baryX, baryZ);
+      for (const b of sys.bodies) {
+        if (b.kind !== "planet" && b.kind !== "belt") continue;
+        const orbR = Math.hypot(b.x - baryX, b.z - baryZ) * scale;
+        if (orbR < 6) continue;
+        sysMapCtx.strokeStyle = b.kind === "belt" ? "rgba(242, 166, 73, 0.30)" : "rgba(79, 209, 197, 0.16)";
+        sysMapCtx.lineWidth = b.kind === "belt" ? 2.5 : 1;
+        sysMapCtx.setLineDash(b.kind === "belt" ? [5, 5] : []);
+        sysMapCtx.beginPath();
+        sysMapCtx.arc(sx, sy, orbR, 0, Math.PI * 2);
+        sysMapCtx.stroke();
+      }
+      sysMapCtx.setLineDash([]);
+    }
+
+    // Bodies (skip locked warp anomalies so their coordinates stay hidden until decoded!)
+    for (const b of sys.bodies) {
+      if (!getAnomalyUnlockInfo(b, sys).unlocked) continue;
       const [px, py] = mapPt(b.x, b.z);
       if (px < -30 || px > w + 30 || py < -30 || py > h + 30) continue;
+      if (b.kind === "star") {
+        const g = sysMapCtx.createRadialGradient(px, py, 2, px, py, 20);
+        g.addColorStop(0, b.color || "#ffe6a3");
+        g.addColorStop(1, "rgba(255, 220, 140, 0)");
+        sysMapCtx.fillStyle = g;
+        sysMapCtx.beginPath();
+        sysMapCtx.arc(px, py, 20, 0, Math.PI * 2);
+        sysMapCtx.fill();
+      }
+      const r = b.kind === "star" ? 10 : b.kind === "planet" ? 7 : b.kind === "moon" ? 4.5 : 5.5;
       sysMapCtx.fillStyle = b.color;
       sysMapCtx.beginPath();
-      sysMapCtx.arc(px, py, 7, 0, Math.PI * 2);
+      sysMapCtx.arc(px, py, r, 0, Math.PI * 2);
       sysMapCtx.fill();
-      sysMapCtx.fillStyle = "#8ea3bc";
-      sysMapCtx.font = "11px sans-serif";
-      sysMapCtx.fillText(I.trBody(b.id, b.name), px + 10, py + 4);
+      sysMapCtx.fillStyle = b.kind === "star" ? "#ffe6a3" : "#9db3cc";
+      sysMapCtx.font = b.kind === "star" ? "bold 11px sans-serif" : "11px sans-serif";
+      sysMapCtx.fillText(I.trBody(b.id, b.name), px + r + 5, py + 4);
     }
 
     // Stations
@@ -1083,7 +1337,22 @@
     const h = starMapCanvas.height;
     starMapCtx.clearRect(0, 0, w, h);
 
-    const mapPt = (mx, my) => [65 + mx * 16.5, h * 0.52 - my * 18];
+    const unlockedSys = state.systems.filter((s) => s.unlocked);
+    let minX = 0, maxX = 22, minY = -6, maxY = 6;
+    for (const s of unlockedSys) {
+      if (s.map_x < minX) minX = s.map_x;
+      if (s.map_x > maxX) maxX = s.map_x;
+      if (s.map_y < minY) minY = s.map_y;
+      if (s.map_y > maxY) maxY = s.map_y;
+    }
+    const spanX = Math.max(14, maxX - minX);
+    const spanY = Math.max(10, maxY - minY);
+    const padX = 74;
+    const padY = 48;
+    const scale = Math.min(16.5, (w - padX * 2) / spanX, (h - padY * 2) / spanY);
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const mapPt = (mx, my) => [w * 0.5 + (mx - cx) * scale, h * 0.5 - (my - cy) * scale];
 
     // Warp lanes
     for (const lane of state.warp_lanes) {
@@ -1122,7 +1391,7 @@
         starMapCtx.strokeStyle = "rgba(79, 209, 197, 0.22)";
         starMapCtx.lineWidth = 1.5;
         starMapCtx.beginPath();
-        starMapCtx.arc(px, py, state.warp_range * 16.5, 0, Math.PI * 2);
+        starMapCtx.arc(px, py, state.warp_range * scale, 0, Math.PI * 2);
         starMapCtx.stroke();
       }
 
@@ -1887,12 +2156,12 @@
       ctx.stroke();
       ctx.fillStyle = "#81e6d9";
       ctx.font = "bold 11px monospace";
-      ctx.fillText(`◆ ${obj.name} (${fmtDist(obj.dist)})`, x + br + 6, y - 4);
+      ctx.fillText(`◆ ${I.trEntity(obj.id, obj.name)} (${fmtDist(obj.dist)})`, x + br + 6, y - 4);
       ctx.restore();
     } else if (drawR > 12) {
       ctx.fillStyle = "#ffd79e";
       ctx.font = "10px monospace";
-      ctx.fillText(`${obj.name} (${fmtDist(obj.dist)})`, x + drawR * 0.75 + 4, y - 4);
+      ctx.fillText(`${I.trEntity(obj.id, obj.name)} (${fmtDist(obj.dist)})`, x + drawR * 0.75 + 4, y - 4);
     }
   }
 
@@ -2728,6 +2997,7 @@
       system_id: pendingRoute.system_id,
       station_id: pendingRoute.station_id,
       body_id: pendingRoute.body_id,
+      pos: state ? state.pos : undefined,
     });
     if (res.ok) {
       if (hadLowFuelWarn) {
@@ -2801,6 +3071,165 @@
     btnDel.textContent = dockedSt?.has_research
       ? t("btn_deliver_exp")
       : (isEn() ? "Dock at Frontier Research" : "Sınır Araştırma'ya Yanaşın");
+
+    // New Star System Discovery Checklist
+    const chkEl = document.getElementById("exp-frontier-checklist");
+    const chkTitle = document.getElementById("exp-checklist-title");
+    const chkBadge = document.getElementById("exp-checklist-badge");
+    if (chkEl) {
+      const scanned = Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies : [];
+      const pending = Array.isArray(exp.pending_data) ? exp.pending_data : [];
+      const charted = Array.isArray(exp.charted_routes) ? exp.charted_routes : [];
+      const visited = Array.isArray(exp.visited_systems) ? exp.visited_systems : [state.system_id];
+      const allSys = Array.isArray(state.systems) ? state.systems : [];
+      const researchSt = allSys.flatMap((s) => (s.stations || []).map((st) => ({ ...st, system_id: s.id }))).find((st) => st.has_research)
+        || { id: "sinir_arastirma", name: "Sınır Araştırma İstasyonu", system_id: "sinir" };
+      const karanlikSys = allSys.find((s) => s.id === "karanlik_kusak");
+      const karanlikUnlocked = Boolean(karanlikSys && karanlikSys.unlocked);
+
+      let steps = [];
+      let headerTitle = "";
+      let badgeTxt = "";
+
+      if (!karanlikUnlocked) {
+        // Stage A: Unlock Dark Belt (first star system route via sinir_anomali)
+        const nonAnomScanned = scanned.filter((id) => !String(id).endsWith("_anomali")).length;
+        const step1Done = nonAnomScanned >= 2;
+        const step2Done = visited.includes("sinir") || state.system_id === "sinir";
+        const step3Done = scanned.includes("sinir_anomali");
+        const hasPendingSinir = pending.some((pd) => pd.body_id === "sinir_anomali" || pd.lane_id === "sinir_karanlik");
+        const step4Done = (step3Done && !hasPendingSinir) || charted.includes("sinir_karanlik");
+
+        const curUnscanned = (curSys && curSys.bodies ? curSys.bodies : [])
+          .filter((b) => !isWarpAnomalyBody(b) && !scanned.includes(b.id))
+          .sort((a, b) => (a.dist_m || 0) - (b.dist_m || 0))[0];
+
+        headerTitle = isEn() ? "New Star System Discovery: Dark Belt Route" : "Yeni Yıldız Sistemi Keşfi: Karanlık Kuşak Rotası";
+        const doneCnt = [step1Done, step2Done, step3Done, step4Done].filter(Boolean).length;
+        badgeTxt = `${doneCnt}/4`;
+
+        steps = [
+          {
+            done: step1Done,
+            name: isEn() ? `1. Scan 2 celestial bodies with [T] (${Math.min(nonAnomScanned, 2)}/2)` : `1. En az 2 gök cismini [T] ile tara (${Math.min(nonAnomScanned, 2)}/2)`,
+            meta: isEn() ? "Unlocks the encrypted Dark Belt Warp Signature coordinates" : "Şifreli Karanlık Kuşak Warp İzi koordinatlarını açar",
+            btn: !step1Done && curUnscanned ? { label: isEn() ? "Autopilot" : "Otopilot", sys: state.system_id, body: curUnscanned.id } : null,
+          },
+          {
+            done: step2Done,
+            name: isEn() ? "2. Reach Frontier System (via Belt if needed)" : "2. Sınır Sistemi'ne ulaş (Kuşak aktarmalı)",
+            meta: isEn() ? "Jump from Merkez → Belt → Frontier System" : "Merkez → Kuşak → Sınır rotasıyla ulaşabilirsin",
+            btn: !step2Done ? { label: isEn() ? "Autopilot" : "Otopilot", sys: "sinir", st: "sinir_arastirma" } : null,
+          },
+          {
+            done: step3Done,
+            name: isEn() ? "3. Scan Dark Belt Warp Signature with [T]" : "3. Karanlık Kuşak Warp İzi'ni [T] ile tara",
+            meta: step1Done
+              ? (isEn() ? "Signal decoded! Ready to fly and scan." : "Sinyal çözüldü! Uçup taramaya hazır.")
+              : (isEn() ? "Locked — complete step 1 first." : "Kilitli — önce 1. adımı tamamla."),
+            btn: !step3Done && step1Done ? { label: isEn() ? "Autopilot" : "Otopilot", sys: "sinir", body: "sinir_anomali" } : null,
+          },
+          {
+            done: step4Done,
+            name: isEn() ? "4. Deliver Warp Signature to Frontier Research Station" : "4. Veriyi Sınır Araştırma İstasyonu'na teslim et",
+            meta: isEn() ? "Opens the Dark Belt warp lane (+50% First Discovery bonus)" : "Karanlık Kuşak warp rotasını açar (+%50 İlk Keşif bonusu)",
+            deliver: !step4Done && step3Done && dockedSt?.has_research,
+            btn: !step4Done && step3Done && !dockedSt?.has_research ? { label: isEn() ? "Autopilot" : "Otopilot", sys: researchSt.system_id, st: researchSt.id } : null,
+          },
+        ];
+      } else {
+        // Stage B: Discover a brand-new Universea Star System from the active frontier system
+        const dynList = (mp.lastSync && Array.isArray(mp.lastSync.dynamic_systems)) ? mp.lastSync.dynamic_systems : [];
+        const spawnedParents = new Set(dynList.map((ds) => ds.parent_system_id).filter(Boolean));
+        const frontierCandidates = allSys.filter(
+          (s) => s.unlocked && (s.bodies || []).some((b) => isWarpAnomalyBody(b) && b.id !== "sinir_anomali")
+        );
+        const targetSys = frontierCandidates.find((s) => !spawnedParents.has(s.id))
+          || frontierCandidates[frontierCandidates.length - 1]
+          || karanlikSys;
+        const targetAnom = (targetSys && targetSys.bodies || []).find((b) => isWarpAnomalyBody(b) && b.id !== "sinir_anomali");
+        const unlockInfo = targetAnom ? getAnomalyUnlockInfo(targetAnom, targetSys) : { unlocked: false, have: 0, need: 3 };
+
+        const step1Done = Boolean(targetSys && (visited.includes(targetSys.id) || state.system_id === targetSys.id));
+        const step2Done = Boolean(unlockInfo.unlocked);
+        const step3Done = Boolean(targetAnom && scanned.includes(targetAnom.id));
+        const hasPendingFront = Boolean(targetAnom && pending.some((pd) => pd.body_id === targetAnom.id || pd.id === `frontier:${targetAnom.id}`));
+        const step4Done = Boolean(step3Done && !hasPendingFront);
+
+        const targetSysDisp = targetSys ? I.trSystem(targetSys.id, targetSys.name) : "Karanlık Kuşak";
+        const targetAnomDisp = targetAnom ? I.trBody(targetAnom.id, targetAnom.name) : (isEn() ? "Frontier Warp Signature" : "Sınır Warp İzi");
+        const targetPrimarySt = targetSys && targetSys.stations && targetSys.stations[0] ? targetSys.stations[0] : null;
+        const nextUnscannedInTarget = (targetSys && targetSys.bodies ? targetSys.bodies : [])
+          .filter((b) => !isWarpAnomalyBody(b) && !scanned.includes(b.id))
+          .sort((a, b) => (a.dist_m || 0) - (b.dist_m || 0))[0];
+
+        headerTitle = isEn()
+          ? `New Star System Discovery: Beyond ${targetSysDisp}`
+          : `Yeni Yıldız Sistemi Keşfi: ${targetSysDisp} Ötesi`;
+        const doneCnt = [step1Done, step2Done, step3Done, step4Done].filter(Boolean).length;
+        badgeTxt = `${doneCnt}/4`;
+
+        steps = [
+          {
+            done: step1Done,
+            name: isEn() ? `1. Reach frontier system: ${targetSysDisp}` : `1. Uç sisteme ulaş: ${targetSysDisp}`,
+            meta: isEn() ? "Jump to the furthest charted system" : "Açık olan en uç yıldız sistemine geç",
+            btn: !step1Done && targetSys && targetPrimarySt ? { label: isEn() ? "Autopilot" : "Otopilot", sys: targetSys.id, st: targetPrimarySt.id } : null,
+          },
+          {
+            done: step2Done,
+            name: isEn()
+              ? `2. Scan ${unlockInfo.need} celestial bodies in ${targetSysDisp} (${unlockInfo.have}/${unlockInfo.need})`
+              : `2. ${targetSysDisp} içinde ${unlockInfo.need} gök cismi tara (${unlockInfo.have}/${unlockInfo.need})`,
+            meta: isEn() ? "Decodes the encrypted Frontier Warp Signature coordinates (75% survey)" : "Şifreli Sınır Warp İzi rotasını çözer (%75 sistem taraması)",
+            btn: !step2Done && targetSys && nextUnscannedInTarget
+              ? { label: isEn() ? "Autopilot" : "Otopilot", sys: targetSys.id, body: nextUnscannedInTarget.id }
+              : null,
+          },
+          {
+            done: step3Done,
+            name: isEn() ? `3. Scan ${targetAnomDisp} with [T]` : `3. ${targetAnomDisp} anomalisini [T] ile tara`,
+            meta: step2Done
+              ? (isEn() ? "Signal decoded! Ready to fly and scan." : "Sinyal çözüldü! Uçup taramaya hazır.")
+              : (isEn() ? "Locked — complete step 2 first." : "Kilitli — önce 2. adımı tamamla."),
+            btn: !step3Done && step2Done && targetSys && targetAnom
+              ? { label: isEn() ? "Autopilot" : "Otopilot", sys: targetSys.id, body: targetAnom.id }
+              : null,
+          },
+          {
+            done: step4Done,
+            name: isEn() ? `4. Deliver data to a Research Station (${I.trStation(researchSt.id, researchSt.name)})` : `4. Veriyi Araştırma İstasyonuna teslim et (${I.trStation(researchSt.id, researchSt.name)})`,
+            meta: isEn() ? "Universea AI designs a brand-new star system for the galaxy!" : "Universea AI galaksi için yepyeni bir yıldız sistemi tasarlar!",
+            deliver: !step4Done && step3Done && dockedSt?.has_research,
+            btn: !step4Done && step3Done && !dockedSt?.has_research ? { label: isEn() ? "Autopilot" : "Otopilot", sys: researchSt.system_id, st: researchSt.id } : null,
+          },
+        ];
+      }
+
+      if (chkTitle) chkTitle.textContent = headerTitle;
+      if (chkBadge) chkBadge.textContent = badgeTxt;
+      chkEl.innerHTML = "";
+      for (const s of steps) {
+        const row = document.createElement("div");
+        row.className = "list-item";
+        if (s.done) row.style.opacity = "0.72";
+        const actionHtml = s.done
+          ? `<span class="meta" style="color:var(--green, #48bb78);font-weight:700;">✓ ${isEn() ? "Done" : "Tamam"}</span>`
+          : s.deliver
+          ? `<button class="hud-btn accent btn-sm" data-exp-deliver="1">${isEn() ? "Deliver Data" : "Veriyi Teslim Et"}</button>`
+          : s.btn
+          ? `<button class="hud-btn primary btn-sm" data-ap-sys="${s.btn.sys}" ${s.btn.st ? `data-ap-st="${s.btn.st}"` : ""} ${s.btn.body ? `data-ap-body="${s.btn.body}"` : ""}>${escapeHtml(s.btn.label)}</button>`
+          : `<span class="meta">${isEn() ? "Locked" : "Kilitli"}</span>`;
+        row.innerHTML = `
+          <div class="info">
+            <span class="name">${s.done ? "✅" : "⬜"} ${escapeHtml(s.name)}</span>
+            <span class="meta">${escapeHtml(s.meta)}</span>
+          </div>
+          <div class="actions">${actionHtml}</div>
+        `;
+        chkEl.appendChild(row);
+      }
+    }
 
     const pendEl = document.getElementById("pending-exp-list");
     pendEl.innerHTML = "";
@@ -2966,6 +3395,8 @@
       credits: state.credits,
       fuel: state.fuel,
       ship_id: state.ship_id,
+      owned_ships: state.owned_ships || ["mekik"],
+      ship_locations: state.ship_locations || {},
       upgrades: {
         cargo_level: state.upgrades ? state.upgrades.cargo_level : 0,
         fuel_level: state.upgrades ? state.upgrades.fuel_level : 0,
@@ -3515,6 +3946,11 @@
           await syncWithServer();
           renderCommsTab();
           setInterval(syncWithServer, 450);
+          document.addEventListener("visibilitychange", () => {
+            if (!document.hidden && mp.serverAvailable && mp.token) {
+              syncWithServer();
+            }
+          });
         }
       }
     } catch {

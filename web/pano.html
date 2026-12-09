@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WARPBOUND — Galaktik Pano, Liderlik Tablosu &amp; Pilot Kılavuzu</title>
+  <style>
+    :root {
+      --bg: #050912;
+      --panel: #0c1424;
+      --panel-2: #121d33;
+      --border: #223554;
+      --cyan: #4fd1c5;
+      --amber: #f2a649;
+      --purple: #b794f4;
+      --green: #48bb78;
+      --red: #f56565;
+      --text: #e6effa;
+      --muted: #8ea3c2;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background:
+        radial-gradient(circle at 15% 10%, rgba(79, 209, 197, 0.09) 0%, transparent 40%),
+        radial-gradient(circle at 85% 15%, rgba(183, 148, 244, 0.1) 0%, transparent 45%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+      padding: 14px 24px;
+      background: rgba(9, 15, 28, 0.92);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { margin: 0; font-size: 20px; letter-spacing: 2px; color: var(--cyan); }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .header-actions { display: flex; align-items: center; gap: 10px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
+      border: 1px solid var(--border); background: #15233d; color: var(--text);
+      text-decoration: none; cursor: pointer; transition: all 0.15s;
+    }
+    .btn:hover { filter: brightness(1.18); }
+    .btn-primary { background: linear-gradient(135deg, #277975, #319795); border-color: var(--cyan); color: #fff; }
+    .container { max-width: 1120px; margin: 22px auto; padding: 0 18px 64px; }
+
+    .stats-strip {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px; margin-bottom: 20px;
+    }
+    .stat-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 12px 15px;
+    }
+    .stat-card .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
+    .stat-card .val { font-size: 22px; font-weight: 700; margin-top: 4px; color: var(--cyan); }
+    .stat-card .val.amber { color: var(--amber); }
+    .stat-card .val.green { color: var(--green); }
+
+    .tabs {
+      display: flex; flex-wrap: wrap; gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px; margin-bottom: 20px;
+    }
+    .tab-btn {
+      padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 700;
+      border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+      cursor: pointer; transition: all 0.15s;
+    }
+    .tab-btn:hover { color: var(--text); border-color: #36527d; }
+    .tab-btn.active {
+      background: linear-gradient(135deg, rgba(79, 209, 197, 0.2), rgba(49, 151, 149, 0.35));
+      border-color: var(--cyan); color: #fff;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    .event-banner {
+      background: linear-gradient(135deg, rgba(242, 166, 73, 0.18), rgba(183, 148, 244, 0.14));
+      border: 1px solid rgba(242, 166, 73, 0.55); border-radius: 14px;
+      padding: 16px 20px; margin-bottom: 18px;
+    }
+    .event-banner .tag { font-size: 11px; font-weight: 800; letter-spacing: 1px; color: var(--amber); text-transform: uppercase; }
+    .event-banner h3 { margin: 5px 0 4px; font-size: 18px; color: #fff; }
+    .event-banner p { margin: 0; font-size: 13.5px; color: #dbe7f7; }
+
+    .filter-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .filter-chip {
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: var(--panel); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+    }
+    .filter-chip.active { background: #1b3152; border-color: var(--cyan); color: #fff; }
+
+    .notice-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px; margin-bottom: 10px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .notice-card.universea_news { border-left: 4px solid var(--purple); }
+    .notice-card.discovery { border-left: 4px solid var(--cyan); }
+    .notice-card.event { border-left: 4px solid var(--amber); }
+    .notice-card.system { border-left: 4px solid #63b3ed; }
+    .notice-card.economy { border-left: 4px solid var(--green); }
+    .notice-card.penalty { border-left: 4px solid var(--red); }
+    .notice-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); }
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700;
+      background: #172540; color: var(--cyan); border: 1px solid rgba(79,209,197,0.3);
+    }
+    .badge.universea { color: var(--purple); border-color: rgba(183,148,244,0.45); background: rgba(183,148,244,0.12); }
+    .badge.system { color: #90cdf4; border-color: rgba(99,179,237,0.45); background: rgba(99,179,237,0.12); }
+    .badge.event { color: var(--amber); border-color: rgba(242,166,73,0.45); background: rgba(242,166,73,0.12); }
+    .notice-text { font-size: 14px; line-height: 1.5; color: var(--text); }
+
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px 20px; margin-bottom: 18px;
+    }
+    .card h2 { margin: 0 0 12px; font-size: 16px; color: var(--amber); }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #1b2b46; }
+    th { font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.7px; color: var(--muted); }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(79, 209, 197, 0.04); }
+    .rank-1 { color: #ffd700; font-weight: 800; }
+    .rank-2 { color: #d8e2ef; font-weight: 800; }
+    .rank-3 { color: #e09f65; font-weight: 800; }
+    .online-dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--green); margin-right: 6px; box-shadow: 0 0 6px var(--green);
+    }
+    .offline-dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+      background: #4a5b75; margin-right: 6px;
+    }
+    .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .guide-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .guide-card h3 { margin: 0; font-size: 16px; color: var(--cyan); }
+    .guide-card p, .guide-card li { margin: 0; font-size: 13.5px; line-height: 1.55; color: #d2e0f3; }
+    .guide-card ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+    kbd {
+      display: inline-block; padding: 2px 7px; border-radius: 5px;
+      background: #1a2944; border: 1px solid #35507a; color: #fff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 700;
+    }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1 id="pano-title">🚀 WARPBOUND PANO</h1>
+      <span id="pano-sub">Galaktik Duyurular · Liderlik Tablosu · Pilot Kılavuzu</span>
+    </div>
+    <div class="header-actions">
+      <button id="btn-lang" class="btn">🌐 EN</button>
+      <button id="btn-refresh" class="btn">↻ Yenile</button>
+      <a href="/" id="btn-back" class="btn btn-primary">🎮 Oyuna Dön</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="stats-strip">
+      <div class="stat-card"><div class="lbl" id="lbl-pilots">Kayıtlı Pilot</div><div class="val" id="st-pilots">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-online">Şu An Çevrimiçi</div><div class="val green" id="st-online">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-systems">Açık Sistemler</div><div class="val amber" id="st-systems">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-missions">Tamamlanan Görev</div><div class="val" id="st-missions">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-discoveries">Galaktik Keşif</div><div class="val" id="st-discoveries">—</div></div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="announcements" id="tab-btn-announcements">📢 Duyurular &amp; Universea Bülteni</button>
+      <button class="tab-btn" data-tab="leaderboard" id="tab-btn-leaderboard">🏆 Liderlik Tablosu</button>
+      <button class="tab-btn" data-tab="guide" id="tab-btn-guide">📖 Nasıl Oynanır?</button>
+    </nav>
+
+    <!-- TAB 1: DUYURULAR -->
+    <section id="tab-announcements" class="tab-panel active">
+      <div id="active-event-box" class="event-banner hidden">
+        <div class="tag" id="lbl-active-event">⚡ AKTİF GALAKTİK OLAY</div>
+        <h3 id="active-event-title"></h3>
+        <p id="active-event-summary"></p>
+      </div>
+
+      <div class="filter-bar">
+        <button class="filter-chip active" data-filter="all" id="flt-all">Tümü</button>
+        <button class="filter-chip" data-filter="universea" id="flt-universea">🌌 Universea Bülteni &amp; Olaylar</button>
+        <button class="filter-chip" data-filter="discovery" id="flt-discovery">🔭 Keşifler &amp; Yeni Sistemler</button>
+        <button class="filter-chip" data-filter="system" id="flt-system">⚙️ Sistem Duyuruları</button>
+      </div>
+
+      <div id="announcements-list">
+        <div class="muted">Duyurular yükleniyor...</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LİDERLİK TABLOSU -->
+    <section id="tab-leaderboard" class="tab-panel">
+      <div class="filter-bar">
+        <button class="filter-chip active" data-lb="by_credits" id="lb-btn-credits">💰 En Zengin Pilotlar (GPL)</button>
+        <button class="filter-chip" data-lb="by_missions" id="lb-btn-missions">📦 Görev Şampiyonları</button>
+        <button class="filter-chip" data-lb="by_discoveries" id="lb-btn-discoveries">🔭 İlk Kaşifler</button>
+      </div>
+
+      <div class="card">
+        <h2 id="lb-title">💰 En Zengin Pilotlar (Latinum — GPL)</h2>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead id="lb-head"></thead>
+            <tbody id="lb-body">
+              <tr><td colspan="5" class="muted">Yükleniyor...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 id="dyn-sys-title">🪐 Keşfedilen Yeni Yıldız Sistemleri (Universea Tarihi)</h2>
+        <div id="dyn-systems-list" class="muted">Yükleniyor...</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: NASIL OYNANIR? -->
+    <section id="tab-guide" class="tab-panel">
+      <div id="guide-grid" class="guide-grid"></div>
+    </section>
+  </main>
+
+  <script src="/pano.js"></script>
+</body>
+</html>

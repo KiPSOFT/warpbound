@@ -2,6 +2,7 @@
 members = [
     "crates/yorunge-core",
     "crates/yorunge-wasm",
+    "crates/yorunge-server",
 ]
 resolver = "2"
 
