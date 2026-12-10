@@ -374,17 +374,32 @@
     }
   }
 
+  let lastDynWorldSig = "";
   function applyServerSyncPayload(sync, forceNavRedraw = true, fromBackgroundSync = false) {
     if (!sync || !sync.ok) return;
     if (fromBackgroundSync && actionsInFlight > 0) return;
     const prevChatCount = ((mp.lastSync && mp.lastSync.station_chat) || []).length + ((mp.lastSync && mp.lastSync.direct_messages) || []).length;
     mp.lastSync = sync;
-    if (sync && (sync.dynamic_systems || sync.dynamic_stations) && typeof I.registerDynamicTranslations === "function") {
-      I.registerDynamicTranslations(sync.dynamic_systems, sync.dynamic_stations);
+    // Only push dynamic_systems / dynamic_stations into WASM & i18n when they actually change
+    // (avoids re-parsing 50+ KB of system JSON & rebuilding asteroids on the main thread every 450ms!).
+    const dynSys = sync.dynamic_systems || [];
+    const dynSt = sync.dynamic_stations || [];
+    const dynSig = `${dynSys.map((s) => `${s.id}:${s.map_x}:${s.map_y}:${(s.stations || []).length}:${(s.bodies || []).length}`).join(",")}|${dynSt.map((s) => s.id).join(",")}`;
+    const dynChanged = dynSig !== lastDynWorldSig;
+    if (dynChanged) {
+      lastDynWorldSig = dynSig;
+      if ((dynSys.length > 0 || dynSt.length > 0) && typeof I.registerDynamicTranslations === "function") {
+        I.registerDynamicTranslations(dynSys, dynSt);
+      }
     }
-    const payload = fromBackgroundSync && pendingScanSyncs.size > 0 && sync.exploration
-      ? { ...sync, exploration: { ...sync.exploration, pending_data: undefined } }
-      : sync;
+    const payload = { ...sync };
+    if (!dynChanged) {
+      delete payload.dynamic_systems;
+      delete payload.dynamic_stations;
+    }
+    if (fromBackgroundSync && pendingScanSyncs.size > 0 && sync.exploration) {
+      payload.exploration = { ...sync.exploration, pending_data: undefined };
+    }
     sendCommandLocal({ ...payload, cmd: "sync_from_server" });
     refreshState(forceNavRedraw);
     const nextChatCount = ((sync.station_chat || []).length) + ((sync.direct_messages || []).length);

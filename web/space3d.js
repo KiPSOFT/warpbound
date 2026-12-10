@@ -2297,7 +2297,7 @@
       if (hideForHangarOrWarp || !frame.cam || !frame.world3d) return;
 
       const aspect = Math.max(0.2, w / Math.max(1, h));
-      const proj = makeProjectionMatrix(aspect, 2.5, 140000.0);
+      const proj = makeProjectionMatrix(aspect, 2.5, 280000.0);
       const shipCam = frame.cam;
       const cam = this._computeEffectiveCam(shipCam, camOpts);
       const sunDir = frame.sun_dir || [-0.6, 0.35, 0.7];
@@ -2392,7 +2392,8 @@
       if (drawPlayerShip || worldShips.length > 0) {
         gl.useProgram(this.progShip);
         gl.uniformMatrix4fv(gl.getUniformLocation(this.progShip, "uProj"), false, proj);
-        gl.uniform3fv(gl.getUniformLocation(this.progShip, "uCamPos"), cam.pos);
+        // Camera-relative rendering in 64-bit JS prevents float32 jitter at 50–200km outer-system coordinates!
+        gl.uniform3fv(gl.getUniformLocation(this.progShip, "uCamPos"), [0, 0, 0]);
         gl.uniform3fv(gl.getUniformLocation(this.progShip, "uCamRight"), cam.right);
         gl.uniform3fv(gl.getUniformLocation(this.progShip, "uCamUp"), cam.up);
         gl.uniform3fv(gl.getUniformLocation(this.progShip, "uCamFwd"), cam.fwd);
@@ -2421,9 +2422,9 @@
           ];
           const bob = Math.sin(time * 2.2) * 0.28;
           const sPos = [
-            shipCam.pos[0] + rUp[0] * bob,
-            shipCam.pos[1] + rUp[1] * bob,
-            shipCam.pos[2] + rUp[2] * bob,
+            (shipCam.pos[0] + rUp[0] * bob) - cam.pos[0],
+            (shipCam.pos[1] + rUp[1] * bob) - cam.pos[1],
+            (shipCam.pos[2] + rUp[2] * bob) - cam.pos[2],
           ];
           this._drawShipMesh(gl, mesh, sPos, rRight, rUp, shipCam.fwd, shipScale);
         }
@@ -2449,7 +2450,8 @@
           const ux = fy * rz - fz * ry;
           const uy = fz * rx - fx * rz;
           const uz = fx * ry - fy * rx;
-          this._drawShipMesh(gl, mesh, rs.pos, [rx, ry, rz], [ux, uy, uz], [fx, fy, fz], sc);
+          const relPos = [rs.pos[0] - cam.pos[0], rs.pos[1] - cam.pos[1], rs.pos[2] - cam.pos[2]];
+          this._drawShipMesh(gl, mesh, relPos, [rx, ry, rz], [ux, uy, uz], [fx, fy, fz], sc);
         }
       }
 
