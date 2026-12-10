@@ -760,15 +760,19 @@ JSON formatı:
     placedPlanets.push(pObj);
 
     if (pl.moon_name) {
-      const moonOrbit = pl.radius + 3800;
+      // Keep moons cleanly outside the Roche limit and well beyond planetary ring systems (~2.2x radius)
+      const moonRadius = Math.max(680, Math.min(980, Math.round(pl.radius * 0.27)));
+      const moonOrbit = pl.has_rings
+        ? Math.round(pl.radius * 2.85 + 2600)
+        : Math.round(pl.radius * 2.35 + 2400);
       bodies.push({
         id: `${pObj.id}_moon`,
         name: pl.moon_name,
         name_en: pl.moon_name_en || pl.moon_name,
         kind: "moon",
         planet_type: "rocky_moon",
-        pos: [px + Math.round(moonOrbit * 0.80), py + 380, pz + Math.round(moonOrbit * 0.60)],
-        radius: 1050,
+        pos: [px + Math.round(moonOrbit * 0.80), py + 480, pz + Math.round(moonOrbit * 0.60)],
+        radius: moonRadius,
         color: "#8e887f",
         secondary_color: "#57524c",
         has_rings: false,

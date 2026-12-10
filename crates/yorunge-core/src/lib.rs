@@ -2260,7 +2260,55 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
             let delta = tpos.sub(pilot.pos);
             let dist = delta.len();
             let dir = delta.norm();
-            pilot.basis.steer_toward(dir, spec.turn_rate * 2.2 * dt);
+
+            // Smooth 3D spherical obstacle avoidance so autopilot arcs around Stars, Planets & Moons instead of flying through them!
+            let mut steer_dir = dir;
+            if let Some(cur_sys) = universe.system(&pilot.system_id) {
+                let mut avoid = Vec3::ZERO;
+                for body in &cur_sys.bodies {
+                    if !matches!(body.kind, universe::BodyKind::Star | universe::BodyKind::Planet | universe::BodyKind::Moon) {
+                        continue;
+                    }
+                    let is_target_body = ap.target_body_id.as_deref() == Some(body.id.as_str());
+                    let pad = match body.kind {
+                        universe::BodyKind::Star => 1700.0,
+                        _ => if is_target_body { 550.0 } else { 850.0 },
+                    };
+                    let clear_r = body.radius + pad;
+                    let to_body = body.pos.sub(pilot.pos);
+                    let dist_to_body = to_body.len();
+                    let proj = to_body.dot(dir);
+
+                    // Ignore bodies behind us (unless we're already inside their safety shell) or beyond the target
+                    if dist_to_body < clear_r * 1.15 {
+                        let away = pilot.pos.sub(body.pos);
+                        let away_dir = if away.len() > 1.0 { away.norm() } else { Vec3::new(0.0, 1.0, 0.0) };
+                        let strength = ((clear_r * 1.15 - dist_to_body) / (clear_r * 0.45)).clamp(0.4, 2.2);
+                        avoid = avoid.add(away_dir.scale(strength));
+                    } else if proj > 0.0 && proj < dist && proj < clear_r * 4.5 {
+                        let closest = pilot.pos.add(dir.scale(proj));
+                        let perp = closest.sub(body.pos);
+                        let perp_len = perp.len();
+                        if perp_len < clear_r {
+                            let away_dir = if perp_len > 1.0 {
+                                perp.norm()
+                            } else {
+                                // Dead-center collision course: deflect smoothly upward/sideways perpendicular to dir
+                                let up = if dir.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                                dir.cross(up).norm()
+                            };
+                            let proximity = (1.0 - (proj / (clear_r * 4.5))).clamp(0.25, 1.0);
+                            let penetration = ((clear_r - perp_len) / clear_r).clamp(0.2, 1.0);
+                            avoid = avoid.add(away_dir.scale(1.65 * proximity * (0.45 + penetration)));
+                        }
+                    }
+                }
+                if avoid.len() > 0.001 {
+                    steer_dir = dir.add(avoid).norm();
+                }
+            }
+
+            pilot.basis.steer_toward(steer_dir, spec.turn_rate * 2.4 * dt);
 
             let stop_dist = if ap.target_station_id.is_some() {
                 480.0
@@ -2286,9 +2334,25 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                 }
             } else {
                 let cruise_speed = (spec.max_speed * 1.15).min((dist - stop_dist + 180.0) * 0.9);
-                let desired_vel = dir.scale(cruise_speed.max(95.0));
+                let desired_vel = steer_dir.scale(cruise_speed.max(95.0));
                 pilot.vel = pilot.vel.lerp(desired_vel, (dt * 3.0).min(1.0));
                 pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+
+                // Hard safety shell so the ship can never clip inside a star or planet surface
+                if let Some(cur_sys) = universe.system(&pilot.system_id) {
+                    for body in &cur_sys.bodies {
+                        if !matches!(body.kind, universe::BodyKind::Star | universe::BodyKind::Planet | universe::BodyKind::Moon) {
+                            continue;
+                        }
+                        let min_r = body.radius + if body.kind == universe::BodyKind::Star { 900.0 } else { 380.0 };
+                        let off = pilot.pos.sub(body.pos);
+                        let d = off.len();
+                        if d < min_r {
+                            let n = if d > 1.0 { off.norm() } else { Vec3::new(0.0, 1.0, 0.0) };
+                            pilot.pos = body.pos.add(n.scale(min_r));
+                        }
+                    }
+                }
             }
         }
         AutopilotStage::Docking => {
