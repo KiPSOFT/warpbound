@@ -34,6 +34,7 @@ pub struct PilotState {
     pub fuel: f64,
     pub hull: f64,
     pub damage_flash: f64,
+    pub collision_cd: f64,
     pub hazard_warning: Option<String>,
     pub active_event_storm: bool,
     pub active_hazards: Vec<(String, String, f64)>, // (system_id, label, dps) set by Universea
@@ -75,6 +76,7 @@ impl PilotState {
             fuel,
             hull,
             damage_flash: 0.0,
+            collision_cd: 0.0,
             hazard_warning: None,
             active_event_storm: false,
             active_hazards: Vec::new(),
@@ -229,8 +231,9 @@ impl Simulation {
             }
         }
 
-        // Smoothly decay visual damage flash & clear transient hazard warning each tick
+        // Smoothly decay visual damage flash, collision cooldown & clear transient hazard warning each tick
         self.pilot.damage_flash = (self.pilot.damage_flash - dt * 2.2).max(0.0);
+        self.pilot.collision_cd = (self.pilot.collision_cd - dt).max(0.0);
         self.pilot.hazard_warning = None;
 
         // If player presses manual flight controls while docked, automatically undock!
@@ -395,8 +398,8 @@ impl Simulation {
                 let vn = self.pilot.vel.dot(normal);
                 if vn < 0.0 {
                     self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.45));
-                    if vn < -18.0 {
-                        let dmg = ((vn.abs() - 14.0) * 0.14).clamp(4.0, 28.0);
+                    if vn < -18.0 && self.pilot.collision_cd <= 0.0 {
+                        let dmg = ((vn.abs() - 14.0) * 0.06).clamp(4.0, 14.0);
                         pending_dmg = Some((dmg, format!("⚠️ Asteroit çarpışması! Gövde hasarı: -{:.0}", dmg)));
                     }
                 }
@@ -418,8 +421,8 @@ impl Simulation {
                 let vn = self.pilot.vel.dot(normal);
                 if vn < 0.0 {
                     self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.35));
-                    if vn < -15.0 {
-                        let dmg = ((vn.abs() - 12.0) * 0.18).clamp(6.0, 38.0);
+                    if vn < -15.0 && self.pilot.collision_cd <= 0.0 {
+                        let dmg = ((vn.abs() - 12.0) * 0.08).clamp(5.0, 18.0);
                         pending_dmg = Some((
                             dmg,
                             format!("⚠️ {} gövdesine çarpıldı! Hasar: -{:.0} (Yanaşmak için [F])", st.name, dmg),
@@ -445,9 +448,9 @@ impl Simulation {
                     let vn = self.pilot.vel.dot(normal);
                     if vn < 0.0 {
                         self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.35));
-                        if vn < -14.0 {
-                            let mult = if b.kind == universe::BodyKind::Star { 1.5 } else { 1.0 };
-                            let dmg = (((vn.abs() - 10.0) * 0.24) * mult).clamp(10.0, 56.0);
+                        if vn < -14.0 && self.pilot.collision_cd <= 0.0 {
+                            let mult = if b.kind == universe::BodyKind::Star { 1.35 } else { 1.0 };
+                            let dmg = (((vn.abs() - 10.0) * 0.09) * mult).clamp(8.0, 28.0);
                             pending_dmg = Some((
                                 dmg,
                                 format!("⚠️ {} yüzey/atmosfer çarpması! Gövde hasarı: -{:.0}", b.name, dmg),
@@ -458,6 +461,7 @@ impl Simulation {
             }
         }
         if let Some((dmg, reason)) = pending_dmg {
+            self.pilot.collision_cd = 1.25;
             self.apply_hull_damage(dmg, reason);
         }
 
