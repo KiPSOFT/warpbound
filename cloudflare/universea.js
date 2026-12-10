@@ -465,45 +465,67 @@ export async function handleFrontierDiscovery(env, db, baseWorld, { pilotName, p
   const parentSys = world.allSystems[parentSystemId] || world.allSystems.karanlik_kusak;
   const now = nowUnix();
 
-  if (!force) {
-    // Rate-limit: count dynamic systems + pending new_system proposals in last 24h
-    const since = now - 86400;
-    const [sysCnt, propCnt, dupProp, existingChild] = await Promise.all([
-      db.prepare("SELECT COUNT(*) as c FROM dynamic_systems WHERE discovered_unix >= ?1").bind(since).first().catch(() => ({ c: 0 })),
-      db.prepare("SELECT COUNT(*) as c FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' AND created_unix >= ?1").bind(since).first().catch(() => ({ c: 0 })),
-      db.prepare("SELECT id FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' AND payload_json LIKE ?1 LIMIT 1")
-        .bind(`%"parent_system_id":"${parentSys.id}"%`).first().catch(() => null),
-      db.prepare("SELECT id, name FROM dynamic_systems WHERE parent_system_id = ?1 LIMIT 1")
-        .bind(parentSys.id).first().catch(() => null),
-    ]);
-    if (existingChild) {
-      return { ok: false, skipped: true, already_discovered: true, reason: `Bu sınır bölgesinden "${existingChild.name}" sistemi zaten keşfedilmiş. Yeni keşif için daha uzak sistemlerdeki sınır sinyallerini çözün!` };
-    }
-    if (dupProp) {
-      return { ok: false, skipped: true, reason: "Bu sınır bölgesi için bekleyen bir sistem keşif taslağı zaten Konsey onayında." };
-    }
-    if ((sysCnt?.c || 0) + (propCnt?.c || 0) >= cfg.daily_system_limit) {
-      return { ok: false, skipped: true, reason: `Günlük yeni sistem keşif limiti (${cfg.daily_system_limit}) doldu. Yarın yeni warp izleri çözümlenebilir.` };
-    }
+  // Atomic per-parent D1 lock to prevent duplicate systems from rapid/concurrent clicks while LLM runs
+  const lockKey = `frontier_lock:${parentSys.id}`;
+  await db.prepare("DELETE FROM universea_config WHERE key = ?1 AND CAST(value AS INTEGER) < ?2")
+    .bind(lockKey, now - 60).run().catch(() => {});
+  const lockRes = await db.prepare("INSERT OR IGNORE INTO universea_config (key, value) VALUES (?1, ?2)")
+    .bind(lockKey, String(now)).run().catch(() => ({ meta: { changes: 0 } }));
+  if (!lockRes?.meta?.changes) {
+    return { ok: false, skipped: true, reason: "Bu sınır sinyali şu an Universea tarafından çözümleniyor, lütfen birkaç saniye bekleyin." };
   }
 
-  // Pick safe non-overlapping galaxy map coordinates 8.0–10.5 LY away from parent
-  const existingCoords = Object.values(world.allSystems).map((s) => s.coords);
-  let chosenX = parentSys.coords[0] + 8.6;
-  let chosenY = parentSys.coords[1] + ((existingCoords.length % 2 === 0 ? 1 : -1) * 3.8);
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const ang = -0.65 + (attempt * 0.42);
-    const dist = 8.4 + (attempt % 3) * 0.9;
-    const tx = Number((parentSys.coords[0] + Math.cos(ang) * dist).toFixed(1));
-    const ty = Number((parentSys.coords[1] + Math.sin(ang) * dist).toFixed(1));
-    const tooClose = existingCoords.some((c) => Math.hypot(c[0] - tx, c[1] - ty) < 5.2);
-    if (!tooClose) {
-      chosenX = tx;
-      chosenY = ty;
-      break;
+  try {
+    if (!force) {
+      // Rate-limit: count dynamic systems + pending new_system proposals in last 24h
+      const since = now - 86400;
+      const [sysCnt, propCnt, dupProp, existingChild] = await Promise.all([
+        db.prepare("SELECT COUNT(*) as c FROM dynamic_systems WHERE discovered_unix >= ?1").bind(since).first().catch(() => ({ c: 0 })),
+        db.prepare("SELECT COUNT(*) as c FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' AND created_unix >= ?1").bind(since).first().catch(() => ({ c: 0 })),
+        db.prepare("SELECT id FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' AND payload_json LIKE ?1 LIMIT 1")
+          .bind(`%"parent_system_id":"${parentSys.id}"%`).first().catch(() => null),
+        db.prepare("SELECT id, name FROM dynamic_systems WHERE parent_system_id = ?1 LIMIT 1")
+          .bind(parentSys.id).first().catch(() => null),
+      ]);
+      if (existingChild) {
+        return { ok: false, skipped: true, already_discovered: true, reason: `Bu sınır bölgesinden "${existingChild.name}" sistemi zaten keşfedilmiş. Yeni keşif için daha uzak sistemlerdeki sınır sinyallerini çözün!` };
+      }
+      if (dupProp) {
+        return { ok: false, skipped: true, reason: "Bu sınır bölgesi için bekleyen bir sistem keşif taslağı zaten Konsey onayında." };
+      }
+      if ((sysCnt?.c || 0) + (propCnt?.c || 0) >= cfg.daily_system_limit) {
+        return { ok: false, skipped: true, reason: `Günlük yeni sistem keşif limiti (${cfg.daily_system_limit}) doldu. Yarın yeni warp izleri çözümlenebilir.` };
+      }
     }
-  }
-  const distLy = Number(Math.hypot(chosenX - parentSys.coords[0], chosenY - parentSys.coords[1]).toFixed(1));
+
+    // Place new system along a realistic logarithmic galactic spiral arm wrapping smoothly around the core (0, 0)
+    const existingCoords = Object.values(world.allSystems).map((s) => s.coords);
+    const parentR = Math.max(8.0, Math.hypot(parentSys.coords[0], parentSys.coords[1]));
+    const parentTheta = Math.atan2(parentSys.coords[1], parentSys.coords[0]);
+    const targetHop = 9.0; // stays cleanly within 8.2–9.8 LY warpable hop range
+    const radialStep = 3.4; // gentle outward expansion per step -> logarithmic spiral arm
+    const arcStep = Math.sqrt(Math.max(16, targetHop * targetHop - radialStep * radialStep));
+    const baseNextR = parentR + radialStep;
+    const baseDeltaTheta = arcStep / Math.max(12.0, (parentR + baseNextR) * 0.5);
+
+    let chosenX = Number((baseNextR * Math.cos(parentTheta + baseDeltaTheta)).toFixed(1));
+    let chosenY = Number((baseNextR * Math.sin(parentTheta + baseDeltaTheta)).toFixed(1));
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const rOff = attempt === 0 ? 0 : (attempt % 2 === 0 ? 1 : -1) * Math.ceil(attempt / 2) * 1.1;
+      const thOff = attempt === 0 ? 0 : (attempt % 2 === 1 ? 1 : -1) * Math.ceil(attempt / 2) * 0.08;
+      const candR = Math.max(parentR + 1.5, baseNextR + rOff);
+      const candTheta = parentTheta + baseDeltaTheta + thOff;
+      const tx = Number((candR * Math.cos(candTheta)).toFixed(1));
+      const ty = Number((candR * Math.sin(candTheta)).toFixed(1));
+      const hop = Math.hypot(tx - parentSys.coords[0], ty - parentSys.coords[1]);
+      const tooClose = existingCoords.some((c) => Math.hypot(c[0] - tx, c[1] - ty) < 5.6);
+      if (!tooClose && hop >= 7.6 && hop <= 10.4) {
+        chosenX = tx;
+        chosenY = ty;
+        break;
+      }
+    }
+    const distLy = Number(Math.hypot(chosenX - parentSys.coords[0], chosenY - parentSys.coords[1]).toFixed(1));
 
   const archetypes = baseWorld.PLANET_ARCHETYPES || [];
   const archetypeMap = Object.fromEntries(archetypes.map((a) => [a.id, a]));
@@ -891,6 +913,9 @@ JSON formatı:
   }
 
   return { ok: true, auto_approved: false, proposal_id: propId, system: payload, used_ai: Boolean(ai.ok) };
+  } finally {
+    await db.prepare("DELETE FROM universea_config WHERE key = ?1").bind(lockKey).run().catch(() => {});
+  }
 }
 
 // --- 3. Periodic / Manual Universea Director Cycle (Strategic Proposals + Mission Top-up) ---

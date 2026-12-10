@@ -352,6 +352,27 @@
 
   const pendingScanSyncs = new Set();
   let actionsInFlight = 0;
+  let deliveringDiscoveries = false;
+
+  function triggerDeliverDiscoveries() {
+    if (deliveringDiscoveries) return;
+    deliveringDiscoveries = true;
+    const btnDel = document.getElementById("btn-deliver-exp");
+    if (btnDel) {
+      btnDel.disabled = true;
+      btnDel.textContent = isEn() ? "⏳ Decoding..." : "⏳ Çözümleniyor...";
+    }
+    document.querySelectorAll("[data-exp-deliver], [data-mh-deliver-exp]").forEach((el) => {
+      el.disabled = true;
+      el.textContent = isEn() ? "⏳ Decoding..." : "⏳ Çözümleniyor...";
+    });
+    sendCommand({ cmd: "deliver_discoveries" });
+    if (!mp.serverAvailable || !mp.token) {
+      deliveringDiscoveries = false;
+      refreshState(true);
+      saveGuestStateToLocalStorage(true);
+    }
+  }
 
   function applyServerSyncPayload(sync, forceNavRedraw = true, fromBackgroundSync = false) {
     if (!sync || !sync.ok) return;
@@ -409,17 +430,25 @@
           if (obj.cmd === "complete_scan" && obj.body_id) {
             pendingScanSyncs.delete(obj.body_id);
           }
+          if (obj.cmd === "deliver_discoveries") {
+            deliveringDiscoveries = false;
+          }
           if (res.ok && res.sync) {
             if (res.message) showNavToast(I.trMsg(res.message), false);
             applyServerSyncPayload(res.sync);
           } else if (res.error) {
             showNavToast(I.trMsg(res.error), true);
+            if (obj.cmd === "deliver_discoveries") refreshState(true);
           }
         })
         .catch(() => {
           actionsInFlight = Math.max(0, actionsInFlight - 1);
           if (obj.cmd === "complete_scan" && obj.body_id) {
             pendingScanSyncs.delete(obj.body_id);
+          }
+          if (obj.cmd === "deliver_discoveries") {
+            deliveringDiscoveries = false;
+            refreshState(true);
           }
           showNavToast(t("server_comm_err"), true);
         });
@@ -819,8 +848,7 @@
   document.getElementById("mission-hud").addEventListener("click", (e) => {
     const expBtn = e.target.closest("[data-mh-deliver-exp]");
     if (expBtn) {
-      sendCommand({ cmd: "deliver_discoveries" });
-      refreshState(true);
+      triggerDeliverDiscoveries();
       return;
     }
     const delBtn = e.target.closest("[data-mh-deliver]");
@@ -1194,9 +1222,7 @@
       sendCommand({ cmd: "accept_mission", id: btn.dataset.accept });
       refreshState(true);
     } else if (btn.dataset.expDeliver) {
-      sendCommand({ cmd: "deliver_discoveries" });
-      refreshState(true);
-      if (!mp.token) saveGuestStateToLocalStorage(true);
+      triggerDeliverDiscoveries();
     } else if (btn.dataset.deliver) {
       sendCommand({ cmd: "deliver_mission", id: btn.dataset.deliver });
       refreshState(true);
@@ -3047,11 +3073,6 @@
   }
   btnScan.onclick = startScanAction;
 
-  document.getElementById("btn-deliver-exp").onclick = () => {
-    sendCommand({ cmd: "deliver_discoveries" });
-    refreshState();
-  };
-
   function renderExplorationTab(curSys) {
     const exp = state?.exploration;
     if (!exp) return;
@@ -3065,10 +3086,12 @@
       : `Açık Sistemler: ${exp.unlocked_systems}/${exp.total_systems} · ${t("exp_expansion_note")}`;
 
     const dockedSt = curSys?.stations.find((s) => s.id === state.docked_station_id);
-    const canDeliver = Boolean(dockedSt && dockedSt.has_research && exp.pending_data.length > 0);
+    const canDeliver = Boolean(!deliveringDiscoveries && dockedSt && dockedSt.has_research && exp.pending_data.length > 0);
     const btnDel = document.getElementById("btn-deliver-exp");
     btnDel.disabled = !canDeliver;
-    btnDel.textContent = dockedSt?.has_research
+    btnDel.textContent = deliveringDiscoveries
+      ? (isEn() ? "⏳ Decoding..." : "⏳ Çözümleniyor...")
+      : dockedSt?.has_research
       ? t("btn_deliver_exp")
       : (isEn() ? "Dock at Frontier Research" : "Sınır Araştırma'ya Yanaşın");
 
@@ -3282,11 +3305,7 @@
     };
   }
 
-  document.getElementById("btn-deliver-exp").onclick = () => {
-    sendCommand({ cmd: "deliver_discoveries" });
-    refreshState(true);
-    if (!mp.token) saveGuestStateToLocalStorage(true);
-  };
+  document.getElementById("btn-deliver-exp").onclick = triggerDeliverDiscoveries;
 
   // --- Main Loop ---
   let lastTime = performance.now();
