@@ -16,6 +16,7 @@ pub struct ShipSpec {
     pub price: i64,
     pub base_cargo: u32,
     pub base_fuel: f64,
+    pub base_hull: f64,
     pub base_warp_range: f64, // Light-years
     pub max_speed: f64,       // m/s
     pub accel: f64,           // m/s^2
@@ -59,6 +60,7 @@ impl ShipClass {
                 price: 0,
                 base_cargo: 12,
                 base_fuel: 100.0,
+                base_hull: 100.0,
                 base_warp_range: 10.5,
                 max_speed: 420.0,
                 accel: 260.0,
@@ -76,9 +78,10 @@ impl ShipClass {
                 name: "Kervan Y-4 (Yük Gemisi)",
                 role: "Büyük Nakliye ve Ticaret",
                 description: "Geniş ambarlı ağır nakliye gemisi. Büyük sözleşmeler ve istasyonlar arası toplu ticaret için tasarlandı.",
-                price: 4200,
+                price: 14000,
                 base_cargo: 72,
                 base_fuel: 170.0,
+                base_hull: 220.0,
                 base_warp_range: 12.0,
                 max_speed: 310.0,
                 accel: 165.0,
@@ -96,9 +99,10 @@ impl ShipClass {
                 name: "Kazıcı D-3 (Madenci Gemisi)",
                 role: "Asteroit Madenciliği",
                 description: "Endüstriyel maden lazeri ve güçlendirilmiş cevher haznesi. Kuşak asteroitlerinden yüksek verimle cevher çıkarır.",
-                price: 3600,
+                price: 8500,
                 base_cargo: 46,
                 base_fuel: 145.0,
+                base_hull: 180.0,
                 base_warp_range: 11.5,
                 max_speed: 345.0,
                 accel: 195.0,
@@ -116,9 +120,10 @@ impl ShipClass {
                 name: "Ufuk K-7 (Keşif Gemisi)",
                 role: "Derin Uzay Keşfi ve Tarama",
                 description: "Uzun menzilli warp çekirdeği ve gelişmiş spektrum tarayıcı. Uzak gök cisimlerini ve gizli warp rotalarını hızla haritalar.",
-                price: 5400,
+                price: 22000,
                 base_cargo: 24,
                 base_fuel: 220.0,
+                base_hull: 150.0,
                 base_warp_range: 20.0,
                 max_speed: 470.0,
                 accel: 290.0,
@@ -202,6 +207,10 @@ impl ShipConfig {
 
     pub fn max_fuel(&self) -> f64 {
         self.spec().base_fuel + (self.upgrades.fuel_level as f64) * 40.0
+    }
+
+    pub fn max_hull(&self) -> f64 {
+        self.spec().base_hull
     }
 
     pub fn warp_range(&self) -> f64 {

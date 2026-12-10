@@ -32,6 +32,10 @@ pub struct PilotState {
     pub owned_ships: Vec<String>,
     pub ship_locations: BTreeMap<String, String>,
     pub fuel: f64,
+    pub hull: f64,
+    pub damage_flash: f64,
+    pub hazard_warning: Option<String>,
+    pub active_event_storm: bool,
     pub credits: i64,
     pub cargo: BTreeMap<Commodity, u32>,
     pub active_missions: Vec<Mission>,
@@ -52,6 +56,7 @@ impl PilotState {
     pub fn new(pilot_name: String) -> Self {
         let ship = ShipConfig::default();
         let fuel = ship.max_fuel();
+        let hull = ship.max_hull();
         let starter = EconomyState::starter_courier_mission();
         let mut cargo = BTreeMap::new();
         cargo.insert(starter.commodity, starter.amount);
@@ -67,6 +72,10 @@ impl PilotState {
             owned_ships: vec!["mekik".into()],
             ship_locations: BTreeMap::new(),
             fuel,
+            hull,
+            damage_flash: 0.0,
+            hazard_warning: None,
+            active_event_storm: false,
             credits: 1200,
             cargo,
             active_missions: vec![starter],
@@ -218,6 +227,10 @@ impl Simulation {
             }
         }
 
+        // Smoothly decay visual damage flash & clear transient hazard warning each tick
+        self.pilot.damage_flash = (self.pilot.damage_flash - dt * 2.2).max(0.0);
+        self.pilot.hazard_warning = None;
+
         // If player presses manual flight controls while docked, automatically undock!
         if self.pilot.docked_station_id.is_some() {
             if self.input.thrust_fwd.abs() > 0.15 || self.input.strafe_right.abs() > 0.15 {
@@ -249,11 +262,93 @@ impl Simulation {
                 dt,
             );
             self.resolve_world_collisions();
+            self.step_environmental_hazards(dt);
             if self.pilot.mining_active {
                 self.step_mining(dt);
             }
             if self.pilot.scan_active {
                 self.step_scan(dt);
+            }
+        }
+    }
+
+    fn apply_hull_damage(&mut self, amount: f64, reason: String) {
+        if amount <= 0.05 {
+            return;
+        }
+        self.pilot.hull = (self.pilot.hull - amount).max(0.0);
+        self.pilot.damage_flash = (self.pilot.damage_flash + (amount / 22.0).clamp(0.28, 1.0)).min(1.0);
+        if !reason.is_empty() {
+            self.pilot.last_notice = reason;
+        }
+        if self.pilot.hull <= 0.05 {
+            // Emergency rescue tow to nearest station in system (or Merkez Limanı) — never soft-locks the pilot
+            let rescue_st = self
+                .universe
+                .system(&self.pilot.system_id)
+                .and_then(|s| s.stations.first())
+                .map(|st| (self.pilot.system_id.clone(), st.id.clone(), st.name.clone(), st.pos))
+                .unwrap_or_else(|| {
+                    ("merkez".into(), "merkez_limani".into(), "Merkez Limanı".into(), Vec3::new(0.0, 0.0, 2200.0))
+                });
+            let fee = ((self.pilot.credits / 10).max(250)).min(1500);
+            self.pilot.credits = (self.pilot.credits - fee).max(0);
+            self.pilot.system_id = rescue_st.0;
+            self.pilot.pos = rescue_st.3;
+            self.pilot.vel = Vec3::ZERO;
+            self.pilot.autopilot = None;
+            self.pilot.mining_active = false;
+            self.pilot.scan_active = false;
+            self.pilot.docked_station_id = Some(rescue_st.1);
+            self.pilot.hull = (self.pilot.ship.max_hull() * 0.35).round().max(25.0);
+            self.pilot.damage_flash = 1.0;
+            self.pilot.last_notice = format!(
+                "🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi {} istasyonuna çekti (-{} GPL).",
+                rescue_st.2, fee
+            );
+        }
+    }
+
+    fn step_environmental_hazards(&mut self, dt: f64) {
+        let sys_id = self.pilot.system_id.clone();
+        let pos = self.pilot.pos;
+        let mut star_dps: f64 = 0.0;
+        let mut near_anom_dps: f64 = 0.0;
+        if let Some(sys) = self.universe.system(&sys_id) {
+            for b in &sys.bodies {
+                if b.kind == universe::BodyKind::Star {
+                    let dist = pos.dist(b.pos);
+                    let heat_zone = b.radius + 2200.0;
+                    if dist < heat_zone {
+                        let intensity = (1.0 - (dist - b.radius).max(0.0) / 2200.0).clamp(0.15, 1.0);
+                        star_dps = star_dps.max(intensity * 14.0);
+                    }
+                } else if b.kind == universe::BodyKind::Anomaly {
+                    let dist = pos.dist(b.pos);
+                    if dist < 2400.0 {
+                        near_anom_dps = near_anom_dps.max(2.6);
+                    }
+                }
+            }
+        }
+        if star_dps > 0.0 {
+            self.pilot.hazard_warning = Some("YILDIZ RADYASYONU".into());
+            self.apply_hull_damage(star_dps * dt, String::new());
+            return;
+        }
+        // Invisible deep-space ion storm / radiation pockets in frontier sectors or during storm galactic events
+        let is_outer = sys_id != "merkez" && sys_id != "kusak" && sys_id != "sinir";
+        if is_outer || self.pilot.active_event_storm {
+            let field = (pos.x * 0.00018 + self.time_sec * 0.22).sin()
+                * (pos.z * 0.00018 - self.time_sec * 0.19).cos();
+            let ion_dps = if field > 0.68 {
+                if self.pilot.active_event_storm { 3.6 } else { 2.4 }
+            } else {
+                near_anom_dps
+            };
+            if ion_dps > 0.0 {
+                self.pilot.hazard_warning = Some("İYON FIRTINASI / RADYASYON".into());
+                self.apply_hull_damage(ion_dps * dt, String::new());
             }
         }
     }
@@ -264,8 +359,9 @@ impl Simulation {
             None => return,
         };
         let ship_radius = 24.0;
+        let mut pending_dmg: Option<(f64, String)> = None;
 
-        // Solid asteroid collision with deflector shield bounce
+        // Solid asteroid collision with impact damage + deflector bounce
         for ast in &sys.asteroids {
             if ast.ore_remaining <= 0.1 {
                 continue;
@@ -282,10 +378,10 @@ impl Simulation {
                 self.pilot.pos = ast.pos.add(normal.scale(min_dist + 1.5));
                 let vn = self.pilot.vel.dot(normal);
                 if vn < 0.0 {
-                    // Elastic deflector bounce off the asteroid surface
                     self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.45));
-                    if vn < -25.0 {
-                        self.pilot.last_notice = "Deflektör kalkanı asteroit çarpışmasını savuşturdu!".into();
+                    if vn < -18.0 {
+                        let dmg = ((vn.abs() - 14.0) * 0.14).clamp(4.0, 28.0);
+                        pending_dmg = Some((dmg, format!("⚠️ Asteroit çarpışması! Gövde hasarı: -{:.0}", dmg)));
                     }
                 }
             }
@@ -306,17 +402,18 @@ impl Simulation {
                 let vn = self.pilot.vel.dot(normal);
                 if vn < 0.0 {
                     self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.35));
-                    if vn < -20.0 {
-                        self.pilot.last_notice = format!(
-                            "Deflektör kalkanı {} gövdesine çarpmayı engelledi! Yanaşmak için [F] tuşuna basın.",
-                            st.name
-                        );
+                    if vn < -15.0 {
+                        let dmg = ((vn.abs() - 12.0) * 0.18).clamp(6.0, 38.0);
+                        pending_dmg = Some((
+                            dmg,
+                            format!("⚠️ {} gövdesine çarpıldı! Hasar: -{:.0} (Yanaşmak için [F])", st.name, dmg),
+                        ));
                     }
                 }
             }
         }
 
-        // Solid planet/moon/star collision boundary
+        // Solid planet/moon/star collision boundary with hull damage
         for b in &sys.bodies {
             if matches!(b.kind, universe::BodyKind::Planet | universe::BodyKind::Moon | universe::BodyKind::Star) {
                 let min_dist = b.radius + 140.0;
@@ -332,15 +429,20 @@ impl Simulation {
                     let vn = self.pilot.vel.dot(normal);
                     if vn < 0.0 {
                         self.pilot.vel = self.pilot.vel.sub(normal.scale(vn * 1.35));
-                        if vn < -20.0 {
-                            self.pilot.last_notice = format!(
-                                "Deflektör kalkanı {} atmosfer sınırında gemiyi korudu!",
-                                b.name
-                            );
+                        if vn < -14.0 {
+                            let mult = if b.kind == universe::BodyKind::Star { 1.5 } else { 1.0 };
+                            let dmg = (((vn.abs() - 10.0) * 0.24) * mult).clamp(10.0, 56.0);
+                            pending_dmg = Some((
+                                dmg,
+                                format!("⚠️ {} yüzey/atmosfer çarpması! Gövde hasarı: -{:.0}", b.name, dmg),
+                            ));
                         }
                     }
                 }
             }
+        }
+        if let Some((dmg, reason)) = pending_dmg {
+            self.apply_hull_damage(dmg, reason);
         }
 
         // Solid collision with other human player ships in the same system
@@ -932,6 +1034,25 @@ impl Simulation {
         }
     }
 
+    pub fn repair_hull(&mut self) -> Result<String, String> {
+        if self.pilot.docked_station_id.is_none() {
+            return Err("Gövde tamiri için bir istasyona yanaşmış olmalısınız.".into());
+        }
+        let max_hull = self.pilot.ship.max_hull();
+        let missing = (max_hull - self.pilot.hull).max(0.0);
+        if missing < 0.5 {
+            return Ok("Gövde bütünlüğü zaten %100.".into());
+        }
+        let cost = (missing * 4.0).ceil() as i64;
+        if self.pilot.credits < cost {
+            return Err(format!("Yetersiz kredi! Gövde tamiri için {} GPL gerekiyor.", cost));
+        }
+        self.pilot.credits -= cost;
+        self.pilot.hull = max_hull;
+        self.pilot.last_notice = format!("Gövde tamir edildi (+{:.0} bütünlük, -{} GPL).", missing, cost);
+        Ok(self.pilot.last_notice.clone())
+    }
+
     pub fn refuel(&mut self) -> Result<String, String> {
         let st_id = self
             .pilot
@@ -1155,6 +1276,21 @@ impl Simulation {
             }
             if let Some(f) = p.get("fuel").and_then(|v| v.as_f64()) {
                 self.pilot.fuel = f;
+            }
+            if let Some(h) = p.get("hull").and_then(|v| v.as_f64()) {
+                self.pilot.hull = h.clamp(0.0, self.pilot.ship.max_hull());
+            }
+            if let Some(ev) = data.get("active_event") {
+                let ev_txt = format!(
+                    "{} {}",
+                    ev.get("title").and_then(|v| v.as_str()).unwrap_or(""),
+                    ev.get("summary").and_then(|v| v.as_str()).unwrap_or("")
+                ).to_lowercase();
+                self.pilot.active_event_storm = ev_txt.contains("fırtına")
+                    || ev_txt.contains("firtina")
+                    || ev_txt.contains("storm")
+                    || ev_txt.contains("iyon")
+                    || ev_txt.contains("radyasyon");
             }
             if let Some(sid) = p.get("ship_id").and_then(|v| v.as_str()) {
                 if let Some(cls) = ShipClass::from_id(sid) {
@@ -1563,6 +1699,7 @@ impl Simulation {
                 Ok("İstasyondan ayrılındı.".into())
             }
             "refuel" => self.refuel(),
+            "repair_hull" => self.repair_hull(),
             "emergency_refuel" => self.emergency_refuel(),
             "accept_mission" => {
                 let id = parsed.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -1732,6 +1869,18 @@ impl Simulation {
             escape_json(self.pilot.flight_status().label_tr()),
             escape_json(&self.pilot.last_notice),
             self.economy.npcs.len(),
+        ));
+
+        out.push_str(&format!(
+            "\"hull\":{:.1},\"max_hull\":{:.1},\"damage_flash\":{:.2},\"hazard_warning\":{},",
+            self.pilot.hull,
+            self.pilot.ship.max_hull(),
+            self.pilot.damage_flash,
+            self.pilot
+                .hazard_warning
+                .as_deref()
+                .map(escape_json)
+                .unwrap_or_else(|| "null".into()),
         ));
 
         // Autopilot info

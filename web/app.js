@@ -99,6 +99,7 @@
     "dock",
     "undock",
     "refuel",
+    "repair_hull",
     "emergency_refuel",
     "start_autopilot",
     "cancel_autopilot",
@@ -607,6 +608,33 @@
     elCargo.textContent = `${state.cargo_used}/${state.cargo_cap}t`;
     elWarp.textContent = `${state.warp_range.toFixed(1)} ${t("unit_ly")}`;
     elCredits.textContent = `${fmtNum(state.credits)} ${t("unit_cr")}`;
+
+    const elHull = document.getElementById("hud-hull");
+    if (elHull && typeof state.hull === "number") {
+      const maxH = Math.max(1, state.max_hull || 100);
+      const pct = Math.max(0, Math.min(100, Math.round((state.hull / maxH) * 100)));
+      elHull.textContent = `🛡️ %${pct}`;
+      elHull.style.color = pct <= 30 ? "#ff6b6b" : pct <= 60 ? "var(--amber)" : "var(--cyan)";
+    }
+    const dmgVig = document.getElementById("damage-vignette");
+    if (dmgVig) {
+      const flash = Math.max(0, Math.min(1, Number(state.damage_flash) || 0));
+      dmgVig.style.opacity = flash > 0.02 ? flash.toFixed(2) : "0";
+    }
+    const hazBanner = document.getElementById("hazard-banner");
+    if (hazBanner) {
+      const maxH = Math.max(1, state.max_hull || 100);
+      const lowHull = typeof state.hull === "number" && (state.hull / maxH) <= 0.30;
+      const haz = state.hazard_warning;
+      if (haz || lowHull) {
+        hazBanner.classList.remove("hidden");
+        hazBanner.textContent = haz
+          ? `⚠️ ${haz}${lowHull ? " · GÖVDE KRİTİK!" : ""}`
+          : (isEn() ? "⚠️ HULL CRITICAL — DOCK FOR REPAIR!" : "⚠️ GÖVDE KRİTİK — TAMİR İÇİN İSTASYONA YANAŞIN!");
+      } else {
+        hazBanner.classList.add("hidden");
+      }
+    }
 
     if (state.can_mine) {
       btnMine.classList.remove("hidden");
@@ -1243,6 +1271,34 @@
     } else {
       refuelTxt.textContent = t("refuel_dock_needed");
       btnRefuel.disabled = true;
+    }
+
+    // 6.2 Hull Repair card
+    const repTxt = document.getElementById("repair-status-text");
+    const repCur = document.getElementById("repair-current");
+    const repCostEl = document.getElementById("repair-cost");
+    const btnRepair = document.getElementById("btn-repair-hull");
+    if (repCur && btnRepair) {
+      const maxH = Math.max(1, state.max_hull || 100);
+      const curH = typeof state.hull === "number" ? state.hull : maxH;
+      const missingH = Math.max(0, maxH - curH);
+      const repCost = Math.ceil(missingH * 4.0);
+      repCur.textContent = `${Math.round(curH)} / ${Math.round(maxH)}`;
+      if (repCostEl) repCostEl.textContent = `${fmtNum(repCost)} ${t("unit_cr")}`;
+      if (state.docked_station_id) {
+        if (missingH < 0.5) {
+          repTxt.textContent = isEn() ? "Hull integrity is at 100%." : "Gövde bütünlüğü %100 — tamire gerek yok.";
+          btnRepair.disabled = true;
+        } else {
+          repTxt.textContent = isEn()
+            ? `Station repair bay ready. Full hull restoration: ${fmtNum(repCost)} GPL.`
+            : `İstasyon tamir hangarı hazır. Tam onarım maliyeti: ${fmtNum(repCost)} GPL.`;
+          btnRepair.disabled = state.credits < repCost;
+        }
+      } else {
+        repTxt.textContent = isEn() ? "Dock at any station to repair hull damage." : "Gövde tamiri için herhangi bir istasyona yanaşın.";
+        btnRepair.disabled = true;
+      }
     }
 
     // 6.5 Exploration Tab
@@ -3360,6 +3416,15 @@
     refreshState(true);
   };
 
+  const btnRepairHull = document.getElementById("btn-repair-hull");
+  if (btnRepairHull) {
+    btnRepairHull.onclick = () => {
+      sendCommand({ cmd: "repair_hull" });
+      refreshState(true);
+      if (!mp.token) saveGuestStateToLocalStorage(true);
+    };
+  }
+
   const btnEmergencyRefuel = document.getElementById("btn-emergency-refuel");
   if (btnEmergencyRefuel) {
     btnEmergencyRefuel.onclick = () => {
@@ -3629,6 +3694,31 @@
       }
       dmLog.scrollTop = dmLog.scrollHeight;
     }
+
+    const lbEl = document.getElementById("comms-credits-leaderboard");
+    if (lbEl) {
+      const rows = (sync && Array.isArray(sync.credits_leaderboard)) ? sync.credits_leaderboard : [];
+      lbEl.innerHTML = "";
+      if (rows.length === 0) {
+        lbEl.innerHTML = `<div class="empty-msg">${isEn() ? "No registered pilots yet." : "Henüz kayıtlı pilot yok."}</div>`;
+      } else {
+        rows.forEach((r, i) => {
+          const rankBadge = r.rank ? `${r.rank.icon} ${isEn() ? r.rank.title_en : r.rank.title}` : "";
+          const row = document.createElement("div");
+          row.className = "list-item";
+          row.innerHTML = `
+            <div class="info">
+              <span class="name">#${i + 1} ${r.online ? "🟢" : "⚪"} <strong>${escapeHtml(r.pilot_name)}</strong> <span class="meta">${escapeHtml(rankBadge)}</span></span>
+              <span class="meta">${escapeHtml(I.trShip(r.ship_id, r.ship_name))} · ${escapeHtml(I.trSystem(r.system_id, r.system_id))}</span>
+            </div>
+            <div class="actions">
+              <strong class="amber-txt mono">${fmtNum(r.credits)} GPL</strong>
+            </div>
+          `;
+          lbEl.appendChild(row);
+        });
+      }
+    }
   }
 
   function escapeHtml(s) {
@@ -3850,7 +3940,7 @@
     try {
       const payload = isInitial
         ? { token: mp.token, initial: true }
-        : { token: mp.token, pos: state.pos, fuel: state.fuel };
+        : { token: mp.token, pos: state.pos, fuel: state.fuel, hull: state.hull };
       const r = await fetch("/api/sync", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

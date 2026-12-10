@@ -1545,3 +1545,31 @@ button.mp-badge:hover {
 
 
 
+
+/* Hull Damage Vignette & Environmental Hazard Warning */
+.damage-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+  opacity: 0;
+  background: radial-gradient(ellipse at center, rgba(255, 35, 35, 0) 48%, rgba(255, 32, 32, 0.58) 100%);
+  transition: opacity 0.08s linear;
+}
+.hazard-banner {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(130, 18, 18, 0.88);
+  border: 1px solid rgba(255, 110, 90, 0.85);
+  color: #ffe3de;
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  box-shadow: 0 0 18px rgba(255, 60, 40, 0.45);
+  pointer-events: none;
+}

@@ -16,11 +16,21 @@ const CORS_HEADERS = {
 };
 
 const SHIPS = {
-  mekik: { id: "mekik", name: "Kırlangıç M-1 (Mekik)", price: 0, base_cargo: 12, base_fuel: 100, base_warp: 10.5, max_speed: 420, sensor_range: 15000, burn: 3.4 },
-  yuk_gemisi: { id: "yuk_gemisi", name: "Kervan Y-4 (Yük Gemisi)", price: 4200, base_cargo: 72, base_fuel: 170, base_warp: 12.0, max_speed: 310, sensor_range: 15000, burn: 4.2 },
-  madenci: { id: "madenci", name: "Kazıcı D-3 (Madenci Gemisi)", price: 3600, base_cargo: 46, base_fuel: 145, base_warp: 11.5, max_speed: 345, sensor_range: 15000, burn: 3.8 },
-  kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 5400, base_cargo: 24, base_fuel: 220, base_warp: 20.0, max_speed: 470, sensor_range: 22000, burn: 2.5 },
+  mekik: { id: "mekik", name: "Kırlangıç M-1 (Mekik)", price: 0, base_cargo: 12, base_fuel: 100, base_hull: 100, base_warp: 10.5, max_speed: 420, sensor_range: 15000, burn: 3.4 },
+  yuk_gemisi: { id: "yuk_gemisi", name: "Kervan Y-4 (Yük Gemisi)", price: 14000, base_cargo: 72, base_fuel: 170, base_hull: 220, base_warp: 12.0, max_speed: 310, sensor_range: 15000, burn: 4.2 },
+  madenci: { id: "madenci", name: "Kazıcı D-3 (Madenci Gemisi)", price: 8500, base_cargo: 46, base_fuel: 145, base_hull: 180, base_warp: 11.5, max_speed: 345, sensor_range: 15000, burn: 3.8 },
+  kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 22000, base_cargo: 24, base_fuel: 220, base_hull: 150, base_warp: 20.0, max_speed: 470, sensor_range: 22000, burn: 2.5 },
 };
+
+function computePilotRank(credits, completedCount = 0, scannedCount = 0) {
+  const cr = Number(credits) || 0;
+  if (cr >= 50000 || scannedCount >= 28) return { title: "Galaktik Amiral", title_en: "Galactic Admiral", icon: "👑" };
+  if (cr >= 25000 || scannedCount >= 18) return { title: "Yıldız Komutanı", title_en: "Star Commander", icon: "⭐" };
+  if (cr >= 12000 || scannedCount >= 10) return { title: "Sınır Kaşifi", title_en: "Frontier Explorer", icon: "🧭" };
+  if (cr >= 5000 || completedCount >= 5) return { title: "Kervan Kaptanı", title_en: "Caravan Captain", icon: "🚢" };
+  if (cr >= 2000 || completedCount >= 2) return { title: "Uzay Kuryesi", title_en: "Space Courier", icon: "⚡" };
+  return { title: "Acemi Pilot", title_en: "Rookie Pilot", icon: "🚀" };
+}
 
 const DEFAULT_MISSIONS = [
   { id: "cf_m1", title: "Yörünge Pazarı — Acil Gıda Erzakı Kuryesi", kind: "kurye", origin_station_id: "merkez_limani", target_station_id: "yorunge_pazari", target_system_id: "merkez", target_station_name: "Yörünge Pazarı", commodity_id: "gida", amount: 5, reward: 620, time_remaining: 900, cargo_provided: 1 },
@@ -337,16 +347,18 @@ async function advancePilotTimers(db, pilotRow) {
 }
 
 async function savePilot(db, p, create = false) {
+  const maxHull = (SHIPS[p.ship_id] && SHIPS[p.ship_id].base_hull) || 100;
+  const hullVal = typeof p.hull === "number" && Number.isFinite(p.hull) ? Math.max(0, Math.min(maxHull, p.hull)) : maxHull;
   await db.prepare(
     `INSERT ${create ? "" : "OR REPLACE"} INTO pilots (
       pilot_name, email, pass_hash, token, system_id, pos_x, pos_y, pos_z,
-      credits, fuel, ship_id, cargo_level, fuel_level, warp_level,
+      credits, fuel, hull, ship_id, cargo_level, fuel_level, warp_level,
       docked_station_id, cargo_json, active_missions_json, autopilot_json,
       exploration_json, last_notice, last_seen_unix
-    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)`
+    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)`
   ).bind(
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
-    p.credits, p.fuel, p.ship_id, p.cargo_level || 0, p.fuel_level || 0, p.warp_level || 0,
+    p.credits, p.fuel, hullVal, p.ship_id, p.cargo_level || 0, p.fuel_level || 0, p.warp_level || 0,
     p.docked_station_id || null, p.cargo_json, p.active_missions_json, p.autopilot_json || null,
     p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix()
   ).run();
@@ -361,8 +373,8 @@ async function buildSyncPayload(db, p, forcePose = false) {
   const exp = parseJsonSafe(p.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
   const myPos = [p.pos_x, p.pos_y, p.pos_z];
 
-  // Board missions, completed missions, global notices, markets, remote players, chats
-  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg] = await Promise.all([
+  // Board missions, completed missions, global notices, markets, remote players, chats, credits leaderboard
+  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes] = await Promise.all([
     db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
@@ -376,6 +388,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
     loadDynamicUniverse(db, BASE_WORLD),
     getUniverseaConfig(db),
+    db.prepare("SELECT pilot_name, credits, ship_id, system_id, last_seen_unix, exploration_json FROM pilots ORDER BY credits DESC LIMIT 15").all().catch(() => ({ results: [] })),
   ]);
 
   let market = null;
@@ -435,6 +448,24 @@ async function buildSyncPayload(db, p, forcePose = false) {
     amount: cm.amount, reward: cm.reward, completed_unix: cm.completed_unix,
   }));
 
+  const maxHull = caps.spec.base_hull || 100;
+  const curHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? Math.max(0, Math.min(maxHull, p.hull)) : maxHull;
+  const myRank = computePilotRank(p.credits, 0, Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies.length : 0);
+  const creditsLeaderboard = (topRichRes.results || []).map((row) => {
+    const rexp = parseJsonSafe(row.exploration_json, {});
+    const scannedCnt = Array.isArray(rexp.scanned_bodies) ? rexp.scanned_bodies.length : 0;
+    const sp = SHIPS[row.ship_id] || SHIPS.mekik;
+    return {
+      pilot_name: row.pilot_name,
+      credits: row.credits,
+      ship_id: row.ship_id,
+      ship_name: sp.name,
+      system_id: row.system_id,
+      online: now - (row.last_seen_unix || 0) <= 60,
+      rank: computePilotRank(row.credits, 0, scannedCnt),
+    };
+  });
+
   return {
     ok: true,
     force_pose: Boolean(forcePose),
@@ -444,6 +475,9 @@ async function buildSyncPayload(db, p, forcePose = false) {
       pos: myPos,
       credits: p.credits,
       fuel: p.fuel,
+      hull: curHull,
+      max_hull: maxHull,
+      rank: myRank,
       ship_id: p.ship_id,
       owned_ships: getOwnedShips(exp, p.ship_id),
       ship_locations: getShipLocations(exp, getOwnedShips(exp, p.ship_id), p.ship_id),
@@ -471,6 +505,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     docked_pilots: dockedPilots,
     station_chat: (stChatRes.results || []).reverse(),
     direct_messages: (dmRes.results || []).reverse(),
+    credits_leaderboard: creditsLeaderboard,
     warp_lanes: (laneRes.results || []).map((l) => ({ id: l.id, discovered: Boolean(l.discovered), discovered_by: l.discovered_by || null })),
     dynamic_systems: dynWorld.dynamicSystems,
     dynamic_stations: dynWorld.dynamicStations,
@@ -838,14 +873,37 @@ export default {
           p.fuel = body.fuel;
           posUpdated = true;
         }
+        const maxHull = (SHIPS[p.ship_id] && SHIPS[p.ship_id].base_hull) || 100;
+        const curHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? p.hull : maxHull;
+        if (typeof body.hull === "number" && body.hull >= 0 && body.hull < curHull) {
+          p.hull = body.hull;
+          posUpdated = true;
+          if (p.hull <= 0.1) {
+            const dynW = await loadDynamicUniverse(db, BASE_WORLD);
+            const st = Object.values(dynW.allStations).find((s) => s.system_id === p.system_id) || dynW.allStations.merkez_limani;
+            const fee = Math.min(1500, Math.max(250, Math.floor((p.credits || 0) * 0.1)));
+            p.credits = Math.max(0, (p.credits || 0) - fee);
+            p.system_id = st.system_id;
+            p.pos_x = st.pos[0];
+            p.pos_y = st.pos[1];
+            p.pos_z = st.pos[2];
+            p.docked_station_id = st.id;
+            p.autopilot_json = null;
+            p.hull = Math.max(25, Math.round(maxHull * 0.35));
+            p.last_notice = `🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi ${st.name} istasyonuna çekti (-${fee} GPL).`;
+            await savePilot(db, p);
+            return jsonResp(await buildSyncPayload(db, p, true));
+          }
+        }
       }
       p.last_seen_unix = now;
       // Targeted UPDATE only (NEVER full-row INSERT OR REPLACE in /api/sync!) so concurrent /api/action
       // writes (deliver_mission, buy/sell, complete_scan) can NEVER be overwritten by a stale /api/sync!
       if (posUpdated) {
+        const saveHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? p.hull : ((SHIPS[p.ship_id] && SHIPS[p.ship_id].base_hull) || 100);
         await db.prepare(
-          "UPDATE pilots SET pos_x = ?1, pos_y = ?2, pos_z = ?3, fuel = ?4, last_seen_unix = ?5 WHERE pilot_name = ?6"
-        ).bind(p.pos_x, p.pos_y, p.pos_z, p.fuel, now, p.pilot_name).run();
+          "UPDATE pilots SET pos_x = ?1, pos_y = ?2, pos_z = ?3, fuel = ?4, hull = ?5, last_seen_unix = ?6 WHERE pilot_name = ?7"
+        ).bind(p.pos_x, p.pos_y, p.pos_z, p.fuel, saveHull, now, p.pilot_name).run();
       } else {
         await db.prepare(
           "UPDATE pilots SET last_seen_unix = ?1 WHERE pilot_name = ?2"
@@ -924,6 +982,18 @@ export default {
         p.credits -= cost;
         p.fuel = caps.maxFuel;
         msg = `Yakıt dolduruldu (-${cost} GPL).`;
+      } else if (cmd === "repair_hull") {
+        const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
+        if (!st) return jsonResp({ ok: false, error: "Gövde tamiri için bir istasyona yanaşın." }, 400);
+        const maxHull = caps.spec.base_hull || 100;
+        const curHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? p.hull : maxHull;
+        const missing = Math.max(0, maxHull - curHull);
+        if (missing < 0.5) return jsonResp({ ok: true, message: "Gövde bütünlüğü zaten %100.", sync: await buildSyncPayload(db, p, false) });
+        const cost = Math.ceil(missing * 4.0);
+        if (p.credits < cost) return jsonResp({ ok: false, error: `Yetersiz kredi! Tamir için ${cost} GPL gerekiyor.` }, 400);
+        p.credits -= cost;
+        p.hull = maxHull;
+        msg = `Gövde tamir edildi (+${Math.round(missing)} bütünlük, -${cost} GPL).`;
       } else if (cmd === "emergency_refuel") {
         const missing = Math.max(0, caps.maxFuel - p.fuel);
         if (missing < 0.5) return jsonResp({ ok: true, message: "Yakıt deposu zaten dolu.", sync: await buildSyncPayload(db, p, true) });
@@ -1054,6 +1124,7 @@ export default {
           delete shipLocs[target.id];
           p.ship_id = target.id;
           p.fuel = Math.min(p.fuel, targetMaxFuel);
+          p.hull = Math.min(typeof p.hull === "number" ? p.hull : target.base_hull, target.base_hull);
           exp.owned_ships = owned;
           exp.ship_locations = shipLocs;
           msg = `Gemi değiştirildi: ${target.name} artık aktif! (${oldSpec.name} ${st.name} istasyonuna park edildi.)`;
@@ -1064,6 +1135,7 @@ export default {
           delete shipLocs[target.id];
           p.ship_id = target.id;
           p.fuel = targetMaxFuel;
+          p.hull = target.base_hull;
           owned.push(target.id);
           exp.owned_ships = owned;
           exp.ship_locations = shipLocs;
