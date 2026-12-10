@@ -493,8 +493,24 @@
   function refreshState(forceNavRedraw = false) {
     const ptr = wasm.get_state_json();
     state = JSON.parse(readWasmString(ptr));
+    // Always catch completed local scans immediately regardless of which refreshState() observed it!
+    if (
+      activeScanBodyId &&
+      state?.exploration &&
+      !state.exploration.scan_active &&
+      Array.isArray(state.exploration.scanned_bodies) &&
+      state.exploration.scanned_bodies.includes(activeScanBodyId)
+    ) {
+      const finishedId = activeScanBodyId;
+      activeScanBodyId = null;
+      if (mp.serverAvailable && mp.token) {
+        sendCommand({ cmd: "complete_scan", body_id: finishedId });
+      } else {
+        saveGuestStateToLocalStorage(true);
+      }
+    }
     updateHudFromState();
-    // Never wipe & rebuild Seyrüsefer DOM while user is clicking or on rapid 150ms ticks!
+    // Never wipe & rebuild Seyrüsefer DOM while user is clicking or on rapid ticks!
     if (navOpen && forceNavRedraw && !uiPointerDown) {
       renderNavContent();
     }
@@ -694,16 +710,16 @@
     if (!isWarpAnomalyBody(body) || !state) return { unlocked: true, have: 0, need: 0 };
     const exp = state.exploration || {};
     const scanned = Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies : [];
-    if (scanned.includes(body.id)) return { unlocked: true, have: 1, need: 1 };
+    const alreadyScanned = scanned.includes(body.id);
     if (body.id === "sinir_anomali") {
       const nonAnomScanned = scanned.filter((id) => !String(id).endsWith("_anomali")).length;
       const need = 2;
-      return { unlocked: nonAnomScanned >= need, have: Math.min(nonAnomScanned, need), need, scope: "any" };
+      return { unlocked: alreadyScanned || nonAnomScanned >= need, have: Math.min(nonAnomScanned, need), need, scope: "any" };
     }
     const sysNonAnom = (sys && Array.isArray(sys.bodies) ? sys.bodies : []).filter((x) => !isWarpAnomalyBody(x));
     const need = Math.max(1, Math.min(sysNonAnom.length, Math.max(3, Math.ceil(sysNonAnom.length * 0.75))));
     const have = sysNonAnom.filter((x) => scanned.includes(x.id)).length;
-    return { unlocked: have >= need, have: Math.min(have, need), need, scope: "system" };
+    return { unlocked: alreadyScanned || have >= need, have: Math.min(have, need), need, scope: "system" };
   }
 
   function getStarterExplorationQuest() {
@@ -3256,9 +3272,12 @@
           {
             done: step4Done,
             name: isEn() ? `4. Deliver data to a Research Station (${I.trStation(researchSt.id, researchSt.name)})` : `4. Veriyi Araştırma İstasyonuna teslim et (${I.trStation(researchSt.id, researchSt.name)})`,
-            meta: isEn() ? "Universea AI designs a brand-new star system for the galaxy!" : "Universea AI galaksi için yepyeni bir yıldız sistemi tasarlar!",
-            deliver: !step4Done && step3Done && dockedSt?.has_research,
-            btn: !step4Done && step3Done && !dockedSt?.has_research ? { label: isEn() ? "Autopilot" : "Otopilot", sys: researchSt.system_id, st: researchSt.id } : null,
+            meta: step3Done && !hasPendingFront && !step4Done
+              ? (isEn() ? "Data already delivered — waiting for Galactic Council / daily system limit." : "Veri teslim edildi — Konsey onayı veya günlük sistem limiti bekleniyor.")
+              : (isEn() ? "Universea AI designs a brand-new star system for the galaxy!" : "Universea AI galaksi için yepyeni bir yıldız sistemi tasarlar!"),
+            deliver: !step4Done && step3Done && hasPendingFront && dockedSt?.has_research,
+            btn: !step4Done && step3Done && hasPendingFront && !dockedSt?.has_research ? { label: isEn() ? "Autopilot" : "Otopilot", sys: researchSt.system_id, st: researchSt.id } : null,
+            waiting: !step4Done && step3Done && !hasPendingFront,
           },
         ];
       }
@@ -3276,6 +3295,8 @@
           ? `<button class="hud-btn accent btn-sm" data-exp-deliver="1">${isEn() ? "Deliver Data" : "Veriyi Teslim Et"}</button>`
           : s.btn
           ? `<button class="hud-btn primary btn-sm" data-ap-sys="${s.btn.sys}" ${s.btn.st ? `data-ap-st="${s.btn.st}"` : ""} ${s.btn.body ? `data-ap-body="${s.btn.body}"` : ""}>${escapeHtml(s.btn.label)}</button>`
+          : s.waiting
+          ? `<span class="meta amber-txt">⏳ ${isEn() ? "Pending" : "Beklemede"}</span>`
           : `<span class="meta">${isEn() ? "Locked" : "Kilitli"}</span>`;
         row.innerHTML = `
           <div class="info">
@@ -3408,18 +3429,7 @@
       uiAccum += dt;
       if (uiAccum >= 0.30) {
         uiAccum = 0;
-        const wasScanning = Boolean(state?.exploration?.scan_active);
         refreshState();
-        // If local scan just finished while connected to multiplayer server, report it authoritatively!
-        if (wasScanning && state?.exploration && !state.exploration.scan_active && activeScanBodyId) {
-          const finishedId = activeScanBodyId;
-          activeScanBodyId = null;
-          if (mp.serverAvailable && mp.token) {
-            sendCommand({ cmd: "complete_scan", body_id: finishedId });
-          } else {
-            saveGuestStateToLocalStorage(true);
-          }
-        }
         // If local mining laser extracted new ore while connected to server, commit it authoritatively!
         if (mp.serverAvailable && mp.token && state?.mining_active) {
           const curOre = cargoOwnedQty("cevher");
