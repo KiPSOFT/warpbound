@@ -73,6 +73,7 @@ pub struct AutopilotState {
     pub fuel_cost: f64,
     pub fuel_paid: bool,
     pub warp_distance_ly: f64,
+    pub turbo: bool,
 }
 
 #[derive(Clone, Debug)]

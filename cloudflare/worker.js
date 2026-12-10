@@ -498,6 +498,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
           ? "warp_charging"
           : (ap.stage_code || "cruising"),
         eta_sec: Math.max(0, (ap.arrive_unix || now) - now),
+        turbo: Boolean(ap.turbo),
       } : null,
       notice: p.last_notice || "",
     },
@@ -1220,6 +1221,7 @@ export default {
           fuel_cost: fuelCost,
           stage_code: ly > 0.1 ? "warp_transit" : "cruising",
           arrive_unix: now + eta,
+          turbo: false,
         });
         msg = lowFuelWarn
           ? `⚠️ Uyarı: Yakıt bu rota için yetersiz (${fuelCost} gerekli, mevcut ${Math.round(p.fuel)})! Yakıt bitince otopilot otomatik duracak.`
@@ -1227,6 +1229,34 @@ export default {
       } else if (cmd === "cancel_autopilot") {
         p.autopilot_json = null;
         msg = "Otopilot iptal edildi.";
+      } else if (cmd === "toggle_autopilot_turbo") {
+        const ap = parseJsonSafe(p.autopilot_json, null);
+        if (!ap) return jsonResp({ ok: false, error: "Aktif otopilot yok." }, 400);
+        if (ap.stage_code !== "cruising") {
+          return jsonResp({ ok: false, error: "Turbo yalnızca sistem içi seyirde kullanılabilir." }, 400);
+        }
+        const nextTurbo = !ap.turbo;
+        if (nextTurbo && p.fuel <= 1.0) {
+          return jsonResp({ ok: false, error: "Turbo için yeterli yakıt yok." }, 400);
+        }
+        const curPos = [p.pos_x, p.pos_y, p.pos_z];
+        const targetPos = Array.isArray(ap.target_pos) && ap.target_pos.length === 3 ? ap.target_pos : curPos;
+        const remDist = dist3(curPos, targetPos);
+        const cruiseDist = ap.target_station_id ? Math.max(0, remDist - 480) : remDist;
+        const cruiseSpeed = (caps.spec.max_speed || 420) * 1.15 * (nextTurbo ? 2.2 : 1.0);
+        const dockSec = ap.target_station_id ? 2.2 : 0;
+        const eta = Math.max(2, Math.ceil((cruiseDist / cruiseSpeed) + dockSec + 1.0));
+        const fuelCost = Math.ceil(Math.max(1, (remDist / 1000) * 0.85 * (nextTurbo ? 1.85 : 1.0)));
+        ap.turbo = nextTurbo;
+        ap.start_unix = now;
+        ap.start_pos = curPos;
+        ap.start_fuel = p.fuel;
+        ap.fuel_cost = fuelCost;
+        ap.arrive_unix = now + eta;
+        p.autopilot_json = JSON.stringify(ap);
+        msg = nextTurbo
+          ? `⚡ Otopilot Turbo AÇIK (2.2x hız · ETA ~${eta}s)`
+          : `Otopilot Turbo kapatıldı (normal seyir · ETA ~${eta}s)`;
       } else if (cmd === "complete_scan") {
         const bid = String(body.body_id || "");
         const b = allBodies[bid];

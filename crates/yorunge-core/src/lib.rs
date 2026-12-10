@@ -1028,6 +1028,7 @@ impl Simulation {
             fuel_cost: preview.fuel_cost,
             fuel_paid: false,
             warp_distance_ly: preview.distance_ly,
+            turbo: false,
         });
 
         self.pilot.last_notice = if let Some(warn) = preview.low_fuel_warning {
@@ -1052,6 +1053,24 @@ impl Simulation {
             self.pilot.warp_intensity = 0.0;
             self.pilot.last_notice = "Otopilot iptal edildi. Manuel uçuş aktif.".into();
         }
+    }
+
+    pub fn toggle_autopilot_turbo(&mut self) -> Result<String, String> {
+        let fuel = self.pilot.fuel;
+        let Some(ap) = self.pilot.autopilot.as_mut() else {
+            return Err("Aktif otopilot yok.".into());
+        };
+        if !ap.turbo && fuel <= 1.0 {
+            return Err("Turbo için yeterli yakıt yok.".into());
+        }
+        ap.turbo = !ap.turbo;
+        let msg = if ap.turbo {
+            "⚡ Otopilot Turbo AÇIK (2.2x hız, ekstra yakıt tüketimi)".to_string()
+        } else {
+            "Otopilot Turbo kapatıldı (normal seyir).".to_string()
+        };
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
     }
 
     pub fn repair_hull(&mut self) -> Result<String, String> {
@@ -1450,6 +1469,7 @@ impl Simulation {
                     let t_st = ap.get("target_station_id").and_then(|v| v.as_str()).map(str::to_string);
                     let t_body = ap.get("target_body_id").and_then(|v| v.as_str()).map(str::to_string);
                     let eta_sec = ap.get("eta_sec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let turbo = ap.get("turbo").and_then(|v| v.as_bool()).unwrap_or(false);
 
                     let same_target = self.pilot.autopilot.as_ref().map(|cur| {
                         cur.target_system_id == t_sys
@@ -1460,6 +1480,7 @@ impl Simulation {
                     if same_target && !force_pose {
                         if let Some(cur) = self.pilot.autopilot.as_mut() {
                             cur.total_eta_sec = eta_sec;
+                            cur.turbo = turbo;
                             if stage == AutopilotStage::WarpCharging || stage == AutopilotStage::WarpTransit {
                                 cur.stage = stage;
                                 cur.stage_timer = 0.0;
@@ -1472,6 +1493,7 @@ impl Simulation {
                             AutopilotStage::WarpCharging => 0.50,
                             AutopilotStage::WarpTransit => 1.0,
                             AutopilotStage::WarpArrival => 0.5,
+                            AutopilotStage::Cruising if turbo => 0.22,
                             _ => 0.0,
                         };
                         self.pilot.autopilot = Some(AutopilotState {
@@ -1495,6 +1517,7 @@ impl Simulation {
                             fuel_cost: 0.0,
                             fuel_paid: true,
                             warp_distance_ly: 0.0,
+                            turbo,
                         });
                     }
                 } else {
@@ -1723,6 +1746,7 @@ impl Simulation {
                 self.cancel_autopilot();
                 Ok("Otopilot iptal edildi.".into())
             }
+            "toggle_autopilot_turbo" => self.toggle_autopilot_turbo(),
             "dock" => self.try_dock_nearby(),
             "undock" => {
                 self.undock();
@@ -1916,7 +1940,7 @@ impl Simulation {
         // Autopilot info
         if let Some(ap) = &self.pilot.autopilot {
             out.push_str(&format!(
-                "\"autopilot\":{{\"target_name\":{},\"target_system_id\":{},\"eta_sec\":{:.1},\"stage\":{}}},",
+                "\"autopilot\":{{\"target_name\":{},\"target_system_id\":{},\"eta_sec\":{:.1},\"stage\":{},\"turbo\":{}}},",
                 escape_json(&ap.target_name),
                 escape_json(&ap.target_system_id),
                 ap.total_eta_sec.max(0.0),
@@ -1928,6 +1952,7 @@ impl Simulation {
                     AutopilotStage::Cruising => "Seyir",
                     AutopilotStage::Docking => "Yanaşılıyor",
                 }),
+                if ap.turbo { "true" } else { "false" },
             ));
         } else {
             out.push_str("\"autopilot\":null,");
@@ -2428,7 +2453,12 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
             }
         }
         AutopilotStage::Cruising => {
-            pilot.warp_intensity = 0.0;
+            let turbo_active = ap.turbo && pilot.fuel > 0.5;
+            if ap.turbo && !turbo_active {
+                ap.turbo = false;
+                pilot.last_notice = "Yakıt azaldı — otopilot turbo kapatıldı.".into();
+            }
+            pilot.warp_intensity = if turbo_active { 0.22 } else { 0.0 };
             let tpos = match target_pos_in_current {
                 Some(p) => p,
                 None => {
@@ -2512,10 +2542,17 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                     return;
                 }
             } else {
-                let cruise_speed = (spec.max_speed * 1.15).min((dist - stop_dist + 180.0) * 0.9);
+                let speed_mult = if turbo_active { 2.2 } else { 1.0 };
+                let cruise_speed = (spec.max_speed * 1.15 * speed_mult).min((dist - stop_dist + 180.0) * 1.15);
                 let desired_vel = steer_dir.scale(cruise_speed.max(95.0));
-                pilot.vel = pilot.vel.lerp(desired_vel, (dt * 3.0).min(1.0));
+                pilot.vel = pilot.vel.lerp(desired_vel, (dt * 3.5).min(1.0));
                 pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+                if turbo_active {
+                    pilot.fuel = (pilot.fuel - 0.35 * dt).max(0.0);
+                }
+                let eff_speed = (spec.max_speed * 1.15 * speed_mult).max(95.0);
+                ap.total_eta_sec = ((dist - stop_dist).max(0.0) / eff_speed)
+                    + if ap.target_station_id.is_some() { 2.0 } else { 0.0 };
 
                 // Hard safety shell so the ship can never clip inside a star or planet surface
                 if let Some(cur_sys) = universe.system(&pilot.system_id) {

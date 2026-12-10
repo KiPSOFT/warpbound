@@ -103,6 +103,7 @@
     "emergency_refuel",
     "start_autopilot",
     "cancel_autopilot",
+    "toggle_autopilot_turbo",
     "accept_mission",
     "deliver_mission",
     "buy_commodity",
@@ -312,6 +313,7 @@
   const btnUndock = document.getElementById("btn-undock");
   const btnMine = document.getElementById("btn-mine");
   const btnScan = document.getElementById("btn-scan");
+  const btnApTurbo = document.getElementById("btn-ap-turbo");
   const btnCancelAp = document.getElementById("btn-cancel-ap");
 
   const rpBar = document.getElementById("route-preview-bar");
@@ -482,7 +484,7 @@
           }
           showNavToast(t("server_comm_err"), true);
         });
-      if (obj.cmd === "start_autopilot" || obj.cmd === "cancel_autopilot") {
+      if (obj.cmd === "start_autopilot" || obj.cmd === "cancel_autopilot" || obj.cmd === "toggle_autopilot_turbo") {
         return sendCommandLocal(obj);
       }
       return { ok: true, message: t("processing") };
@@ -658,12 +660,27 @@
 
     if (state.autopilot) {
       elApBox.classList.remove("hidden");
-      elApStage.textContent = `${I.trApStage(state.autopilot.stage, state.autopilot.stage)}: ${I.trEntity(state.autopilot.target_system_id, state.autopilot.target_name)}`;
+      const turboOn = Boolean(state.autopilot.turbo);
+      const canTurbo = state.autopilot.stage === "Seyir" || state.autopilot.stage === "Hizalanıyor";
+      elApStage.textContent = `${I.trApStage(state.autopilot.stage, state.autopilot.stage)}${turboOn ? " ⚡" : ""}: ${I.trEntity(state.autopilot.target_system_id, state.autopilot.target_name)}`;
       elApEta.textContent = `${Math.ceil(state.autopilot.eta_sec)}s`;
       btnCancelAp.classList.remove("hidden");
+      if (btnApTurbo) {
+        if (canTurbo) {
+          btnApTurbo.classList.remove("hidden");
+          btnApTurbo.classList.toggle("primary", turboOn);
+          btnApTurbo.classList.toggle("accent", !turboOn);
+          btnApTurbo.innerHTML = turboOn
+            ? (isEn() ? `⚡ Turbo: ON <kbd>Shift</kbd>` : `⚡ Turbo: AÇIK <kbd>Shift</kbd>`)
+            : `⚡ Turbo <kbd>Shift</kbd>`;
+        } else {
+          btnApTurbo.classList.add("hidden");
+        }
+      }
     } else {
       elApBox.classList.add("hidden");
       btnCancelAp.classList.add("hidden");
+      if (btnApTurbo) btnApTurbo.classList.add("hidden");
     }
 
     if (state.docked_station_id) {
@@ -1651,7 +1668,7 @@
     ctx.translate(shakeX, shakeY);
 
     // Cinematic Star Trek Subspace Warp Tunnel & Impulse Boost Effect
-    const boostingNow = (keys.ShiftLeft || keys.ShiftRight) && (keys.ArrowUp || keys.KeyW) && !navOpen;
+    const boostingNow = ((keys.ShiftLeft || keys.ShiftRight) && (keys.ArrowUp || keys.KeyW) && !navOpen) || Boolean(state?.autopilot?.turbo);
     if (warp > 0.04 || boostingNow) {
       renderWarpSequence(w, h, cx, cy, warp, frame.warp_stage, boostingNow, frame.time);
     }
@@ -2678,7 +2695,7 @@
     const maxSpeed = Math.max(1, (state && state.max_speed) || 420);
     const speed = Math.max(0, frame.speed || (state && state.speed) || 0);
     const speedRatio = Math.min(1.25, speed / maxSpeed);
-    const boosting = (keys.ShiftLeft || keys.ShiftRight) && (keys.ArrowUp || keys.KeyW) && !navOpen;
+    const boosting = ((keys.ShiftLeft || keys.ShiftRight) && (keys.ArrowUp || keys.KeyW) && !navOpen) || Boolean(state?.autopilot?.turbo);
 
     // --- 1. LEFT DIGITAL INSTRUMENT CLUSTER: Impulse Speedometer + Throttle + Artificial Horizon ---
     if (gaugeFlightCtx) {
@@ -3025,6 +3042,10 @@
       e.preventDefault();
       startScanAction();
     }
+    if ((e.code === "ShiftLeft" || e.code === "ShiftRight") && !e.repeat && state && state.autopilot && (state.autopilot.stage === "Seyir" || state.autopilot.stage === "Hizalanıyor")) {
+      sendCommand({ cmd: "toggle_autopilot_turbo" });
+      refreshState();
+    }
   });
 
   window.addEventListener("keyup", (e) => {
@@ -3173,6 +3194,13 @@
     sendCommand({ cmd: "undock" });
     refreshState();
   };
+
+  if (btnApTurbo) {
+    btnApTurbo.onclick = () => {
+      sendCommand({ cmd: "toggle_autopilot_turbo" });
+      refreshState();
+    };
+  }
 
   btnCancelAp.onclick = () => {
     sendCommand({ cmd: "cancel_autopilot" });
@@ -3497,7 +3525,7 @@
       if (window.YorungeAudio && state) {
         window.YorungeAudio.updateFlight({
           speedRatio: Math.min(1.5, (frame.speed || 0) / Math.max(1, state.max_speed || 420)),
-          boosting: !navOpen && (keys.ShiftLeft || keys.ShiftRight) && (keys.ArrowUp || keys.KeyW),
+          boosting: (!navOpen && (keys.ShiftLeft || keys.ShiftRight) && (keys.ArrowUp || keys.KeyW)) || Boolean(state.autopilot?.turbo),
           miningActive: Boolean(frame.mining_beam),
           warp: frame.warp || 0,
           warpStage: frame.warp_stage || "none",
