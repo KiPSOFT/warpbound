@@ -34,7 +34,8 @@
   const FS_PLANET = `
     precision highp float;
     uniform vec3 uSunDir;
-    uniform int uPlanetType; // 0..19 (20 astrophysical planet archetypes!)
+    uniform vec3 uStarColor;
+    uniform int uPlanetType; // 0..19 (20 astrophysical planet archetypes) + 20 = 3D Star!
     uniform float uTime;
     varying vec3 vObjPos;
     varying vec3 vWorldNorm;
@@ -73,6 +74,23 @@
       vec3 n = normalize(vWorldNorm);
       vec3 l = normalize(uSunDir);
       vec3 v = normalize(vViewDir);
+
+      if (uPlanetType == 20) {
+        // 20. True 3D Self-Luminous Star Sphere (boiling plasma convection + sunspots + fiery corona limb)
+        float g1 = fbm(p * 6.5 + vec3(uTime * 0.08, -uTime * 0.05, uTime * 0.06));
+        float g2 = fbm(p * 13.0 - vec3(uTime * 0.11, uTime * 0.07, -uTime * 0.09));
+        float plasma = clamp(g1 * 0.65 + g2 * 0.35, 0.0, 1.0);
+        float spots = smoothstep(0.22, 0.44, plasma);
+        float ndv = max(0.0, dot(n, v));
+        vec3 deepCol = uStarColor * 0.52;
+        vec3 midCol = mix(uStarColor, vec3(1.0, 0.95, 0.86), 0.32);
+        vec3 hotCol = mix(uStarColor, vec3(1.0, 1.0, 0.96), 0.78);
+        vec3 surf = mix(deepCol, midCol, spots);
+        surf = mix(surf, hotCol, smoothstep(0.54, 0.86, plasma) * (0.45 + 0.55 * ndv));
+        float limb = pow(1.0 - ndv, 2.3);
+        gl_FragColor = vec4(surf + uStarColor * limb * 0.52, 1.0);
+        return;
+      }
 
       float h0 = fbm(p * 4.5);
       float hx = fbm((p + vec3(0.02, 0.0, 0.0)) * 4.5);
@@ -2328,13 +2346,22 @@
       gl.vertexAttribPointer(aPNorm, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.sphereIdx);
 
+      const parseHexRgb = (hex) => {
+        const s = String(hex || "#ffdca8").replace("#", "");
+        if (s.length !== 6) return [1.0, 0.86, 0.66];
+        const n = parseInt(s, 16);
+        if (!Number.isFinite(n)) return [1.0, 0.86, 0.66];
+        return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+      };
+
       const starBody = frame.world3d.bodies.find((b) => b.kind === "star");
       const ringedBodies = [];
       for (const b of frame.world3d.bodies) {
-        if (b.kind !== "planet" && b.kind !== "moon") continue;
+        if (b.kind !== "planet" && b.kind !== "moon" && b.kind !== "star") continue;
+        const isStar = b.kind === "star";
         // True physical lighting direction from the system's actual star to each planet!
         let pSunDir = sunDir;
-        if (starBody && starBody.pos) {
+        if (!isStar && starBody && starBody.pos) {
           const dx = starBody.pos[0] - b.pos[0];
           const dy = starBody.pos[1] - b.pos[1];
           const dz = starBody.pos[2] - b.pos[2];
@@ -2342,12 +2369,15 @@
           pSunDir = [dx / dl, dy / dl, dz / dl];
         }
         gl.uniform3fv(gl.getUniformLocation(this.progPlanet, "uSunDir"), pSunDir);
+        if (isStar) {
+          gl.uniform3fv(gl.getUniformLocation(this.progPlanet, "uStarColor"), parseHexRgb(b.color));
+        }
         gl.uniform3fv(gl.getUniformLocation(this.progPlanet, "uObjPos"), b.pos);
         gl.uniform1f(gl.getUniformLocation(this.progPlanet, "uRadius"), b.radius);
-        gl.uniform1f(gl.getUniformLocation(this.progPlanet, "uSpin"), time * 0.045);
-        gl.uniform1i(gl.getUniformLocation(this.progPlanet, "uPlanetType"), planetTypeFromBody(b));
+        gl.uniform1f(gl.getUniformLocation(this.progPlanet, "uSpin"), time * (isStar ? 0.02 : 0.045));
+        gl.uniform1i(gl.getUniformLocation(this.progPlanet, "uPlanetType"), isStar ? 20 : planetTypeFromBody(b));
         gl.drawElements(gl.TRIANGLES, this.sphereCount, gl.UNSIGNED_SHORT, 0);
-        if (b.rings) ringedBodies.push(b);
+        if (!isStar && b.rings) ringedBodies.push(b);
       }
 
       // 2. Render Hull-Plated, Window-Lit 3D Space Stations

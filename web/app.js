@@ -1506,22 +1506,35 @@
     }
     bgCtx.globalAlpha = 1;
 
-    // Draw background Star/Sun & Anomalies behind 3D planets/stations
+    // Draw soft background Star corona halo behind true 3D WebGL star spheres (bounded so close stars never wash out the screen)
     if (frame.warp_stage !== "transit") {
+      const maxHalo = Math.min(w, h) * 0.42;
       for (const obj of frame.objects) {
         if (obj.type !== "star") continue;
         const x = cx + obj.sx * scale;
         const y = cy + obj.sy * scale;
         const r = Math.max(2, obj.sr * scale);
-        const g = bgCtx.createRadialGradient(x, y, r * 0.15, x, y, r * 2.6);
-        g.addColorStop(0, "#ffffff");
-        g.addColorStop(0.28, obj.color);
-        g.addColorStop(0.6, obj.color2 + "55");
-        g.addColorStop(1, "rgba(0,0,0,0)");
-        bgCtx.fillStyle = g;
-        bgCtx.beginPath();
-        bgCtx.arc(x, y, r * 2.6, 0, Math.PI * 2);
-        bgCtx.fill();
+        if (use3D) {
+          const haloR = Math.min(Math.max(18, r * 1.55), maxHalo);
+          const g = bgCtx.createRadialGradient(x, y, haloR * 0.12, x, y, haloR);
+          g.addColorStop(0, obj.color + "66");
+          g.addColorStop(0.45, obj.color2 + "28");
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          bgCtx.fillStyle = g;
+          bgCtx.beginPath();
+          bgCtx.arc(x, y, haloR, 0, Math.PI * 2);
+          bgCtx.fill();
+        } else {
+          const g = bgCtx.createRadialGradient(x, y, r * 0.15, x, y, r * 2.6);
+          g.addColorStop(0, "#ffffff");
+          g.addColorStop(0.28, obj.color);
+          g.addColorStop(0.6, obj.color2 + "55");
+          g.addColorStop(1, "rgba(0,0,0,0)");
+          bgCtx.fillStyle = g;
+          bgCtx.beginPath();
+          bgCtx.arc(x, y, r * 2.6, 0, Math.PI * 2);
+          bgCtx.fill();
+        }
       }
     }
     bgCtx.restore();
