@@ -1254,7 +1254,7 @@ impl Simulation {
                 && !sys_changed
                 && server_ap_stage == "cruising"
                 && incoming_pos
-                    .map(|sp| self.pilot.pos.dist(sp) > 2500.0)
+                    .map(|sp| self.pilot.pos.dist(sp) > 18000.0)
                     .unwrap_or(false);
             if force_pose
                 || sys_changed

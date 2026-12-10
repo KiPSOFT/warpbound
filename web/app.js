@@ -375,13 +375,14 @@
   }
 
   let lastDynWorldSig = "";
+  let pendingVisibilityResync = false;
   function applyServerSyncPayload(sync, forceNavRedraw = true, fromBackgroundSync = false) {
     if (!sync || !sync.ok) return;
     if (fromBackgroundSync && actionsInFlight > 0) return;
     const prevChatCount = ((mp.lastSync && mp.lastSync.station_chat) || []).length + ((mp.lastSync && mp.lastSync.direct_messages) || []).length;
     mp.lastSync = sync;
     // Only push dynamic_systems / dynamic_stations into WASM & i18n when they actually change
-    // (avoids re-parsing 50+ KB of system JSON & rebuilding asteroids on the main thread every 450ms!).
+    // (avoids re-parsing 50+ KB of system JSON & rebuilding asteroids on the main thread every sync!).
     const dynSys = sync.dynamic_systems || [];
     const dynSt = sync.dynamic_stations || [];
     const dynSig = `${dynSys.map((s) => `${s.id}:${s.map_x}:${s.map_y}:${(s.stations || []).length}:${(s.bodies || []).length}`).join(",")}|${dynSt.map((s) => s.id).join(",")}`;
@@ -393,6 +394,10 @@
       }
     }
     const payload = { ...sync };
+    if (pendingVisibilityResync) {
+      payload.force_pose = true;
+      pendingVisibilityResync = false;
+    }
     if (!dynChanged) {
       delete payload.dynamic_systems;
       delete payload.dynamic_stations;
@@ -3388,7 +3393,7 @@
       }
 
       uiAccum += dt;
-      if (uiAccum >= 0.15) {
+      if (uiAccum >= 0.30) {
         uiAccum = 0;
         const wasScanning = Boolean(state?.exploration?.scan_active);
         refreshState();
@@ -3980,9 +3985,10 @@
           mp.serverAvailable = true;
           await syncWithServer();
           renderCommsTab();
-          setInterval(syncWithServer, 450);
+          setInterval(syncWithServer, 1000);
           document.addEventListener("visibilitychange", () => {
             if (!document.hidden && mp.serverAvailable && mp.token) {
+              pendingVisibilityResync = true;
               syncWithServer();
             }
           });
