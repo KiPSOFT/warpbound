@@ -477,7 +477,7 @@ export async function handleFrontierDiscovery(env, db, baseWorld, { pilotName, p
         .bind(parentSys.id).first().catch(() => null),
     ]);
     if (existingChild) {
-      return { ok: false, skipped: true, reason: `Bu sınır bölgesinden "${existingChild.name}" sistemi zaten keşfedilmiş. Yeni keşif için daha uzak sistemlerdeki sınır sinyallerini çözün!` };
+      return { ok: false, skipped: true, already_discovered: true, reason: `Bu sınır bölgesinden "${existingChild.name}" sistemi zaten keşfedilmiş. Yeni keşif için daha uzak sistemlerdeki sınır sinyallerini çözün!` };
     }
     if (dupProp) {
       return { ok: false, skipped: true, reason: "Bu sınır bölgesi için bekleyen bir sistem keşif taslağı zaten Konsey onayında." };

@@ -3154,7 +3154,8 @@
         const step2Done = Boolean(unlockInfo.unlocked);
         const step3Done = Boolean(targetAnom && scanned.includes(targetAnom.id));
         const hasPendingFront = Boolean(targetAnom && pending.some((pd) => pd.body_id === targetAnom.id || pd.id === `frontier:${targetAnom.id}`));
-        const step4Done = Boolean(step3Done && !hasPendingFront);
+        const hasChildSystem = Boolean(targetSys && spawnedParents.has(targetSys.id));
+        const step4Done = hasChildSystem;
 
         const targetSysDisp = targetSys ? I.trSystem(targetSys.id, targetSys.name) : "Karanlık Kuşak";
         const targetAnomDisp = targetAnom ? I.trBody(targetAnom.id, targetAnom.name) : (isEn() ? "Frontier Warp Signature" : "Sınır Warp İzi");

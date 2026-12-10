@@ -1182,7 +1182,29 @@ export default {
         let total = 0;
         const unlockedNames = [];
         const universeaNotes = [];
+        const keptPending = [];
         for (const pd of exp.pending_data) {
+          const isFrontier = Boolean(pd.frontier_discovery || (pd.id && String(pd.id).startsWith("frontier:")));
+          if (isFrontier) {
+            const parentSysId = pd.parent_system_id || (allBodies[pd.body_id]?.system_id) || "karanlik_kusak";
+            const uRes = await handleFrontierDiscovery(env, db, BASE_WORLD, {
+              pilotName: p.pilot_name,
+              parentSystemId: parentSysId,
+              anomalyId: pd.body_id || pd.id,
+            });
+            if (uRes.ok && uRes.auto_approved) {
+              unlockedNames.push(uRes.system.name);
+            } else if (uRes.ok) {
+              universeaNotes.push(`🌌 Universea "${uRes.system.name}" sistemini çözümledi ve Galaktik Konsey onayına sundu!`);
+            } else if (uRes.skipped && !uRes.already_discovered) {
+              // Keep frontier data on board so pilot can retry delivery when daily limit / pending review clears!
+              keptPending.push(pd);
+              if (uRes.reason) universeaNotes.push(`${uRes.reason} (Veri gemide korundu, sonra tekrar teslim edebilirsiniz.)`);
+              continue;
+            } else if (uRes.reason) {
+              universeaNotes.push(uRes.reason);
+            }
+          }
           const ex = await db.prepare("SELECT first_discoverer FROM shared_discoveries WHERE discovery_id = ?1").bind(pd.id).first();
           const bonus = ex ? 1.0 : 1.5;
           total += Math.round((pd.reward || 200) * bonus);
@@ -1201,32 +1223,16 @@ export default {
                 .bind("discovery", `${p.pilot_name} yeni bir warp rotası açtı: ${pd.name}!`, now).run();
             }
           }
-          const isFrontier = Boolean(pd.frontier_discovery || (pd.id && String(pd.id).startsWith("frontier:")));
-          if (isFrontier) {
-            const parentSysId = pd.parent_system_id || (allBodies[pd.body_id]?.system_id) || "karanlik_kusak";
-            const uRes = await handleFrontierDiscovery(env, db, BASE_WORLD, {
-              pilotName: p.pilot_name,
-              parentSystemId: parentSysId,
-              anomalyId: pd.body_id || pd.id,
-            });
-            if (uRes.ok && uRes.auto_approved) {
-              unlockedNames.push(uRes.system.name);
-            } else if (uRes.ok) {
-              universeaNotes.push(`🌌 Universea "${uRes.system.name}" sistemini çözümledi ve Galaktik Konsey onayına sundu!`);
-            } else if (uRes.reason) {
-              universeaNotes.push(uRes.reason);
-            }
-          }
         }
-        exp.pending_data = [];
+        exp.pending_data = keptPending;
         p.credits += total;
         const extra = [
           unlockedNames.length > 0 ? `Yeni rota/sistem açıldı: ${unlockedNames.join(", ")}!` : "",
           ...universeaNotes,
         ].filter(Boolean).join(" ");
-        msg = extra
-          ? `Keşif verileri teslim edildi (+${total} GPL) — ${extra}`
-          : `Keşif verileri teslim edildi (+${total} GPL)!`;
+        msg = total > 0
+          ? (extra ? `Keşif verileri teslim edildi (+${total} GPL) — ${extra}` : `Keşif verileri teslim edildi (+${total} GPL)!`)
+          : (extra || "Keşif verisi şu an teslim edilemedi ve gemide korundu.");
       } else {
         return jsonResp({ ok: false, error: `Bilinmeyen sunucu komutu: ${cmd}` }, 400);
       }
