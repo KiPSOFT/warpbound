@@ -912,7 +912,7 @@ JSON formatı:
   ).bind(proposal.id, proposal.kind, proposal.title, proposal.summary, proposal.reasoning, proposal.payload_json, proposal.triggered_by, now).run();
 
   if (cfg.auto_approve_systems) {
-    const applied = await applyProposal(env, db, baseWorld, proposal, "Otomatik onaylandı (auto_approve_systems=1)");
+    const applied = await applyProposal(env, db, baseWorld, proposal, "Otomatik onaylandı (auto_approve_systems=1)", { skipMissions: true });
     return { ok: true, auto_approved: true, proposal_id: propId, system: payload, applied, used_ai: Boolean(ai.ok) };
   }
 
@@ -1105,7 +1105,7 @@ JSON formatı:
 }
 
 // --- 4. Apply an Approved Admin Proposal ---
-export async function applyProposal(env, db, baseWorld, proposal, adminNote = "") {
+export async function applyProposal(env, db, baseWorld, proposal, adminNote = "", opts = {}) {
   const now = nowUnix();
   const payload = parseJsonSafe(proposal.payload_json, {});
   const world = await loadDynamicUniverse(db, baseWorld);
@@ -1150,8 +1150,10 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
       .bind("discovery", `🌌 YENİ SİSTEM AÇILDI: ${payload.name} (${payload.distance_ly || 8.5} LY) — İlk Keşfeden: ${payload.discovered_by || "Universea"}!`, now).run();
 
-    // Seed fresh missions involving the newly opened system
-    await generateAutonomousMissions(env, db, baseWorld, `system_opened:${sysId}`).catch(() => {});
+    // Seed fresh missions involving the newly opened system (skipped during interactive player delivery to avoid 2x LLM latency)
+    if (!opts.skipMissions) {
+      await generateAutonomousMissions(env, db, baseWorld, `system_opened:${sysId}`).catch(() => {});
+    }
     effectSummary = `Yeni sistem '${payload.name}' galaksiye açıldı ve warp rotası eklendi.`;
   } else if (proposal.kind === "new_station") {
     const sysId = world.allSystems[payload.system_id] ? payload.system_id : "merkez";

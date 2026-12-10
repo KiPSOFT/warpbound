@@ -353,10 +353,19 @@
   const pendingScanSyncs = new Set();
   let actionsInFlight = 0;
   let deliveringDiscoveries = false;
+  let deliverSafetyTimer = null;
 
   function triggerDeliverDiscoveries() {
     if (deliveringDiscoveries) return;
     deliveringDiscoveries = true;
+    clearTimeout(deliverSafetyTimer);
+    deliverSafetyTimer = setTimeout(() => {
+      if (deliveringDiscoveries) {
+        deliveringDiscoveries = false;
+        syncWithServer();
+        refreshState(true);
+      }
+    }, 35000);
     const btnDel = document.getElementById("btn-deliver-exp");
     if (btnDel) {
       btnDel.disabled = true;
