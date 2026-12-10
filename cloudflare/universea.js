@@ -37,6 +37,13 @@ export async function getUniverseaConfig(db) {
   const rows = await db.prepare("SELECT key, value FROM universea_config").all().catch(() => ({ results: [] }));
   const map = {};
   for (const r of rows.results || []) map[r.key] = r.value;
+  const now = nowUnix();
+  const rawHazards = parseJsonSafe(map.active_hazards_json, []);
+  const activeHazards = Array.isArray(rawHazards)
+    ? rawHazards.filter((h) => h && h.system_id && (!h.expires_unix || Number(h.expires_unix) > now))
+    : [];
+  const rawCommMult = parseJsonSafe(map.commodity_multipliers_json, {});
+  const commMult = rawCommMult && typeof rawCommMult === "object" && !Array.isArray(rawCommMult) ? rawCommMult : {};
   return {
     model: map.model || DEFAULT_UNIVERSEA_MODEL,
     system_prompt: String(map.system_prompt || "").trim(),
@@ -44,6 +51,9 @@ export async function getUniverseaConfig(db) {
     auto_approve_systems: map.auto_approve_systems === "1",
     price_multiplier: Math.max(0.5, Math.min(2.5, parseFloat(map.price_multiplier || "1.0") || 1.0)),
     reward_multiplier: Math.max(0.5, Math.min(3.0, parseFloat(map.reward_multiplier || "1.0") || 1.0)),
+    repair_multiplier: Math.max(0.5, Math.min(2.5, parseFloat(map.repair_multiplier || "1.0") || 1.0)),
+    commodity_multipliers: commMult,
+    active_hazards: activeHazards,
     active_event: parseJsonSafe(map.active_event_json, null),
     last_cron_unix: parseInt(map.last_cron_unix || "0", 10) || 0,
   };
@@ -196,13 +206,28 @@ export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, c
 
   const lines = ["=== CANLI GALAKSİ HAFIZASI (UNIVERSEA BAĞLAMI) ==="];
 
-  // 1. Active Galactic Event
+  // 1. Active Galactic Event, Hazards & Economic Multipliers
   const ev = cfg.active_event;
   if (ev && ev.title && (!ev.expires_unix || ev.expires_unix > now)) {
     const remHrs = ev.expires_unix ? Math.max(0.1, (ev.expires_unix - now) / 3600).toFixed(1) : "?";
     lines.push(`Aktif Galaktik Olay: ${ev.title} (kalan ~${remHrs} sa) — ${ev.summary || ""}`);
   } else {
     lines.push("Aktif Galaktik Olay: Yok");
+  }
+  const commStr = Object.entries(cfg.commodity_multipliers || {})
+    .map(([k, v]) => `${k}:${Number(v).toFixed(2)}x`)
+    .join(", ");
+  lines.push(
+    `Aktif Ekonomi Çarpanları: fiyat=${cfg.price_multiplier.toFixed(2)}x, ödül=${cfg.reward_multiplier.toFixed(2)}x, tamir=${cfg.repair_multiplier.toFixed(2)}x${commStr ? ` | emtia: ${commStr}` : ""}`
+  );
+  if (cfg.active_hazards && cfg.active_hazards.length > 0) {
+    lines.push(
+      `Aktif Sektör Tehlikeleri: ${cfg.active_hazards
+        .map((h) => `${h.system_id}: ${h.label || h.type} (${h.dps} hasar/sn)`)
+        .join(" | ")}`
+    );
+  } else {
+    lines.push("Aktif Sektör Tehlikeleri: Yok (tüm sektörler sakin)");
   }
 
   // 2. Approved Events & Council Decisions
@@ -954,7 +979,8 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 
 ${liveContext}
 
-Yukarıdaki onaylanan olayları, açılan sistemleri ve pilotların aktif/tamamlanan görevlerini dikkate alarak (yakın zamanda onaylanmış aynı tür/konu önerileri tekrar etmeden) Admin onayına sunulmak üzere 2 adet stratejik öneri üret (farklı türlerde olsun: "galactic_event", "economy_balance" veya "new_station").
+Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret (farklı türlerde olsun: "galactic_event", "economy_balance" veya "new_station").
+- Bir sektöre tehlike ("hazard") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat fırsatı da oluştur!
 JSON formatı:
 {
   "proposals": [
@@ -962,10 +988,10 @@ JSON formatı:
       "kind": "galactic_event" | "economy_balance" | "new_station",
       "title": "Kısa başlık",
       "summary": "Oyunculara ve evrene etkisi (1-2 cümle)",
-      "reasoning": "Universea'nın bu öneriyi neden sunduğu (1 cümle)",
+      "reasoning": "Universea'nın bu öneriyi oyuncuların motivasyonunu sıcak tutmak için neden sunduğu (1 cümle)",
       "payload": {
-        // galactic_event ise: { "announcement": "...", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 } }
-        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "announcement": "..." }
+        // galactic_event ise: { "announcement": "...", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "dps": 2.5 } } (hazard opsiyoneldir, dps 1.0-6.0 arası)
+        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "..." }
         // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "..." }
       }
     }
@@ -1195,7 +1221,20 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       started_unix: now,
       expires_unix: now + durHrs * 3600,
     };
-    await setUniverseaConfig(db, { active_event_json: JSON.stringify(evObj) });
+    const evUpdates = { active_event_json: JSON.stringify(evObj) };
+    if (payload.hazard && payload.hazard.system_id && world.allSystems[payload.hazard.system_id]) {
+      const cfgNow = await getUniverseaConfig(db);
+      const keptHazards = (cfgNow.active_hazards || []).filter((h) => h.system_id !== payload.hazard.system_id);
+      keptHazards.push({
+        system_id: payload.hazard.system_id,
+        type: String(payload.hazard.type || "ion_storm").slice(0, 32),
+        label: String(payload.hazard.label || proposal.title).slice(0, 64),
+        dps: Math.max(0.5, Math.min(7.5, Number(payload.hazard.dps) || 2.5)),
+        expires_unix: now + durHrs * 3600,
+      });
+      evUpdates.active_hazards_json = JSON.stringify(keptHazards);
+    }
+    await setUniverseaConfig(db, evUpdates);
     if (payload.commodity_shock && baseWorld.COMMODITIES[payload.commodity_shock.commodity_id]) {
       const delta = Math.max(-60, Math.min(80, Number(payload.commodity_shock.stock_delta) || 0));
       if (delta !== 0) {
@@ -1214,6 +1253,19 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     }
     if (typeof payload.price_multiplier === "number") {
       updates.price_multiplier = Math.max(0.5, Math.min(2.5, payload.price_multiplier)).toFixed(2);
+    }
+    if (typeof payload.repair_multiplier === "number") {
+      updates.repair_multiplier = Math.max(0.5, Math.min(2.5, payload.repair_multiplier)).toFixed(2);
+    }
+    if (payload.commodity_multipliers && typeof payload.commodity_multipliers === "object") {
+      const cfgNow = await getUniverseaConfig(db);
+      const merged = { ...(cfgNow.commodity_multipliers || {}) };
+      for (const [cid, val] of Object.entries(payload.commodity_multipliers)) {
+        if (baseWorld.COMMODITIES[cid] && typeof val === "number" && Number.isFinite(val)) {
+          merged[cid] = Number(Math.max(0.5, Math.min(2.5, val)).toFixed(2));
+        }
+      }
+      updates.commodity_multipliers_json = JSON.stringify(merged);
     }
     if (Object.keys(updates).length > 0) {
       await setUniverseaConfig(db, updates);

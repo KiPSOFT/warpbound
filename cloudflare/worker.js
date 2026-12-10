@@ -196,10 +196,14 @@ async function ensureSeedData(db) {
   }
 }
 
-function marketPrices(cid, stock) {
+function marketPrices(cid, stock, uniCfg = null) {
   const base = (COMMODITIES[cid] && COMMODITIES[cid].base) || 50;
   const ratio = Math.max(0.2, Math.min(2.0, 60.0 / Math.max(5.0, stock)));
-  const buy = Math.max(10, Math.round(base * (0.72 + 0.35 * ratio)));
+  const globalMult = uniCfg && typeof uniCfg.price_multiplier === "number" ? uniCfg.price_multiplier : 1.0;
+  const commMult = uniCfg && uniCfg.commodity_multipliers && typeof uniCfg.commodity_multipliers[cid] === "number"
+    ? uniCfg.commodity_multipliers[cid]
+    : 1.0;
+  const buy = Math.max(10, Math.round(base * (0.72 + 0.35 * ratio) * globalMult * commMult));
   const sell = Math.max(8, Math.round(buy * 0.88));
   return { buy, sell };
 }
@@ -510,6 +514,13 @@ async function buildSyncPayload(db, p, forcePose = false) {
     dynamic_systems: dynWorld.dynamicSystems,
     dynamic_stations: dynWorld.dynamicStations,
     active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
+    active_hazards: uniCfg.active_hazards || [],
+    economy_multipliers: {
+      price: uniCfg.price_multiplier || 1.0,
+      reward: uniCfg.reward_multiplier || 1.0,
+      repair: uniCfg.repair_multiplier || 1.0,
+      commodities: uniCfg.commodity_multipliers || {},
+    },
     exploration: {
       visited_systems: exp.visited_systems || ["merkez"],
       scanned_bodies: exp.scanned_bodies || [],
@@ -985,11 +996,12 @@ export default {
       } else if (cmd === "repair_hull") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "Gövde tamiri için bir istasyona yanaşın." }, 400);
+        const uniCfg = await getUniverseaConfig(db);
         const maxHull = caps.spec.base_hull || 100;
         const curHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? p.hull : maxHull;
         const missing = Math.max(0, maxHull - curHull);
         if (missing < 0.5) return jsonResp({ ok: true, message: "Gövde bütünlüğü zaten %100.", sync: await buildSyncPayload(db, p, false) });
-        const cost = Math.ceil(missing * 4.0);
+        const cost = Math.ceil(missing * 4.0 * (uniCfg.repair_multiplier || 1.0));
         if (p.credits < cost) return jsonResp({ ok: false, error: `Yetersiz kredi! Tamir için ${cost} GPL gerekiyor.` }, 400);
         p.credits -= cost;
         p.hull = maxHull;
@@ -1059,7 +1071,8 @@ export default {
         const amt = Math.max(1, Number(body.amount) || 1);
         const mkRow = await db.prepare("SELECT stock FROM markets WHERE station_id = ?1 AND commodity_id = ?2").bind(st.id, cid).first();
         const stock = mkRow ? mkRow.stock : 60;
-        const { buy, sell } = marketPrices(cid, stock);
+        const uniCfg = await getUniverseaConfig(db);
+        const { buy, sell } = marketPrices(cid, stock, uniCfg);
         if (cmd === "buy_commodity") {
           if (caps.cargoCap - cargoUsed(cargo) < amt) return jsonResp({ ok: false, error: "Ambarda yeterli yer yok." }, 400);
           if (stock < amt) return jsonResp({ ok: false, error: "İstasyon stoğu yetersiz." }, 400);

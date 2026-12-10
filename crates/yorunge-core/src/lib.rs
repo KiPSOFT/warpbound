@@ -36,6 +36,7 @@ pub struct PilotState {
     pub damage_flash: f64,
     pub hazard_warning: Option<String>,
     pub active_event_storm: bool,
+    pub active_hazards: Vec<(String, String, f64)>, // (system_id, label, dps) set by Universea
     pub credits: i64,
     pub cargo: BTreeMap<Commodity, u32>,
     pub active_missions: Vec<Mission>,
@@ -76,6 +77,7 @@ impl PilotState {
             damage_flash: 0.0,
             hazard_warning: None,
             active_event_storm: false,
+            active_hazards: Vec::new(),
             credits: 1200,
             cargo,
             active_missions: vec![starter],
@@ -336,19 +338,33 @@ impl Simulation {
             self.apply_hull_damage(star_dps * dt, String::new());
             return;
         }
-        // Invisible deep-space ion storm / radiation pockets in frontier sectors or during storm galactic events
-        let is_outer = sys_id != "merkez" && sys_id != "kusak" && sys_id != "sinir";
-        if is_outer || self.pilot.active_event_storm {
+        // Universea-driven per-system hazards (ion storms, solar flares, radiation belts)
+        let mut uni_hazard: Option<(String, f64)> = None;
+        for (h_sys, h_label, h_dps) in &self.pilot.active_hazards {
+            if h_sys == &sys_id {
+                uni_hazard = Some((h_label.clone(), *h_dps));
+                break;
+            }
+        }
+        if let Some((h_label, h_dps)) = uni_hazard {
+            let field = (pos.x * 0.00016 + self.time_sec * 0.24).sin()
+                * (pos.z * 0.00016 - self.time_sec * 0.20).cos();
+            // Always show Universea's sector hazard warning; deal damage inside storm cells (> 0.25)
+            self.pilot.hazard_warning = Some(h_label.to_uppercase());
+            if field > 0.25 {
+                self.apply_hull_damage(h_dps.clamp(0.5, 7.5) * dt, String::new());
+            }
+            return;
+        }
+        if near_anom_dps > 0.0 {
+            self.pilot.hazard_warning = Some("ANOMALİ RADYASYONU".into());
+            self.apply_hull_damage(near_anom_dps * dt, String::new());
+        } else if self.pilot.active_event_storm {
             let field = (pos.x * 0.00018 + self.time_sec * 0.22).sin()
                 * (pos.z * 0.00018 - self.time_sec * 0.19).cos();
-            let ion_dps = if field > 0.68 {
-                if self.pilot.active_event_storm { 3.6 } else { 2.4 }
-            } else {
-                near_anom_dps
-            };
-            if ion_dps > 0.0 {
-                self.pilot.hazard_warning = Some("İYON FIRTINASI / RADYASYON".into());
-                self.apply_hull_damage(ion_dps * dt, String::new());
+            if field > 0.65 {
+                self.pilot.hazard_warning = Some("İYON FIRTINASI".into());
+                self.apply_hull_damage(2.8 * dt, String::new());
             }
         }
     }
@@ -1279,6 +1295,16 @@ impl Simulation {
             }
             if let Some(h) = p.get("hull").and_then(|v| v.as_f64()) {
                 self.pilot.hull = h.clamp(0.0, self.pilot.ship.max_hull());
+            }
+            if let Some(hz_arr) = data.get("active_hazards").and_then(|v| v.as_arr()) {
+                self.pilot.active_hazards.clear();
+                for h in hz_arr {
+                    if let Some(h_sys) = h.get("system_id").and_then(|v| v.as_str()) {
+                        let label = h.get("label").and_then(|v| v.as_str()).unwrap_or("SEKTÖR TEHLİKESİ").to_string();
+                        let dps = h.get("dps").and_then(|v| v.as_f64()).unwrap_or(2.5).clamp(0.5, 7.5);
+                        self.pilot.active_hazards.push((h_sys.to_string(), label, dps));
+                    }
+                }
             }
             if let Some(ev) = data.get("active_event") {
                 let ev_txt = format!(

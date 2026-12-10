@@ -1132,13 +1132,19 @@
       const dockedSt = curSys?.stations.find((s) => s.id === state.docked_station_id);
       const stLabel = dockedSt ? I.trStation(dockedSt.id, dockedSt.name) : t("tag_station");
       tradeLabel.textContent = isEn() ? `${stLabel} Market` : `${stLabel} Pazarı`;
+      const ecoMult = (mp.lastSync && mp.lastSync.economy_multipliers) || {};
+      const globalP = typeof ecoMult.price === "number" ? ecoMult.price : 1.0;
+      const commMap = ecoMult.commodities || {};
       for (const item of state.market) {
+        const cMult = typeof commMap[item.id] === "number" ? commMap[item.id] : 1.0;
+        const dispBuy = Math.max(10, Math.round(item.buy_price * globalP * cMult));
+        const dispSell = Math.max(8, Math.round(dispBuy * 0.88));
         const row = document.createElement("div");
         row.className = "list-item";
         row.innerHTML = `
           <div class="info">
             <span class="name">${escapeHtml(I.trCommodity(item.id, item.name))} <span class="meta">(${isEn() ? "Stock" : "Stok"}: ${item.stock}t · ${isEn() ? "Owned" : "Sizde"}: ${item.owned}t)</span></span>
-            <span class="meta">${isEn() ? "Buy" : "Alış"}: ${fmtNum(item.buy_price)} ${t("unit_cr")} · ${isEn() ? "Sell" : "Satış"}: ${fmtNum(item.sell_price)} ${t("unit_cr")}</span>
+            <span class="meta">${isEn() ? "Buy" : "Alış"}: ${fmtNum(dispBuy)} ${t("unit_cr")} · ${isEn() ? "Sell" : "Satış"}: ${fmtNum(dispSell)} ${t("unit_cr")}</span>
           </div>
           <div class="actions">
             <button class="hud-btn btn-sm" data-buy="${item.id}" data-amt="1">+1 ${t("btn_buy")}</button>
@@ -1282,7 +1288,8 @@
       const maxH = Math.max(1, state.max_hull || 100);
       const curH = typeof state.hull === "number" ? state.hull : maxH;
       const missingH = Math.max(0, maxH - curH);
-      const repCost = Math.ceil(missingH * 4.0);
+      const repMult = (mp.lastSync && mp.lastSync.economy_multipliers && mp.lastSync.economy_multipliers.repair) || 1.0;
+      const repCost = Math.ceil(missingH * 4.0 * repMult);
       repCur.textContent = `${Math.round(curH)} / ${Math.round(maxH)}`;
       if (repCostEl) repCostEl.textContent = `${fmtNum(repCost)} ${t("unit_cr")}`;
       if (state.docked_station_id) {
