@@ -13,6 +13,9 @@ import {
   handleFrontierDiscovery,
   runUniverseaDirectorCycle,
   applyProposal,
+  getUniverseaChatHistory,
+  clearUniverseaChatHistory,
+  chatWithUniversea,
 } from "./universea.js";
 
 const nowUnix = () => Math.floor(Date.now() / 1000);
@@ -123,6 +126,22 @@ const ADMIN_HTML = `<!DOCTYPE html>
     .log-row { font-size: 12px; padding: 7px 0; border-bottom: 1px solid #1b2a44; display: flex; justify-content: space-between; gap: 12px; }
     .log-row:last-child { border-bottom: none; }
     .muted { color: var(--muted); }
+    .chat-box { display: flex; flex-direction: column; gap: 12px; }
+    .chat-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .chat-chip { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: #13223a; border: 1px solid var(--border); color: var(--cyan); cursor: pointer; }
+    .chat-chip:hover { background: #1b2f50; }
+    .chat-messages {
+      background: #080f1d; border: 1px solid #1d2d4a; border-radius: 10px;
+      padding: 14px; min-height: 220px; max-height: 440px; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .chat-msg { max-width: 84%; padding: 10px 14px; border-radius: 12px; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+    .chat-msg.user { align-self: flex-end; background: #153447; border: 1px solid rgba(79,209,197,0.4); color: #e6fffa; }
+    .chat-msg.assistant { align-self: flex-start; background: #151e34; border: 1px solid rgba(183,148,244,0.35); color: var(--text); }
+    .chat-msg.thinking { opacity: 0.75; font-style: italic; color: var(--purple); }
+    .chat-meta { font-size: 11px; color: var(--muted); margin-bottom: 4px; display: flex; gap: 8px; justify-content: space-between; }
+    .chat-input-row { display: flex; gap: 10px; align-items: flex-end; }
+    .chat-input-row textarea { min-height: 52px; max-height: 140px; font-family: inherit; font-size: 13.5px; flex: 1; }
   </style>
 </head>
 <body>
@@ -172,6 +191,27 @@ const ADMIN_HTML = `<!DOCTYPE html>
       <div style="display:flex; gap:10px; flex-wrap:wrap;">
         <input id="sys-notice-input" type="text" placeholder="Örn: Bakım tamamlandı, yeni filo dengeleme yaması yayında!" style="flex:1; min-width:260px;" />
         <button class="btn-amber" id="btn-post-sys-notice">Yayınla</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>
+        <span>💬 Universea ile Sohbet (Canlı Galaksi Hafızalı)</span>
+        <button id="btn-chat-clear" style="padding:5px 10px; font-size:12px;">🗑️ Sohbeti Temizle</button>
+      </h2>
+      <div class="chat-box">
+        <div class="chat-chips">
+          <button type="button" class="chat-chip" data-chat-prompt="Galaksinin şu anki durumu nedir? Pilotlar, ekonomi ve sistemler hakkında kısa özet ver.">Galaksi özeti</button>
+          <button type="button" class="chat-chip" data-chat-prompt="Pilotların motivasyonunu yüksek tutmak için sıradaki galaktik olay veya tehlike ne olmalı?">Sıradaki olay fikri</button>
+          <button type="button" class="chat-chip" data-chat-prompt="Mevcut ticaret fiyatları, görev ödülleri ve yakıt/tamir dengesi nasıl görünüyor?">Ekonomi dengesi</button>
+        </div>
+        <div id="chat-messages" class="chat-messages">
+          <div class="muted">Universea ile sohbet başlatmak için aşağıya bir mesaj yazın.</div>
+        </div>
+        <div class="chat-input-row">
+          <textarea id="chat-input" placeholder="Universea'ya yazın... (Gönder: Enter · Yeni satır: Shift+Enter)"></textarea>
+          <button class="btn-purple" id="btn-chat-send" style="height:52px; min-width:110px;">Gönder ↗</button>
+        </div>
       </div>
     </div>
 
@@ -359,6 +399,62 @@ const ADMIN_JS = `(() => {
         '</div><div class="muted" style="white-space:nowrap;">' + fmtTime(l.ts_unix) + '</div></div>'
       ).join("");
     }
+
+    lastChatHistory = d.chat_history || [];
+    renderChatMessages(lastChatHistory);
+  }
+
+  let chatSending = false;
+  function renderChatMessages(msgs, pendingUserText = "") {
+    const box = $("chat-messages");
+    if (!box) return;
+    if ((!msgs || msgs.length === 0) && !pendingUserText) {
+      box.innerHTML = '<div class="muted">Universea ile sohbet başlatmak için aşağıya bir mesaj yazın. (Canlı pilot, görev, sistem, tehlike ve fiyat verilerini otomatik bilir.)</div>';
+      return;
+    }
+    let html = (msgs || []).map((m) => {
+      const isAsst = m.role === "assistant";
+      const who = isAsst ? ("🌌 UNIVERSEA" + (m.model ? " (" + esc(m.model) + ")" : "")) : "👤 Konsey Admin";
+      return '<div class="chat-msg ' + (isAsst ? "assistant" : "user") + '">' +
+        '<div class="chat-meta"><strong>' + who + '</strong><span>' + fmtTime(m.ts_unix) + '</span></div>' +
+        '<div>' + esc(m.content) + '</div>' +
+      '</div>';
+    }).join("");
+    if (pendingUserText) {
+      html += '<div class="chat-msg user"><div class="chat-meta"><strong>👤 Konsey Admin</strong><span>Şimdi</span></div><div>' + esc(pendingUserText) + '</div></div>';
+      html += '<div class="chat-msg assistant thinking">🌌 UNIVERSEA galaksi hafızasını okuyup yanıt hazırlıyor...</div>';
+    }
+    box.innerHTML = html;
+    box.scrollTop = box.scrollHeight;
+  }
+
+  let lastChatHistory = [];
+  async function sendChatMessage(overrideText) {
+    if (chatSending) return;
+    const inp = $("chat-input");
+    const text = (typeof overrideText === "string" ? overrideText : inp.value).trim();
+    if (!text) return;
+    chatSending = true;
+    const btn = $("btn-chat-send");
+    btn.disabled = true;
+    inp.value = "";
+    renderChatMessages(lastChatHistory, text);
+    try {
+      const res = await api("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({ message: text }),
+      });
+      lastChatHistory = res.messages || [];
+      renderChatMessages(lastChatHistory);
+    } catch (e) {
+      renderChatMessages(lastChatHistory);
+      inp.value = text;
+      toast(e.message, true);
+    } finally {
+      chatSending = false;
+      btn.disabled = false;
+      inp.focus();
+    }
   }
 
   $("btn-login").onclick = async () => {
@@ -430,6 +526,25 @@ const ADMIN_JS = `(() => {
     } catch (e) { toast(e.message, true); }
   };
 
+  $("btn-chat-send").onclick = () => sendChatMessage();
+  $("chat-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendChatMessage();
+    }
+  });
+  document.querySelectorAll(".chat-chip[data-chat-prompt]").forEach((chip) => {
+    chip.addEventListener("click", () => sendChatMessage(chip.dataset.chatPrompt));
+  });
+  $("btn-chat-clear").onclick = async () => {
+    try {
+      await api("/api/chat/clear", { method: "POST", body: "{}" });
+      lastChatHistory = [];
+      renderChatMessages([]);
+      toast("Universea sohbet geçmişi temizlendi.");
+    } catch (e) { toast(e.message, true); }
+  };
+
   $("proposals-list").addEventListener("click", async (e) => {
     const btn = e.target.closest("button[data-decide]");
     if (!btn) return;
@@ -492,13 +607,14 @@ export default {
     const db = env.DB;
 
     if (request.method === "GET" && path === "/api/overview") {
-      const [cfg, dynWorld, propRes, logRes, pilotStats, mCnt] = await Promise.all([
+      const [cfg, dynWorld, propRes, logRes, pilotStats, mCnt, chatHistory] = await Promise.all([
         getUniverseaConfig(db),
         loadDynamicUniverse(db, BASE_WORLD),
         db.prepare("SELECT * FROM universea_proposals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_unix DESC LIMIT 50").all().catch(() => ({ results: [] })),
         db.prepare("SELECT * FROM universea_logs ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
         db.prepare("SELECT COUNT(*) as cnt, AVG(credits) as avg_cr FROM pilots").first().catch(() => ({ cnt: 0, avg_cr: 0 })),
         db.prepare("SELECT COUNT(*) as cnt FROM board_missions").first().catch(() => ({ cnt: 0 })),
+        getUniverseaChatHistory(db, 40),
       ]);
       return jsonResp({
         ok: true,
@@ -516,7 +632,13 @@ export default {
         dynamic_systems: dynWorld.dynamicSystems,
         dynamic_stations: dynWorld.dynamicStations,
         logs: logRes.results || [],
+        chat_history: chatHistory,
       });
+    }
+
+    if (request.method === "GET" && path === "/api/chat") {
+      const chatHistory = await getUniverseaChatHistory(db, 40);
+      return jsonResp({ ok: true, messages: chatHistory });
     }
 
     if (request.method === "POST") {
@@ -568,6 +690,17 @@ export default {
         }
         const res = await runUniverseaDirectorCycle(env, db, BASE_WORLD, "admin_manual");
         return jsonResp({ ok: true, action: "director", result: res });
+      }
+
+      if (path === "/api/chat") {
+        const res = await chatWithUniversea(env, db, BASE_WORLD, body.message);
+        if (!res.ok) return jsonResp({ ok: false, error: res.error || "Sohbet hatası" }, 400);
+        return jsonResp(res);
+      }
+
+      if (path === "/api/chat/clear") {
+        await clearUniverseaChatHistory(db);
+        return jsonResp({ ok: true });
       }
 
       if (path === "/api/decide") {

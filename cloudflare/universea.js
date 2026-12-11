@@ -1282,3 +1282,107 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
 
   return { ok: true, effect: effectSummary };
 }
+
+// --- 5. Admin Console Interactive Chat with Universea ---
+export async function ensureUniverseaChatTable(db) {
+  await db.prepare(
+    "CREATE TABLE IF NOT EXISTS universea_chat (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT NOT NULL, content TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', ts_unix INTEGER NOT NULL DEFAULT 0)"
+  ).run().catch(() => {});
+}
+
+export async function getUniverseaChatHistory(db, limit = 40) {
+  await ensureUniverseaChatTable(db);
+  const res = await db.prepare(
+    "SELECT id, role, content, model, ts_unix FROM universea_chat ORDER BY id DESC LIMIT ?1"
+  ).bind(Math.max(1, Math.min(100, limit))).all().catch(() => ({ results: [] }));
+  return (res.results || []).reverse();
+}
+
+export async function clearUniverseaChatHistory(db) {
+  await ensureUniverseaChatTable(db);
+  await db.prepare("DELETE FROM universea_chat").run();
+}
+
+export async function chatWithUniversea(env, db, baseWorld, userMessage) {
+  const text = String(userMessage || "").trim().slice(0, 2000);
+  if (!text) return { ok: false, error: "Mesaj boş olamaz." };
+
+  await ensureUniverseaChatTable(db);
+  const now = nowUnix();
+  const cfg = await getUniverseaConfig(db);
+  const apiKey = env && env.OPENROUTER_API_KEY ? String(env.OPENROUTER_API_KEY).trim() : "";
+  if (!apiKey) {
+    return { ok: false, error: "OPENROUTER_API_KEY tanımlı değil; Universea sohbeti için OpenRouter API anahtarı gerekli." };
+  }
+  const sysPrompt = String(cfg.system_prompt || "").trim();
+  if (!sysPrompt) {
+    return { ok: false, error: "system_prompt veritabanında (universea_config) tanımlı değil. Aşağıdaki ayarlardan bir prompt kaydedin." };
+  }
+
+  const [history, liveContext] = await Promise.all([
+    getUniverseaChatHistory(db, 16),
+    buildUniverseaLiveContext(db, baseWorld, null, cfg),
+  ]);
+
+  const messages = [
+    {
+      role: "system",
+      content: `${sysPrompt}\n\n[Admin Konsolu sohbet modu: düz metin yanıt ver, JSON formatı zorunlu değil.]\n\n${liveContext}`,
+    },
+    ...history.map((m) => ({
+      role: m.role === "assistant" ? "assistant" : "user",
+      content: String(m.content || ""),
+    })),
+    { role: "user", content: text },
+  ];
+
+  try {
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+        "HTTP-Referer": "https://warpbound.newkipsoftware.workers.dev",
+        "X-Title": "WARPBOUND - Universea Council Chat",
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        temperature: 0.75,
+        messages,
+      }),
+    });
+    const rawText = await res.text();
+    if (!res.ok) {
+      const errMsg = `OpenRouter HTTP ${res.status}: ${rawText.slice(0, 240)}`;
+      await db.prepare(
+        "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+      ).bind("admin_chat", cfg.model, text.slice(0, 240), "", errMsg, now).run().catch(() => {});
+      return { ok: false, error: errMsg };
+    }
+    const parsed = parseJsonSafe(rawText, null);
+    const reply = String(parsed?.choices?.[0]?.message?.content || "").trim();
+    if (!reply) {
+      return { ok: false, error: "Universea boş yanıt döndürdü." };
+    }
+
+    const replyTs = nowUnix();
+    await db.prepare(
+      "INSERT INTO universea_chat (role, content, model, ts_unix) VALUES (?1,?2,?3,?4)"
+    ).bind("user", text, "", now).run();
+    await db.prepare(
+      "INSERT INTO universea_chat (role, content, model, ts_unix) VALUES (?1,?2,?3,?4)"
+    ).bind("assistant", reply, cfg.model, replyTs).run();
+    await db.prepare(
+      "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,1,'',?5)"
+    ).bind("admin_chat", cfg.model, text.slice(0, 240), reply.slice(0, 320), replyTs).run().catch(() => {});
+
+    const updated = await getUniverseaChatHistory(db, 40);
+    return { ok: true, reply, model: cfg.model, messages: updated };
+  } catch (err) {
+    const errMsg = String(err && err.message ? err.message : err);
+    await db.prepare(
+      "INSERT INTO universea_logs (trigger_name, model, prompt_summary, result_summary, ok, error_text, ts_unix) VALUES (?1,?2,?3,?4,0,?5,?6)"
+    ).bind("admin_chat", cfg.model, text.slice(0, 240), "", errMsg.slice(0, 240), now).run().catch(() => {});
+    return { ok: false, error: errMsg };
+  }
+}
