@@ -1846,6 +1846,7 @@
     if (frame.combat_fx && frame.warp_stage !== "transit") {
       const cfx = frame.combat_fx;
       for (const r of cfx.raiders || []) {
+        if (r.occluded) continue;
         const rx = cx + r.sx * scale;
         const ry = cy + r.sy * scale;
         const margin = 46;

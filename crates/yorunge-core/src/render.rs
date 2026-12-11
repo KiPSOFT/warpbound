@@ -60,6 +60,30 @@ pub struct CombatRenderData<'a> {
     pub explosion_progress: f64,
 }
 
+fn is_occluded_by_body(origin: Vec3, target: Vec3, bodies: &[crate::universe::CelestialBody]) -> bool {
+    let seg = target.sub(origin);
+    let seg_len = seg.len();
+    if seg_len < 1.0 {
+        return false;
+    }
+    let dir = seg.scale(1.0 / seg_len);
+    for b in bodies {
+        if !matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon) {
+            continue;
+        }
+        let to_b = b.pos.sub(origin);
+        let proj = to_b.dot(dir);
+        if proj <= 0.0 || proj >= seg_len {
+            continue;
+        }
+        let closest = origin.add(dir.scale(proj));
+        if closest.sub(b.pos).len() < b.radius * 0.98 {
+            return true;
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_render_frame_json(
     stars: &[StarPoint],
@@ -421,12 +445,12 @@ pub fn build_render_frame_json(
         }
     }
 
-    // Remote Ships (NPCs & other players) with screen-space velocity vector for proper nose-first orientation!
+    // Remote Ships (NPCs, Kragor raiders & other players) — skip 2D overlay if occluded behind a planet/star!
     for rs in remote_ships {
         let rel = rs.pos.sub(ship_pos);
         let dist = rel.len();
         let max_dist = if rs.kind == "player" { 45000.0 } else { 18000.0 };
-        if dist > max_dist {
+        if dist > max_dist || is_occluded_by_body(ship_pos, rs.pos, &system.bodies) {
             continue;
         }
         let loc = basis.world_to_local(rel);
@@ -631,6 +655,7 @@ pub fn build_render_frame_json(
         let dist = rel.len();
         let loc = basis.world_to_local(rel);
         let in_front = loc.z > 5.0;
+        let occluded = is_occluded_by_body(ship_pos, r.pos, &system.bodies);
         let (sx, sy) = if in_front {
             (loc.x / loc.z, -loc.y / loc.z)
         } else {
@@ -638,7 +663,7 @@ pub fn build_render_frame_json(
             (ang.cos() * 1.4, ang.sin() * 0.9)
         };
         out.push_str(&format!(
-            "{{\"id\":{},\"name\":{},\"sx\":{:.4},\"sy\":{:.4},\"dist\":{:.0},\"hp\":{:.0},\"max_hp\":{:.0},\"in_front\":{},\"locked\":{},\"in_range\":{},\"hit\":{:.2}}}",
+            "{{\"id\":{},\"name\":{},\"sx\":{:.4},\"sy\":{:.4},\"dist\":{:.0},\"hp\":{:.0},\"max_hp\":{:.0},\"in_front\":{},\"occluded\":{},\"locked\":{},\"in_range\":{},\"hit\":{:.2}}}",
             escape_json(r.id),
             escape_json(r.name),
             sx,
@@ -647,6 +672,7 @@ pub fn build_render_frame_json(
             r.hp,
             r.max_hp,
             if in_front { "true" } else { "false" },
+            if occluded { "true" } else { "false" },
             if r.locked { "true" } else { "false" },
             if r.in_range { "true" } else { "false" },
             r.hit_flash
