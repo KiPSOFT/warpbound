@@ -2065,7 +2065,7 @@
           [0.165, 0.165, tz + 0.18, darkSteel],
         ], 28, darkSteel);
       }
-    } else {
+    } else if (shipId === "kesif") {
       // HORIZON K-7 (Ufuk K-7) — 48-Segment Constitution/Sovereign Starfleet Explorer (matches ship-kesif.png 1-to-1!)
       // 1. Wide sleek multi-tiered circular Primary Saucer Section (zero sawteeth, low-profile bridge dome!)
       mb.addOffsetLatheY(0, 0.46, [
@@ -2133,6 +2133,71 @@
         );
         addWarpGrilleStrip(nx + side * 0.072, nx + side * 0.088, ny + 0.004, 0.026, -1.06, -0.02, side);
         addWarpGrilleStrip(nx - side * 0.072, nx - side * 0.088, ny + 0.004, 0.022, -1.04, -0.04, -side);
+      }
+    } else if (shipId === "kragor") {
+      // Klingon Bird-of-Prey inspired Kragor Raider: dark olive armored hull, swept-down predator wings, forward cobra neck, crimson core & green wingtip disruptors!
+      const kGreen = [0.22, 0.33, 0.23, 0.0];
+      const kDark = [0.12, 0.18, 0.14, 0.0];
+      const kArmor = [0.32, 0.40, 0.29, 0.0];
+      const redGlow = [1.0, 0.20, 0.14, 0.96];
+      const greenGlow = [0.20, 1.0, 0.36, 0.96];
+
+      // 1. Main Armored Aft Engineering Hull
+      mb.addPrism(
+        [-0.36, -0.14, -0.92], [0.36, -0.14, -0.92], [0.28, 0.18, -0.92], [-0.28, 0.18, -0.92],
+        [-0.44, -0.16, 0.18],  [0.44, -0.16, 0.18],  [0.34, 0.22, 0.18],  [-0.34, 0.22, 0.18],
+        kGreen
+      );
+      // Dorsal Armored Spine & Ridges
+      mb.addPrism(
+        [-0.14, 0.16, -0.82], [0.14, 0.16, -0.82], [0.09, 0.30, -0.78], [-0.09, 0.30, -0.78],
+        [-0.18, 0.20, 0.16],  [0.18, 0.20, 0.16],  [0.12, 0.32, 0.12],  [-0.12, 0.32, 0.12],
+        kArmor
+      );
+      // Aft Glowing Red Impulse Thruster Bar
+      mb.addShipBox(0, 0.02, -0.95, 0.52, 0.14, 0.06, redGlow);
+      mb.addShipBox(0, 0.02, -0.91, 0.62, 0.20, 0.05, kDark);
+
+      // 2. Long Forward Predator Neck
+      mb.addPrism(
+        [-0.16, -0.07, 0.14], [0.16, -0.07, 0.14], [0.12, 0.13, 0.14], [-0.12, 0.13, 0.14],
+        [-0.10, -0.06, 1.06], [0.10, -0.06, 1.06], [0.08, 0.08, 1.06], [-0.08, 0.08, 1.06],
+        kDark
+      );
+      // Armored Neck Rib Plates
+      for (let z = 0.34; z <= 0.88; z += 0.26) {
+        mb.addShipBox(0, 0.08, z, 0.24, 0.06, 0.10, kArmor);
+      }
+
+      // 3. Bulbous Cobra / Bird-of-Prey Command Bridge Head
+      mb.addPrism(
+        [-0.24, -0.10, 0.98], [0.24, -0.10, 0.98], [0.20, 0.14, 0.98], [-0.20, 0.14, 0.98],
+        [-0.16, -0.08, 1.46], [0.16, -0.08, 1.46], [0.12, 0.09, 1.46], [-0.12, 0.09, 1.46],
+        kGreen
+      );
+      // Glowing Crimson Forward Torpedo Launcher & Bridge Visor
+      mb.addShipBox(0, -0.02, 1.48, 0.14, 0.07, 0.04, redGlow);
+      mb.addShipBox(0, 0.11, 1.24, 0.26, 0.045, 0.12, redGlow);
+
+      // 4. Swept-Down Predator Bird-of-Prey Wings (Attack Stance) + Wingtip Disruptor Cannons
+      for (const side of [-1, 1]) {
+        // Inner armored wing section
+        mb.addPrism(
+          [side * 0.36, -0.08, -0.62], [side * 0.98, -0.18, -0.34], [side * 0.98, -0.10, -0.34], [side * 0.36, 0.08, -0.62],
+          [side * 0.38, -0.08, 0.12],  [side * 0.98, -0.18, 0.22],  [side * 0.98, -0.10, 0.22],  [side * 0.38, 0.08, 0.12],
+          kGreen
+        );
+        // Outer sharply angled-down wing blade
+        mb.addPrism(
+          [side * 0.96, -0.18, -0.34], [side * 1.66, -0.44, -0.06], [side * 1.66, -0.37, -0.06], [side * 0.96, -0.10, -0.34],
+          [side * 0.96, -0.18, 0.22],  [side * 1.64, -0.44, 0.36],  [side * 1.64, -0.37, 0.36],  [side * 0.96, -0.10, 0.22],
+          kArmor
+        );
+        // Crimson War-Stripe Decal along Wing
+        mb.addShipBox(side * 1.15, -0.22, -0.02, 0.36, 0.03, 0.16, redGlow);
+        // Wingtip Heavy Disruptor Cannon Barrel + Glowing Emerald Emitter Tip
+        mb.addShipBox(side * 1.66, -0.40, 0.42, 0.075, 0.075, 0.72, kDark);
+        mb.addShipBox(side * 1.66, -0.40, 0.80, 0.09, 0.09, 0.14, greenGlow);
       }
     }
 
@@ -2227,6 +2292,7 @@
         yuk_gemisi: buildShipMesh(gl, "yuk_gemisi"),
         madenci: buildShipMesh(gl, "madenci"),
         kesif: buildShipMesh(gl, "kesif"),
+        kragor: buildShipMesh(gl, "kragor"),
       };
 
       this.ready = true;
@@ -2460,9 +2526,9 @@
         }
 
         for (const rs of worldShips) {
-          const rsid = rs.kind === "npc" ? "yuk_gemisi" : shipIdFromName(rs.ship_name);
+          const rsid = rs.kind === "kragor" ? "kragor" : rs.kind === "npc" ? "yuk_gemisi" : shipIdFromName(rs.ship_name);
           const mesh = this.shipMeshes[rsid] || this.shipMeshes.mekik;
-          const sc = rsid === "yuk_gemisi" ? 20.0 : rsid === "kesif" ? 19.0 : rsid === "madenci" ? 17.5 : 16.0;
+          const sc = rsid === "kragor" ? 26.0 : rsid === "yuk_gemisi" ? 20.0 : rsid === "kesif" ? 19.0 : rsid === "madenci" ? 17.5 : 16.0;
           // Build orthonormal 3D ship basis from its true flight direction vector!
           let fx = (rs.dir && rs.dir[0]) || 0;
           let fy = (rs.dir && rs.dir[1]) || 0;

@@ -113,6 +113,7 @@
     "complete_scan",
     "deliver_discoveries",
     "mine_ore",
+    "claim_bounty",
   ]);
 
   // Input state
@@ -129,6 +130,7 @@
     KeyE: false,
     ShiftLeft: false,
     ShiftRight: false,
+    KeyX: false,
   };
   const touchThrust = { fwd: 0, strafe: 0 };
   let mouseSteerX = 0;
@@ -313,6 +315,8 @@
   const btnUndock = document.getElementById("btn-undock");
   const btnMine = document.getElementById("btn-mine");
   const btnScan = document.getElementById("btn-scan");
+  const btnFireLaser = document.getElementById("btn-fire-laser");
+  const btnAutoLock = document.getElementById("btn-auto-lock");
   const btnApTurbo = document.getElementById("btn-ap-turbo");
   const btnCancelAp = document.getElementById("btn-cancel-ap");
 
@@ -658,6 +662,44 @@
       btnScan.classList.add("hidden");
     }
 
+    if (state.combat && Array.isArray(state.combat.pending_bounties) && state.combat.pending_bounties.length > 0) {
+      const bounties = state.combat.pending_bounties.slice();
+      sendCommandLocal({ cmd: "ack_bounties" });
+      for (const b of bounties) {
+        if (mp.serverAvailable && mp.token) {
+          sendCommand({ cmd: "claim_bounty", raider_id: b.id, raider_name: b.name, bounty: b.bounty });
+        }
+        showNavToast(`💥 ${b.name} yok edildi! (+${b.bounty} GPL)`, false);
+      }
+    }
+
+    if (btnFireLaser && btnAutoLock) {
+      const c = state.combat;
+      const showCombat = Boolean(!state.docked_station_id && c && c.nearby_raiders > 0);
+      if (showCombat) {
+        btnFireLaser.classList.remove("hidden");
+        btnAutoLock.classList.remove("hidden");
+        if (c.locked) {
+          const hpPct = Math.max(0, Math.round((c.locked.hp / Math.max(1, c.locked.max_hp)) * 100));
+          btnFireLaser.innerHTML = c.locked.in_range
+            ? `⚡ Ateş Et: ${c.locked.name.split(" ")[0]} (%${hpPct}) <kbd>X</kbd>`
+            : `⚡ Menzil Dışı (${(c.locked.dist / 1000).toFixed(1)} km) <kbd>X</kbd>`;
+          btnFireLaser.disabled = !c.locked.in_range;
+        } else {
+          btnFireLaser.innerHTML = `⚡ Lazer Ateşle <kbd>X</kbd>`;
+          btnFireLaser.disabled = true;
+        }
+        btnAutoLock.innerHTML = c.auto_lock
+          ? `🎯 Oto-Kilit: AÇIK <kbd>R</kbd>`
+          : `🎯 Oto-Kilit: KAPALI <kbd>R</kbd>`;
+        btnAutoLock.classList.toggle("primary", Boolean(c.auto_lock));
+        btnAutoLock.classList.toggle("accent", !c.auto_lock);
+      } else {
+        btnFireLaser.classList.add("hidden");
+        btnAutoLock.classList.add("hidden");
+      }
+    }
+
     if (state.autopilot) {
       elApBox.classList.remove("hidden");
       const turboOn = Boolean(state.autopilot.turbo);
@@ -665,7 +707,21 @@
       elApStage.textContent = `${I.trApStage(state.autopilot.stage, state.autopilot.stage)}${turboOn ? " ⚡" : ""}: ${I.trEntity(state.autopilot.target_system_id, state.autopilot.target_name)}`;
       elApEta.textContent = `${Math.ceil(state.autopilot.eta_sec)}s`;
       btnCancelAp.classList.remove("hidden");
-      if (btnApTurbo) {
+      if (btnFireLaser) {
+    btnFireLaser.onclick = () => {
+      const r = sendCommandLocal({ cmd: "fire_weapon" });
+      if (!r.ok && r.error) showNavToast(r.error, true);
+      refreshState();
+    };
+  }
+  if (btnAutoLock) {
+    btnAutoLock.onclick = () => {
+      const r = sendCommandLocal({ cmd: "toggle_auto_lock" });
+      if (r.message) showNavToast(r.message, false);
+      refreshState();
+    };
+  }
+  if (btnApTurbo) {
         if (canTurbo) {
           btnApTurbo.classList.remove("hidden");
           btnApTurbo.classList.toggle("primary", turboOn);
@@ -1185,6 +1241,15 @@
       { key: "cargo", title: t("upg_cargo"), level: u.cargo_level, cost: u.cargo_cost, detail: `${curLbl}: ${state.cargo_cap}t` },
       { key: "fuel", title: t("upg_fuel"), level: u.fuel_level, cost: u.fuel_cost, detail: `${curLbl}: ${Math.round(state.max_fuel)}` },
       { key: "warp", title: t("upg_warp"), level: u.warp_level, cost: u.warp_cost, detail: `${curLbl}: ${state.warp_range.toFixed(1)} ${t("unit_ly")}` },
+      {
+        key: "weapon",
+        title: isEn() ? "Phaser / Combat Laser" : "Fazer / Lazer Silahı",
+        level: u.weapon_level || 0,
+        cost: u.weapon_cost !== undefined ? u.weapon_cost : null,
+        detail: isEn()
+          ? `Damage: ${u.weapon_damage || 18} · Range: ${((u.weapon_range || 2100) / 1000).toFixed(1)} km`
+          : `Hasar: ${u.weapon_damage || 18} · Menzil: ${((u.weapon_range || 2100) / 1000).toFixed(1)} km`,
+      },
     ];
     for (const ur of upgRows) {
       const row = document.createElement("div");
@@ -1775,6 +1840,113 @@
       const mx = cx + frame.mining_beam[0] * scale;
       const my = cy + frame.mining_beam[1] * scale;
       renderMiningLaser(w, h, cx, mx, my, frame.time);
+    }
+
+    // 5.6 Kragor Raider Reticles, HP Bars, Player Phaser Beam, Enemy Disruptors & Explosions
+    if (frame.combat_fx && frame.warp_stage !== "transit") {
+      const cfx = frame.combat_fx;
+      for (const r of cfx.raiders || []) {
+        const rx = cx + r.sx * scale;
+        const ry = cy + r.sy * scale;
+        const margin = 46;
+        const onScr = r.in_front && rx > margin && rx < w - margin && ry > margin && ry < h - margin;
+        if (onScr) {
+          const s = r.locked ? 22 : 14;
+          ctx.strokeStyle = r.locked ? "#ff4757" : "rgba(255, 107, 107, 0.72)";
+          ctx.lineWidth = r.locked ? 2.2 : 1.3;
+          ctx.beginPath();
+          ctx.moveTo(rx - s, ry - s + 7); ctx.lineTo(rx - s, ry - s); ctx.lineTo(rx - s + 7, ry - s);
+          ctx.moveTo(rx + s - 7, ry - s); ctx.lineTo(rx + s, ry - s); ctx.lineTo(rx + s, ry - s + 7);
+          ctx.moveTo(rx - s, ry + s - 7); ctx.lineTo(rx - s, ry + s); ctx.lineTo(rx - s + 7, ry + s);
+          ctx.moveTo(rx + s - 7, ry + s); ctx.lineTo(rx + s, ry + s); ctx.lineTo(rx + s, ry + s - 7);
+          ctx.stroke();
+
+          const bw = r.locked ? 64 : 44;
+          const bh = 4;
+          const hpRatio = Math.max(0, Math.min(1, r.hp / Math.max(1, r.max_hp)));
+          ctx.fillStyle = "rgba(0,0,0,0.65)";
+          ctx.fillRect(rx - bw / 2, ry - s - 12, bw, bh);
+          ctx.fillStyle = r.hit > 0.05 ? "#ffffff" : (hpRatio < 0.35 ? "#ff4757" : "#2ed573");
+          ctx.fillRect(rx - bw / 2, ry - s - 12, bw * hpRatio, bh);
+
+          ctx.font = r.locked ? "bold 11px monospace" : "10px monospace";
+          ctx.fillStyle = r.locked ? "#ff6b81" : "#ff9f43";
+          ctx.fillText(`${r.locked ? "🎯 " : "⚔️ "}${r.name} · ${fmtDist(r.dist)}`, rx - bw / 2, ry - s - 16);
+        } else if (r.locked) {
+          const ang = Math.atan2(ry - cy, rx - cx);
+          const ex = Math.max(margin, Math.min(w - margin, cx + Math.cos(ang) * (w * 0.43)));
+          const ey = Math.max(76, Math.min(h - 175, cy + Math.sin(ang) * (h * 0.37)));
+          ctx.save();
+          ctx.translate(ex, ey);
+          ctx.rotate(ang);
+          ctx.fillStyle = "#ff4757";
+          ctx.beginPath();
+          ctx.moveTo(12, 0); ctx.lineTo(-7, -7); ctx.lineTo(-7, 7);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      if (cfx.player_beam) {
+        const tx = cx + cfx.player_beam[0] * scale;
+        const ty = cy + cfx.player_beam[1] * scale;
+        const a = Math.max(0, Math.min(1, cfx.player_beam[2]));
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        for (const ox of [-w * 0.16, w * 0.16]) {
+          const sx = cx + ox, sy = h - 42;
+          ctx.strokeStyle = `rgba(255, 130, 30, ${0.45 * a})`;
+          ctx.lineWidth = 10 * a;
+          ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(tx, ty); ctx.stroke();
+          ctx.strokeStyle = `rgba(255, 240, 180, ${0.95 * a})`;
+          ctx.lineWidth = 3 * a;
+          ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(tx, ty); ctx.stroke();
+        }
+        const ig = ctx.createRadialGradient(tx, ty, 2, tx, ty, 28 * a);
+        ig.addColorStop(0, `rgba(255,255,255,${a})`);
+        ig.addColorStop(0.45, `rgba(255,150,40,${0.7 * a})`);
+        ig.addColorStop(1, "rgba(255,80,0,0)");
+        ctx.fillStyle = ig;
+        ctx.beginPath(); ctx.arc(tx, ty, 28 * a, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      }
+
+      for (const eb of cfx.enemy_beams || []) {
+        const ex = cx + eb[0] * scale;
+        const ey = cy + eb[1] * scale;
+        const a = Math.max(0, Math.min(1, eb[2]));
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        ctx.strokeStyle = `rgba(38, 255, 102, ${0.42 * a})`;
+        ctx.lineWidth = 9 * a;
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(cx, h - 24); ctx.stroke();
+        ctx.strokeStyle = `rgba(210, 255, 220, ${0.92 * a})`;
+        ctx.lineWidth = 2.6 * a;
+        ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(cx, h - 24); ctx.stroke();
+        ctx.restore();
+      }
+
+      if (cfx.explosion) {
+        const ex = cx + cfx.explosion[0] * scale;
+        const ey = cy + cfx.explosion[1] * scale;
+        const p = cfx.explosion[2];
+        const rad = 24 + p * 120;
+        const alpha = Math.max(0, 1 - p);
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        const eg = ctx.createRadialGradient(ex, ey, 2, ex, ey, rad);
+        eg.addColorStop(0, `rgba(255, 255, 240, ${alpha})`);
+        eg.addColorStop(0.35, `rgba(255, 150, 35, ${alpha * 0.85})`);
+        eg.addColorStop(0.7, `rgba(255, 50, 20, ${alpha * 0.45})`);
+        eg.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = eg;
+        ctx.beginPath(); ctx.arc(ex, ey, rad, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = `rgba(255, 210, 120, ${alpha * 0.7})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath(); ctx.arc(ex, ey, rad * 1.15, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
     }
 
     ctx.restore();
@@ -2554,7 +2726,9 @@
       const by = bz - b.y * 28;
 
       const color =
-        b.kind === "station"
+        b.kind === "kragor"
+          ? "#ff3b4f"
+          : b.kind === "station"
           ? "#f2a649"
           : b.kind === "anomaly"
           ? "#9f7aea"
@@ -3033,9 +3207,32 @@
       sendCommand({ cmd: "dock" });
       refreshState();
     }
-    if (e.code === "Space" && state && state.can_mine) {
+    if (e.code === "Space" && state) {
+      if (state.can_mine) {
+        e.preventDefault();
+        sendCommand({ cmd: "toggle_mining", active: !state.mining_active });
+        refreshState();
+      } else if (state.combat?.locked?.in_range && !state.docked_station_id) {
+        e.preventDefault();
+        const r = sendCommandLocal({ cmd: "fire_weapon" });
+        if (r.ok && r.message) refreshState();
+      }
+    }
+    if (e.code === "KeyX" && state && !state.docked_station_id) {
+      const r = sendCommandLocal({ cmd: "fire_weapon" });
+      if (!r.ok && r.error && !e.repeat) showNavToast(r.error, true);
+      if (r.ok && r.message) refreshState();
+    }
+    if (e.code === "KeyR" && !e.repeat && state && !state.docked_station_id) {
       e.preventDefault();
-      sendCommand({ cmd: "toggle_mining", active: !state.mining_active });
+      if (e.shiftKey) {
+        const r = sendCommandLocal({ cmd: "toggle_auto_lock" });
+        if (r.message) showNavToast(r.message, false);
+      } else {
+        const r = sendCommandLocal({ cmd: "cycle_raider_target" });
+        if (r.ok && r.message) showNavToast(r.message, false);
+        else if (!r.ok && r.error) showNavToast(r.error, true);
+      }
       refreshState();
     }
     if (e.code === "KeyT" && state && state.exploration && state.exploration.can_scan_id) {
@@ -3195,6 +3392,20 @@
     refreshState();
   };
 
+  if (btnFireLaser) {
+    btnFireLaser.onclick = () => {
+      const r = sendCommandLocal({ cmd: "fire_weapon" });
+      if (!r.ok && r.error) showNavToast(r.error, true);
+      refreshState();
+    };
+  }
+  if (btnAutoLock) {
+    btnAutoLock.onclick = () => {
+      const r = sendCommandLocal({ cmd: "toggle_auto_lock" });
+      if (r.message) showNavToast(r.message, false);
+      refreshState();
+    };
+  }
   if (btnApTurbo) {
     btnApTurbo.onclick = () => {
       sendCommand({ cmd: "toggle_autopilot_turbo" });
@@ -3502,6 +3713,9 @@
       wasm.set_input(navOpen ? 0 : fwd, navOpen ? 0 : strafe, yaw, pitch, navOpen ? 0 : roll);
       if (wasm.set_boost) {
         wasm.set_boost(!navOpen && (keys.ShiftLeft || keys.ShiftRight) ? 1 : 0);
+      }
+      if (!navOpen && keys.KeyX && state && !state.docked_station_id && state.combat?.locked?.in_range) {
+        sendCommandLocal({ cmd: "fire_weapon" });
       }
       wasm.step(dt);
 

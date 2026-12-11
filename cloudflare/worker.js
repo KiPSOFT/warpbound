@@ -356,13 +356,13 @@ async function savePilot(db, p, create = false) {
   await db.prepare(
     `INSERT ${create ? "" : "OR REPLACE"} INTO pilots (
       pilot_name, email, pass_hash, token, system_id, pos_x, pos_y, pos_z,
-      credits, fuel, hull, ship_id, cargo_level, fuel_level, warp_level,
+      credits, fuel, hull, ship_id, cargo_level, fuel_level, warp_level, weapon_level,
       docked_station_id, cargo_json, active_missions_json, autopilot_json,
       exploration_json, last_notice, last_seen_unix
-    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)`
+    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)`
   ).bind(
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
-    p.credits, p.fuel, hullVal, p.ship_id, p.cargo_level || 0, p.fuel_level || 0, p.warp_level || 0,
+    p.credits, p.fuel, hullVal, p.ship_id, p.cargo_level || 0, p.fuel_level || 0, p.warp_level || 0, p.weapon_level || 0,
     p.docked_station_id || null, p.cargo_json, p.active_missions_json, p.autopilot_json || null,
     p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix()
   ).run();
@@ -485,7 +485,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
       ship_id: p.ship_id,
       owned_ships: getOwnedShips(exp, p.ship_id),
       ship_locations: getShipLocations(exp, getOwnedShips(exp, p.ship_id), p.ship_id),
-      upgrades: { cargo_level: p.cargo_level || 0, fuel_level: p.fuel_level || 0, warp_level: p.warp_level || 0 },
+      upgrades: { cargo_level: p.cargo_level || 0, fuel_level: p.fuel_level || 0, warp_level: p.warp_level || 0, weapon_level: p.weapon_level || 0 },
       cargo,
       docked_station_id: p.docked_station_id || null,
       active_missions: activeMissions,
@@ -775,6 +775,7 @@ export default {
         cargo_level: Math.min(4, Math.max(0, u.cargo_level || 0)),
         fuel_level: Math.min(4, Math.max(0, u.fuel_level || 0)),
         warp_level: Math.min(4, Math.max(0, u.warp_level || 0)),
+        weapon_level: Math.min(4, Math.max(0, u.weapon_level || 0)),
         docked_station_id: gs && gs.docked_station_id && STATIONS[gs.docked_station_id] ? gs.docked_station_id : null,
         cargo_json: JSON.stringify(gs && Array.isArray(gs.cargo) ? gs.cargo : [{ id: "tibbi", amount: 4 }]),
         active_missions_json: JSON.stringify(gs && Array.isArray(gs.active_missions) ? gs.active_missions : []),
@@ -1096,13 +1097,34 @@ export default {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st || !st.has_shipyard) return jsonResp({ ok: false, error: "Tersaneli istasyona yanaşın." }, 400);
         const kind = String(body.kind || "");
-        const col = kind === "cargo" ? "cargo_level" : kind === "fuel" ? "fuel_level" : kind === "warp" ? "warp_level" : null;
+        const col = kind === "cargo" ? "cargo_level" : kind === "fuel" ? "fuel_level" : kind === "warp" ? "warp_level" : kind === "weapon" ? "weapon_level" : null;
         if (!col || (p[col] || 0) >= 4) return jsonResp({ ok: false, error: "Yükseltme yapılamıyor." }, 400);
-        const cost = 650 + (p[col] || 0) * 750;
+        const curLvl = p[col] || 0;
+        const cost = kind === "weapon"
+          ? 800 + curLvl * 950
+          : kind === "warp"
+          ? 900 + curLvl * 1100
+          : kind === "fuel"
+          ? 500 + curLvl * 600
+          : 650 + curLvl * 750;
         if (p.credits < cost) return jsonResp({ ok: false, error: "Yetersiz kredi." }, 400);
         p.credits -= cost;
-        p[col] = (p[col] || 0) + 1;
-        msg = `Gemi yükseltmesi tamamlandı (-${cost} Kr).`;
+        p[col] = curLvl + 1;
+        msg = kind === "weapon"
+          ? `⚡ Lazer Silahı Seviye ${p[col]} yükseltildi (-${cost} GPL).`
+          : `Gemi yükseltmesi tamamlandı (-${cost} GPL).`;
+      } else if (cmd === "claim_bounty") {
+        const bounty = Math.max(250, Math.min(750, Math.round(Number(body.bounty) || 350)));
+        const rName = String(body.raider_name || "Kragor Akıncısı").slice(0, 60);
+        const lastB = Number(exp.last_bounty_unix || 0);
+        if (now - lastB < 3) {
+          return jsonResp({ ok: true, message: "" });
+        }
+        exp.last_bounty_unix = now;
+        exp.kragor_kills = (Number(exp.kragor_kills) || 0) + 1;
+        p.credits += bounty;
+        p.exploration_json = JSON.stringify(exp);
+        msg = `💥 ${rName} yok edildi! (+${bounty} GPL av ödülü)`;
       } else if (cmd === "buy_ship") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "Gemi satın almak veya değiştirmek için bir istasyona yanaşın." }, 400);

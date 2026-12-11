@@ -141,9 +141,10 @@ impl ShipClass {
 
 #[derive(Clone, Debug, Default)]
 pub struct ShipUpgrades {
-    pub cargo_level: u32, // 0..=4
-    pub fuel_level: u32,  // 0..=4
-    pub warp_level: u32,  // 0..=4
+    pub cargo_level: u32,  // 0..=4
+    pub fuel_level: u32,   // 0..=4
+    pub warp_level: u32,   // 0..=4
+    pub weapon_level: u32, // 0..=4
 }
 
 impl ShipUpgrades {
@@ -170,6 +171,14 @@ impl ShipUpgrades {
             None
         } else {
             Some(900 + (self.warp_level as i64) * 1100)
+        }
+    }
+
+    pub fn weapon_cost(&self) -> Option<i64> {
+        if self.weapon_level >= Self::MAX_LEVEL {
+            None
+        } else {
+            Some(800 + (self.weapon_level as i64) * 950)
         }
     }
 }
@@ -215,5 +224,17 @@ impl ShipConfig {
 
     pub fn warp_range(&self) -> f64 {
         self.spec().base_warp_range + (self.upgrades.warp_level as f64) * 4.5
+    }
+
+    pub fn weapon_damage(&self) -> f64 {
+        18.0 + (self.upgrades.weapon_level as f64) * 10.0
+    }
+
+    pub fn weapon_range(&self) -> f64 {
+        2100.0 + (self.upgrades.weapon_level as f64) * 300.0
+    }
+
+    pub fn weapon_cooldown(&self) -> f64 {
+        (0.52 - (self.upgrades.weapon_level as f64) * 0.055).max(0.28)
     }
 }

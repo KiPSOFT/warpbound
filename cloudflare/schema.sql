@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS pilots (
   cargo_level INTEGER NOT NULL DEFAULT 0,
   fuel_level INTEGER NOT NULL DEFAULT 0,
   warp_level INTEGER NOT NULL DEFAULT 0,
+  weapon_level INTEGER NOT NULL DEFAULT 0,
   docked_station_id TEXT,
   cargo_json TEXT NOT NULL DEFAULT '[{"id":"tibbi","amount":4}]',
   active_missions_json TEXT NOT NULL DEFAULT '[]',

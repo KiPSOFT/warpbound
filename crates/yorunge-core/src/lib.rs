@@ -17,7 +17,7 @@ use exploration::{
 use flight::{preview_route, step_free_flight, AutopilotStage, AutopilotState, FlightInput, FlightStatus};
 use json::{escape_json, parse_json};
 use math::{Basis, Vec3};
-use render::{build_render_frame_json, generate_starfield, RemoteShipRender, StarPoint};
+use render::{build_render_frame_json, generate_starfield, CombatRenderData, RaiderRender, RemoteShipRender, StarPoint};
 use ships::{ShipClass, ShipConfig, ShipUpgrades};
 use universe::Universe;
 
@@ -51,6 +51,15 @@ pub struct PilotState {
     pub scan_active: bool,
     pub scan_target_id: Option<String>,
     pub scan_progress: f64,
+    pub auto_lock_enabled: bool,
+    pub locked_raider_id: Option<String>,
+    pub weapon_cd: f64,
+    pub player_beam_timer: f64,
+    pub player_beam_target: Option<Vec3>,
+    pub explosion_pos: Option<Vec3>,
+    pub explosion_timer: f64,
+    pub kills_count: u32,
+    pub pending_bounties: Vec<(String, String, i64)>,
     pub last_notice: String,
 }
 
@@ -93,6 +102,15 @@ impl PilotState {
             scan_active: false,
             scan_target_id: None,
             scan_progress: 0.0,
+            auto_lock_enabled: true,
+            locked_raider_id: None,
+            weapon_cd: 0.0,
+            player_beam_timer: 0.0,
+            player_beam_target: None,
+            explosion_pos: None,
+            explosion_timer: 0.0,
+            kills_count: 0,
+            pending_bounties: Vec::new(),
             last_notice: "İlk kurye görevi hazır: 4t Tıbbi Malzeme -> Yörünge Pazarı (560 Kr). Ok tuşlarıyla uçun veya M ile rota seçin.".into(),
         }
     }
@@ -147,6 +165,25 @@ impl PilotState {
 }
 
 #[derive(Clone, Debug)]
+pub struct RaiderShip {
+    pub id: String,
+    pub name: String,
+    pub system_id: String,
+    pub home_pos: Vec3,
+    pub pos: Vec3,
+    pub dir: Vec3,
+    pub hp: f64,
+    pub max_hp: f64,
+    pub bounty: i64,
+    pub fire_cd: f64,
+    pub beam_timer: f64,
+    pub hit_flash: f64,
+    pub respawn_timer: f64,
+    pub orbit_phase: f64,
+    pub aggro: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct RemotePlayer {
     pub pilot_name: String,
     pub ship_name: String,
@@ -161,6 +198,7 @@ pub struct Simulation {
     pub shared_exploration: SharedExploration,
     pub pilot: PilotState,
     pub remote_players: Vec<RemotePlayer>,
+    pub raiders: Vec<RaiderShip>,
     pub stars: Vec<StarPoint>,
     pub time_sec: f64,
     pub input: FlightInput,
@@ -176,6 +214,7 @@ impl Simulation {
             shared_exploration: SharedExploration::default(),
             pilot: PilotState::new("Pilot-01".into()),
             remote_players: Vec::new(),
+            raiders: Vec::new(),
             stars: generate_starfield(),
             time_sec: 0.0,
             input: FlightInput::default(),
@@ -234,6 +273,14 @@ impl Simulation {
         // Smoothly decay visual damage flash, collision cooldown & clear transient hazard warning each tick
         self.pilot.damage_flash = (self.pilot.damage_flash - dt * 2.2).max(0.0);
         self.pilot.collision_cd = (self.pilot.collision_cd - dt).max(0.0);
+        self.pilot.weapon_cd = (self.pilot.weapon_cd - dt).max(0.0);
+        self.pilot.player_beam_timer = (self.pilot.player_beam_timer - dt).max(0.0);
+        if self.pilot.explosion_timer > 0.0 {
+            self.pilot.explosion_timer = (self.pilot.explosion_timer - dt).max(0.0);
+            if self.pilot.explosion_timer <= 0.0 {
+                self.pilot.explosion_pos = None;
+            }
+        }
         self.pilot.hazard_warning = None;
 
         // If player presses manual flight controls while docked, automatically undock!
@@ -275,6 +322,277 @@ impl Simulation {
                 self.step_scan(dt);
             }
         }
+
+        self.step_raiders(dt);
+    }
+
+    fn ensure_raiders_for_system(&mut self, sys_id: &str) {
+        if sys_id == "merkez" {
+            return;
+        }
+        if self.raiders.iter().any(|r| r.system_id == sys_id) {
+            return;
+        }
+        let Some(sys) = self.universe.system(sys_id) else {
+            return;
+        };
+        let mut anchors: Vec<Vec3> = Vec::new();
+        for b in &sys.bodies {
+            if matches!(b.kind, universe::BodyKind::AsteroidBelt | universe::BodyKind::Anomaly | universe::BodyKind::Planet) {
+                let offset = Vec3::new(b.radius + 1400.0, 260.0, 1100.0);
+                anchors.push(b.pos.add(offset));
+            }
+        }
+        if anchors.is_empty() {
+            anchors.push(Vec3::new(3800.0, 220.0, 3200.0));
+            anchors.push(Vec3::new(-4200.0, -180.0, 4600.0));
+        }
+
+        let (count, base_hp, base_bounty, rank_names): (usize, f64, i64, [&str; 3]) = match sys_id {
+            "maden" => (2, 75.0, 350, ["Kragor Öncüsü Kor'Vek", "Kragor Öncüsü Torg", "Kragor Avcısı Drax"]),
+            "sinir" => (3, 110.0, 480, ["Kragor Akıncısı Martok", "Kragor Akıncısı Krell", "Kragor Yırtıcısı Vorn"]),
+            "karanlik_kusak" => (3, 145.0, 650, ["Kragor Savaş Beyi Kael", "Kragor Kıyıcı Gorn", "Kragor Akıncısı Zek"]),
+            _ => (3, 130.0, 560, ["Kragor Sınır Akıncısı", "Kragor Yırtıcı Kuş", "Kragor Savaş Beyi"]),
+        };
+
+        for i in 0..count {
+            let anchor = anchors[i % anchors.len()];
+            let ang = (i as f64) * 2.15 + 0.6;
+            let home = anchor.add(Vec3::new(ang.cos() * 1100.0, ((i as f64) - 1.0) * 220.0, ang.sin() * 1100.0));
+            let hp = base_hp + (i as f64) * 15.0;
+            let bounty = base_bounty + (i as i64) * 50;
+            self.raiders.push(RaiderShip {
+                id: format!("kragor_{}_{}", sys_id, i + 1),
+                name: rank_names[i % rank_names.len()].to_string(),
+                system_id: sys_id.to_string(),
+                home_pos: home,
+                pos: home,
+                dir: Vec3::new(0.0, 0.0, -1.0),
+                hp,
+                max_hp: hp,
+                bounty,
+                fire_cd: 1.8 + (i as f64) * 0.6,
+                beam_timer: 0.0,
+                hit_flash: 0.0,
+                respawn_timer: 0.0,
+                orbit_phase: (i as f64) * 2.1,
+                aggro: false,
+            });
+        }
+    }
+
+    fn step_raiders(&mut self, dt: f64) {
+        let sys_id = self.pilot.system_id.clone();
+        self.ensure_raiders_for_system(&sys_id);
+
+        let in_warp = matches!(
+            self.pilot.autopilot.as_ref().map(|a| a.stage),
+            Some(AutopilotStage::WarpCharging | AutopilotStage::WarpTransit | AutopilotStage::WarpArrival)
+        );
+        let player_pos = self.pilot.pos;
+        let player_speed = self.pilot.vel.len();
+        let docked = self.pilot.docked_station_id.is_some();
+        let weapon_range = self.pilot.ship.weapon_range();
+
+        let mut incoming_hits: Vec<(f64, String)> = Vec::new();
+        let mut nearby_hostiles = 0usize;
+
+        for r in &mut self.raiders {
+            if r.system_id != sys_id {
+                continue;
+            }
+            r.hit_flash = (r.hit_flash - dt * 3.5).max(0.0);
+            r.beam_timer = (r.beam_timer - dt).max(0.0);
+            if r.respawn_timer > 0.0 {
+                r.respawn_timer = (r.respawn_timer - dt).max(0.0);
+                if r.respawn_timer <= 0.0 {
+                    r.hp = r.max_hp;
+                    r.pos = r.home_pos;
+                    r.aggro = false;
+                    r.fire_cd = 2.0;
+                }
+                continue;
+            }
+
+            let to_player = player_pos.sub(r.pos);
+            let dist = to_player.len();
+            if !docked && !in_warp && dist < 3100.0 {
+                r.aggro = true;
+            } else if docked || in_warp || dist > 4800.0 {
+                r.aggro = false;
+            }
+
+            r.orbit_phase += dt * if r.aggro { 0.62 } else { 0.28 };
+            if r.aggro {
+                nearby_hostiles += 1;
+                let desired_orbit = Vec3::new(
+                    r.orbit_phase.cos() * 980.0,
+                    (r.orbit_phase * 1.4).sin() * 240.0,
+                    r.orbit_phase.sin() * 980.0,
+                );
+                let target_pt = player_pos.add(desired_orbit);
+                let move_vec = target_pt.sub(r.pos);
+                let move_len = move_vec.len();
+                if move_len > 15.0 {
+                    let move_dir = move_vec.norm();
+                    let spd = if dist > 1600.0 { 220.0 } else { 155.0 };
+                    r.pos = r.pos.add(move_dir.scale(spd * dt));
+                }
+                if dist > 10.0 {
+                    r.dir = to_player.norm();
+                }
+
+                r.fire_cd -= dt;
+                if r.fire_cd <= 0.0 && dist < 2150.0 {
+                    r.fire_cd = 2.0 + (r.orbit_phase.sin().abs()) * 0.9;
+                    r.beam_timer = 0.34;
+                    let evade = (player_speed / 550.0).clamp(0.0, 0.38);
+                    let base_dmg = if r.max_hp >= 140.0 { 9.5 } else if r.max_hp >= 105.0 { 7.5 } else { 5.5 };
+                    let dmg = (base_dmg * (1.0 - evade)).max(3.0);
+                    incoming_hits.push((dmg, format!("⚔️ {} bozucu ateşi! (-{:.0} gövde)", r.name, dmg)));
+                }
+            } else {
+                let patrol_pt = r.home_pos.add(Vec3::new(
+                    r.orbit_phase.cos() * 850.0,
+                    (r.orbit_phase * 0.7).sin() * 140.0,
+                    r.orbit_phase.sin() * 850.0,
+                ));
+                let mv = patrol_pt.sub(r.pos);
+                if mv.len() > 10.0 {
+                    let md = mv.norm();
+                    r.dir = md;
+                    r.pos = r.pos.add(md.scale(115.0 * dt));
+                }
+            }
+        }
+
+        if nearby_hostiles > 0 && self.pilot.hazard_warning.is_none() {
+            self.pilot.hazard_warning = Some(format!("⚔️ KRAGOR AKINCI SALDIRISI ({} düşman)", nearby_hostiles));
+        }
+
+        for (dmg, reason) in incoming_hits {
+            self.apply_hull_damage(dmg, reason);
+        }
+
+        // Auto-target lock onto nearest alive Kragor raider in lock range
+        let lock_range = weapon_range * 1.45;
+        let current_valid = self.pilot.locked_raider_id.as_deref().and_then(|lid| {
+            self.raiders.iter().find(|r| {
+                r.id == lid
+                    && r.system_id == sys_id
+                    && r.respawn_timer <= 0.0
+                    && r.pos.dist(self.pilot.pos) <= lock_range
+            })
+        }).is_some();
+
+        if !current_valid {
+            self.pilot.locked_raider_id = None;
+        }
+        if self.pilot.auto_lock_enabled && !docked && !in_warp && self.pilot.locked_raider_id.is_none() {
+            let nearest = self.raiders.iter()
+                .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0)
+                .map(|r| (r.id.as_str(), r.pos.dist(self.pilot.pos)))
+                .filter(|(_, d)| *d <= lock_range)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(id, _)| id.to_string());
+            self.pilot.locked_raider_id = nearest;
+        }
+    }
+
+    pub fn fire_weapon(&mut self) -> Result<String, String> {
+        if self.pilot.docked_station_id.is_some() {
+            return Err("İstasyondayken silahlar kilitlidir.".into());
+        }
+        if self.pilot.weapon_cd > 0.0 {
+            return Ok(String::new());
+        }
+        let sys_id = self.pilot.system_id.clone();
+        let weapon_range = self.pilot.ship.weapon_range();
+        let dmg = self.pilot.ship.weapon_damage();
+        let cd = self.pilot.ship.weapon_cooldown();
+
+        let mut target_idx = self.pilot.locked_raider_id.as_deref().and_then(|lid| {
+            self.raiders.iter().position(|r| {
+                r.id == lid && r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range
+            })
+        });
+        if target_idx.is_none() {
+            target_idx = self.raiders.iter().enumerate()
+                .filter(|(_, r)| r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range)
+                .min_by(|(_, a), (_, b)| a.pos.dist(self.pilot.pos).total_cmp(&b.pos.dist(self.pilot.pos)))
+                .map(|(i, _)| i);
+        }
+
+        let Some(idx) = target_idx else {
+            return Err(format!("Lazer menzilinde ({:.1} km) kilitli Kragor hedefi yok.", weapon_range / 1000.0));
+        };
+
+        self.pilot.weapon_cd = cd;
+        self.pilot.player_beam_timer = 0.24;
+        let r = &mut self.raiders[idx];
+        self.pilot.locked_raider_id = Some(r.id.clone());
+        self.pilot.player_beam_target = Some(r.pos);
+        r.hp = (r.hp - dmg).max(0.0);
+        r.hit_flash = 0.28;
+        r.aggro = true;
+
+        if r.hp <= 0.0 {
+            let r_id = r.id.clone();
+            let r_name = r.name.clone();
+            let bounty = r.bounty;
+            let epos = r.pos;
+            r.respawn_timer = 45.0;
+            r.aggro = false;
+            r.beam_timer = 0.0;
+            self.pilot.explosion_pos = Some(epos);
+            self.pilot.explosion_timer = 0.85;
+            self.pilot.credits += bounty;
+            self.pilot.kills_count += 1;
+            self.pilot.locked_raider_id = None;
+            self.pilot.pending_bounties.push((r_id, r_name.clone(), bounty));
+            let msg = format!("💥 {} yok edildi! (+{} GPL av ödülü)", r_name, bounty);
+            self.pilot.last_notice = msg.clone();
+            Ok(msg)
+        } else {
+            Ok(String::new())
+        }
+    }
+
+    pub fn toggle_auto_lock(&mut self) -> Result<String, String> {
+        self.pilot.auto_lock_enabled = !self.pilot.auto_lock_enabled;
+        if !self.pilot.auto_lock_enabled {
+            self.pilot.locked_raider_id = None;
+        }
+        let msg = if self.pilot.auto_lock_enabled {
+            "🎯 Otomatik hedef kilitleme AÇIK.".to_string()
+        } else {
+            "Otomatik hedef kilitleme KAPALI.".to_string()
+        };
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
+    }
+
+    pub fn cycle_raider_target(&mut self) -> Result<String, String> {
+        let sys_id = self.pilot.system_id.clone();
+        let lock_range = self.pilot.ship.weapon_range() * 1.45;
+        let mut candidates: Vec<(String, String, f64)> = self.raiders.iter()
+            .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= lock_range)
+            .map(|r| (r.id.clone(), r.name.clone(), r.pos.dist(self.pilot.pos)))
+            .collect();
+        if candidates.is_empty() {
+            return Err("Yakında kilitlenecek Kragor gemisi yok.".into());
+        }
+        candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let next_idx = if let Some(cur) = self.pilot.locked_raider_id.as_deref() {
+            candidates.iter().position(|(id, _, _)| id == cur).map(|i| (i + 1) % candidates.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        let (nid, nname, _) = &candidates[next_idx];
+        self.pilot.locked_raider_id = Some(nid.clone());
+        let msg = format!("🎯 Hedef kilitlendi: {}", nname);
+        self.pilot.last_notice = msg.clone();
+        Ok(msg)
     }
 
     fn apply_hull_damage(&mut self, amount: f64, reason: String) {
@@ -847,6 +1165,7 @@ impl Simulation {
             "cargo" => self.pilot.ship.upgrades.cargo_cost(),
             "fuel" => self.pilot.ship.upgrades.fuel_cost(),
             "warp" => self.pilot.ship.upgrades.warp_cost(),
+            "weapon" => self.pilot.ship.upgrades.weapon_cost(),
             _ => return Err("Geçersiz yükseltme türü.".into()),
         }
         .ok_or_else(|| "Bu sistem zaten maksimum seviyede.".to_string())?;
@@ -868,6 +1187,10 @@ impl Simulation {
             "warp" => {
                 self.pilot.ship.upgrades.warp_level += 1;
                 format!("Warp Motoru Seviye {} yükseltildi (Menzil: {:.1} IY).", self.pilot.ship.upgrades.warp_level, self.pilot.ship.warp_range())
+            }
+            "weapon" => {
+                self.pilot.ship.upgrades.weapon_level += 1;
+                format!("Lazer Silahı Seviye {} yükseltildi (Hasar: {:.0}, Menzil: {:.1} km).", self.pilot.ship.upgrades.weapon_level, self.pilot.ship.weapon_damage(), self.pilot.ship.weapon_range() / 1000.0)
             }
             _ => unreachable!(),
         };
@@ -1385,6 +1708,9 @@ impl Simulation {
                 if let Some(v) = u.get("warp_level").and_then(|x| x.as_u64()) {
                     self.pilot.ship.upgrades.warp_level = v as u32;
                 }
+                if let Some(v) = u.get("weapon_level").and_then(|x| x.as_u64()) {
+                    self.pilot.ship.upgrades.weapon_level = v as u32;
+                }
             }
             if let Some(cargo_arr) = p.get("cargo").and_then(|v| v.as_arr()) {
                 self.pilot.cargo.clear();
@@ -1747,6 +2073,13 @@ impl Simulation {
                 Ok("Otopilot iptal edildi.".into())
             }
             "toggle_autopilot_turbo" => self.toggle_autopilot_turbo(),
+            "fire_weapon" => self.fire_weapon(),
+            "toggle_auto_lock" => self.toggle_auto_lock(),
+            "cycle_raider_target" => self.cycle_raider_target(),
+            "ack_bounties" => {
+                self.pilot.pending_bounties.clear();
+                Ok(String::new())
+            }
             "dock" => self.try_dock_nearby(),
             "undock" => {
                 self.undock();
@@ -1847,6 +2180,42 @@ impl Simulation {
             }
         }
 
+        let weapon_range = self.pilot.ship.weapon_range();
+        let mut raider_renders: Vec<RaiderRender<'_>> = Vec::new();
+        for r in &self.raiders {
+            if r.system_id == self.pilot.system_id && r.respawn_timer <= 0.0 {
+                let d = self.pilot.pos.dist(r.pos);
+                remotes.push(RemoteShipRender {
+                    id: r.id.as_str(),
+                    name: r.name.as_str(),
+                    kind: "kragor",
+                    ship_name: "Kragor Yırtıcı Kuş",
+                    pos: r.pos,
+                    dir: r.dir,
+                    in_sensor_range: d <= self.pilot.ship.spec().sensor_range,
+                });
+                raider_renders.push(RaiderRender {
+                    id: r.id.as_str(),
+                    name: r.name.as_str(),
+                    pos: r.pos,
+                    hp: r.hp,
+                    max_hp: r.max_hp,
+                    locked: self.pilot.locked_raider_id.as_deref() == Some(r.id.as_str()),
+                    in_range: d <= weapon_range,
+                    firing: (r.beam_timer / 0.34).clamp(0.0, 1.0),
+                    hit_flash: r.hit_flash.clamp(0.0, 1.0),
+                });
+            }
+        }
+
+        let combat_fx = CombatRenderData {
+            raiders: &raider_renders,
+            player_beam_target: self.pilot.player_beam_target,
+            player_beam_intensity: (self.pilot.player_beam_timer / 0.24).clamp(0.0, 1.0),
+            explosion_pos: self.pilot.explosion_pos,
+            explosion_progress: if self.pilot.explosion_timer > 0.0 { 1.0 - (self.pilot.explosion_timer / 0.85).clamp(0.0, 1.0) } else { 0.0 },
+        };
+
         build_render_frame_json(
             &self.stars,
             sys,
@@ -1862,6 +2231,7 @@ impl Simulation {
             mining_target_pos,
             self.pilot.scan_progress,
             &remotes,
+            &combat_fx,
         )
     }
 
@@ -1978,15 +2348,61 @@ impl Simulation {
         // Upgrades & Shipyard catalog
         let u = &self.pilot.ship.upgrades;
         out.push_str(&format!(
-            "\"upgrades\":{{\"cargo_level\":{},\"cargo_cost\":{},\"fuel_level\":{},\"fuel_cost\":{},\"warp_level\":{},\"warp_cost\":{},\"max_level\":{}}},",
+            "\"upgrades\":{{\"cargo_level\":{},\"cargo_cost\":{},\"fuel_level\":{},\"fuel_cost\":{},\"warp_level\":{},\"warp_cost\":{},\"weapon_level\":{},\"weapon_cost\":{},\"weapon_damage\":{:.0},\"weapon_range\":{:.0},\"max_level\":{}}},",
             u.cargo_level,
             u.cargo_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
             u.fuel_level,
             u.fuel_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
             u.warp_level,
             u.warp_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+            u.weapon_level,
+            u.weapon_cost().map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+            self.pilot.ship.weapon_damage(),
+            self.pilot.ship.weapon_range(),
             ShipUpgrades::MAX_LEVEL,
         ));
+
+        // Combat status & locked Kragor target
+        let w_range = self.pilot.ship.weapon_range();
+        let alive_in_sys: Vec<&RaiderShip> = self.raiders.iter()
+            .filter(|r| r.system_id == self.pilot.system_id && r.respawn_timer <= 0.0)
+            .collect();
+        let locked_r = self.pilot.locked_raider_id.as_deref().and_then(|lid| {
+            alive_in_sys.iter().copied().find(|r| r.id == lid)
+        });
+        out.push_str(&format!(
+            "\"combat\":{{\"auto_lock\":{},\"kills\":{},\"nearby_raiders\":{},\"weapon_damage\":{:.0},\"weapon_range\":{:.0},\"locked\":",
+            if self.pilot.auto_lock_enabled { "true" } else { "false" },
+            self.pilot.kills_count,
+            alive_in_sys.len(),
+            self.pilot.ship.weapon_damage(),
+            w_range,
+        ));
+        if let Some(lr) = locked_r {
+            let ld = self.pilot.pos.dist(lr.pos);
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"hp\":{:.0},\"max_hp\":{:.0},\"dist\":{:.0},\"in_range\":{}}}",
+                escape_json(&lr.id),
+                escape_json(&lr.name),
+                lr.hp,
+                lr.max_hp,
+                ld,
+                if ld <= w_range { "true" } else { "false" },
+            ));
+        } else {
+            out.push_str("null");
+        }
+        out.push_str(",\"pending_bounties\":[");
+        for (i, (rid, rname, bounty)) in self.pilot.pending_bounties.iter().enumerate() {
+            if i > 0 { out.push(','); }
+            out.push_str(&format!(
+                "{{\"id\":{},\"name\":{},\"bounty\":{}}}",
+                escape_json(rid),
+                escape_json(rname),
+                bounty
+            ));
+        }
+        out.push_str("]},");
 
         out.push_str("\"owned_ships\":[");
         for (i, sid) in self.pilot.owned_ships.iter().enumerate() {

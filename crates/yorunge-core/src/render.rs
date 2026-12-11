@@ -33,11 +33,31 @@ pub fn generate_starfield() -> Vec<StarPoint> {
 pub struct RemoteShipRender<'a> {
     pub id: &'a str,
     pub name: &'a str,
-    pub kind: &'a str, // "npc" or "player"
+    pub kind: &'a str, // "npc", "player", or "kragor"
     pub ship_name: &'a str,
     pub pos: Vec3,
     pub dir: Vec3,
     pub in_sensor_range: bool,
+}
+
+pub struct RaiderRender<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub pos: Vec3,
+    pub hp: f64,
+    pub max_hp: f64,
+    pub locked: bool,
+    pub in_range: bool,
+    pub firing: f64,
+    pub hit_flash: f64,
+}
+
+pub struct CombatRenderData<'a> {
+    pub raiders: &'a [RaiderRender<'a>],
+    pub player_beam_target: Option<Vec3>,
+    pub player_beam_intensity: f64,
+    pub explosion_pos: Option<Vec3>,
+    pub explosion_progress: f64,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -56,6 +76,7 @@ pub fn build_render_frame_json(
     mining_target_pos: Option<Vec3>,
     scan_progress: f64,
     remote_ships: &[RemoteShipRender<'_>],
+    combat: &CombatRenderData<'_>,
 ) -> String {
     // Use normalized screen coordinates where center is (0,0), focal = 1.0 (~90 deg vertical FOV)
     // Canvas JS scales by half-height (h * 0.5) so aspect ratio works identically on desktop & mobile!
@@ -539,6 +560,85 @@ pub fn build_render_frame_json(
             push_blip(&mut out, &mut rfirst, rs.kind, rs.id, rs.name, rs.pos, false);
         }
     }
-    out.push_str("]}");
+    out.push_str("],");
+
+    // 7. Combat FX (Kragor raiders HUD projections, player phaser beam, enemy disruptor beams, explosions)
+    out.push_str("\"combat_fx\":{\"player_beam\":");
+    if combat.player_beam_intensity > 0.01 {
+        if let Some(tpos) = combat.player_beam_target {
+            let loc = basis.world_to_local(tpos.sub(ship_pos));
+            if loc.z > 5.0 {
+                out.push_str(&format!("[{:.4},{:.4},{:.2}],", loc.x / loc.z, -loc.y / loc.z, combat.player_beam_intensity));
+            } else {
+                out.push_str("null,");
+            }
+        } else {
+            out.push_str("null,");
+        }
+    } else {
+        out.push_str("null,");
+    }
+
+    out.push_str("\"explosion\":");
+    if combat.explosion_progress > 0.0 && combat.explosion_progress < 1.0 {
+        if let Some(epos) = combat.explosion_pos {
+            let loc = basis.world_to_local(epos.sub(ship_pos));
+            if loc.z > 5.0 {
+                out.push_str(&format!("[{:.4},{:.4},{:.3}],", loc.x / loc.z, -loc.y / loc.z, combat.explosion_progress));
+            } else {
+                out.push_str("null,");
+            }
+        } else {
+            out.push_str("null,");
+        }
+    } else {
+        out.push_str("null,");
+    }
+
+    out.push_str("\"enemy_beams\":[");
+    let mut ebf = true;
+    for r in combat.raiders {
+        if r.firing > 0.01 {
+            let loc = basis.world_to_local(r.pos.sub(ship_pos));
+            let (sx, sy) = if loc.z > 5.0 {
+                (loc.x / loc.z, -loc.y / loc.z)
+            } else {
+                let ang = (-loc.y).atan2(loc.x);
+                (ang.cos() * 1.4, ang.sin() * 0.9)
+            };
+            if !ebf { out.push(','); }
+            ebf = false;
+            out.push_str(&format!("[{:.4},{:.4},{:.2}]", sx, sy, r.firing));
+        }
+    }
+    out.push_str("],\"raiders\":[");
+    for (i, r) in combat.raiders.iter().enumerate() {
+        if i > 0 { out.push(','); }
+        let rel = r.pos.sub(ship_pos);
+        let dist = rel.len();
+        let loc = basis.world_to_local(rel);
+        let in_front = loc.z > 5.0;
+        let (sx, sy) = if in_front {
+            (loc.x / loc.z, -loc.y / loc.z)
+        } else {
+            let ang = (-loc.y).atan2(loc.x);
+            (ang.cos() * 1.4, ang.sin() * 0.9)
+        };
+        out.push_str(&format!(
+            "{{\"id\":{},\"name\":{},\"sx\":{:.4},\"sy\":{:.4},\"dist\":{:.0},\"hp\":{:.0},\"max_hp\":{:.0},\"in_front\":{},\"locked\":{},\"in_range\":{},\"hit\":{:.2}}}",
+            escape_json(r.id),
+            escape_json(r.name),
+            sx,
+            sy,
+            dist,
+            r.hp,
+            r.max_hp,
+            if in_front { "true" } else { "false" },
+            if r.locked { "true" } else { "false" },
+            if r.in_range { "true" } else { "false" },
+            r.hit_flash
+        ));
+    }
+    out.push_str("]}}");
     out
 }
