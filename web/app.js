@@ -2351,9 +2351,9 @@
       }
     }
 
-    // 4. LCARS Warp Factor & Stability Waveform Banner on Canopy
+    // 4. LCARS Warp Factor & Stability Waveform Banner on Canopy (only during real warp stages, never during normal Turbo/Boost!)
     ctx.globalAlpha = 1;
-    if (warp > 0.08) {
+    if (warp > 0.08 && (stage === "charging" || stage === "transit" || stage === "arrival")) {
       const wf = stage === "transit" ? 9.2 : (1.0 + warp * 8.2);
       const label =
         stage === "charging"

@@ -1855,7 +1855,6 @@ impl Simulation {
                             AutopilotStage::WarpCharging => 0.50,
                             AutopilotStage::WarpTransit => 1.0,
                             AutopilotStage::WarpArrival => 0.5,
-                            AutopilotStage::Cruising if turbo => 0.22,
                             _ => 0.0,
                         };
                         self.pilot.autopilot = Some(AutopilotState {
@@ -2910,7 +2909,7 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                 ap.turbo = false;
                 pilot.last_notice = "Yakıt azaldı — otopilot turbo kapatıldı.".into();
             }
-            pilot.warp_intensity = if turbo_active { 0.22 } else { 0.0 };
+            pilot.warp_intensity = 0.0;
             let tpos = match target_pos_in_current {
                 Some(p) => p,
                 None => {
