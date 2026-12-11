@@ -7,6 +7,7 @@ import {
   generateAutonomousMissions,
   handleFrontierDiscovery,
   runUniverseaDirectorCycle,
+  runUniverseaTacticalTick,
 } from "./universea.js";
 
 const CORS_HEADERS = {
@@ -537,7 +538,14 @@ export default {
   async scheduled(event, env, ctx) {
     try {
       await ensureSeedData(env.DB);
-      await runUniverseaDirectorCycle(env, env.DB, BASE_WORLD, "cron");
+      const now = nowUnix();
+      // 1. Every 5 minutes: if >=1 pilot is online, Universea updates live Kragor fleet locations & movement!
+      await runUniverseaTacticalTick(env, env.DB, BASE_WORLD);
+      // 2. Every 6 hours: full strategic Universea Director cycle (proposals, autonomous missions, news)
+      const cfg = await getUniverseaConfig(env.DB);
+      if (now - (cfg.last_cron_unix || 0) >= 6 * 3600) {
+        await runUniverseaDirectorCycle(env, env.DB, BASE_WORLD, "cron");
+      }
     } catch (err) {
       console.error("Universea cron error:", err);
     }

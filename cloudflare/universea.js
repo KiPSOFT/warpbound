@@ -1428,3 +1428,123 @@ export async function chatWithUniversea(env, db, baseWorld, userMessage) {
     return { ok: false, error: errMsg };
   }
 }
+
+// --- 6. Live 5-Minute Tactical Kragor Fleet Movement (runs ONLY when >=1 active pilot is online!) ---
+export async function runUniverseaTacticalTick(env, db, baseWorld) {
+  const now = nowUnix();
+  const [activePilotsRes, activeGuestsRes] = await Promise.all([
+    db.prepare(
+      "SELECT pilot_name, system_id, docked_station_id, ship_id FROM pilots WHERE last_seen_unix >= ?1 ORDER BY last_seen_unix DESC LIMIT 20"
+    ).bind(now - 600).all().catch(() => ({ results: [] })),
+    db.prepare(
+      "SELECT guest_id, system_id FROM guests WHERE last_seen_unix >= ?1 LIMIT 20"
+    ).bind(now - 120).all().catch(() => ({ results: [] })),
+  ]);
+  const activePilots = activePilotsRes.results || [];
+  const activeGuests = activeGuestsRes.results || [];
+  if (activePilots.length === 0 && activeGuests.length === 0) {
+    return { ok: true, skipped: true, reason: "no_active_pilots" };
+  }
+
+  const cfg = await getUniverseaConfig(db);
+  const world = await loadDynamicUniverse(db, baseWorld);
+  const liveContext = await buildUniverseaLiveContext(db, baseWorld, world, cfg);
+
+  const onlineSummary = [
+    ...activePilots.map((p) => `${p.pilot_name} (${world.allSystems[p.system_id]?.name || p.system_id}${p.docked_station_id ? ", limanda" : ", uçuşta"})`),
+    ...activeGuests.map((g) => `Misafir (${world.allSystems[g.system_id]?.name || g.system_id})`),
+  ].join(", ");
+
+  const nonMerkezIds = Object.keys(world.allSystems).filter((id) => id !== "merkez");
+  const prevZones = cfg.kragor_zones || [];
+
+  const userPrompt = `CANLI 5 DAKİKALIK TAKTİK KRAGOR FİLO GÜNCELLEMESİ
+Şu an çevrimiçi pilotlar: ${onlineSummary}
+Mevcut Kragor filoları: ${prevZones.length > 0 ? prevZones.map((z) => `${z.system_id} (${z.count} gemi, sonraki hedef: ${z.next_target_system_id || "belirsiz"})`).join(" | ") : "Yok"}
+Kullanılabilir sistem ID'leri (merkez güvenli başlangıç bölgesi olarak kalmalı): ${nonMerkezIds.join(", ")}
+
+${liveContext}
+
+Görev: Kragor savaş filolarının şu an hangi 1-3 sistemde konuşlu olacağına ve bir sonraki 5 dakikada hangi sisteme doğru hareket edeceğine karar ver.
+Kurallar:
+- "merkez" sistemine Kragor koyma (yeni oyuncular için güvenli kalsın).
+- Aktif pilotların bulunduğu veya komşu olduğu dış sistemlerde gerilim ve av fırsatı oluştur ama filoları her 5 dakikada mantıklı bir rota izleyerek kaydır.
+- Sadece geçerli JSON döndür:
+{
+  "kragor_zones": [
+    {
+      "system_id": "kusak|sinir|karanlik_kusak|sarnic_kirigi|...",
+      "count": 2,
+      "hp": 105,
+      "bounty": 450,
+      "next_target_system_id": "hedef_sistem_id",
+      "label": "Kısa filo adı/durumu"
+    }
+  ],
+  "intel_notice": "Filolar sektör değiştirdiyse 1 kısa cümlelik radar istihbaratı (değişmediyse boş bırak)"
+}`;
+
+  const ai = await callOpenRouter(env, db, {
+    trigger: "tactical_kragor_5m",
+    systemPrompt: cfg.system_prompt,
+    userPrompt,
+    model: cfg.model,
+  });
+
+  let nextZones = [];
+  if (ai.ok && Array.isArray(ai.data?.kragor_zones)) {
+    const seen = new Set();
+    for (const z of ai.data.kragor_zones) {
+      const sid = String(z?.system_id || "");
+      if (!sid || sid === "merkez" || !world.allSystems[sid] || seen.has(sid)) continue;
+      seen.add(sid);
+      const nextSid = String(z?.next_target_system_id || "");
+      nextZones.push({
+        system_id: sid,
+        count: Math.max(1, Math.min(4, Math.round(Number(z.count) || 2))),
+        hp: Math.max(70, Math.min(190, Math.round(Number(z.hp) || 105))),
+        bounty: Math.max(280, Math.min(700, Math.round(Number(z.bounty) || 440))),
+        next_target_system_id: world.allSystems[nextSid] && nextSid !== "merkez" ? nextSid : null,
+        label: String(z.label || "Kragor Akıncı Filosu").slice(0, 64),
+        expires_unix: now + 3600,
+      });
+      if (nextZones.length >= 3) break;
+    }
+  }
+
+  // Fallback rotation if OpenRouter unavailable
+  if (nextZones.length === 0 && nonMerkezIds.length > 0) {
+    const idx = Math.floor(now / 300) % nonMerkezIds.length;
+    const s1 = nonMerkezIds[idx];
+    const s2 = nonMerkezIds[(idx + 1) % nonMerkezIds.length];
+    nextZones = [
+      { system_id: s1, count: 2, hp: 100, bounty: 420, next_target_system_id: s2, label: "Kragor Akıncı Devriyesi", expires_unix: now + 3600 },
+    ];
+    if (s2 !== s1) {
+      nextZones.push({ system_id: s2, count: 2, hp: 115, bounty: 480, next_target_system_id: nonMerkezIds[(idx + 2) % nonMerkezIds.length], label: "Kragor Öncü Filosu", expires_unix: now + 3600 });
+    }
+  }
+
+  const prevSig = prevZones.map((z) => z.system_id).sort().join(",");
+  const nextSig = nextZones.map((z) => z.system_id).sort().join(",");
+
+  await setUniverseaConfig(db, {
+    kragor_zones_json: JSON.stringify(nextZones),
+    last_tactical_unix: now,
+  });
+
+  const intel = ai.ok && typeof ai.data?.intel_notice === "string" ? ai.data.intel_notice.trim().slice(0, 260) : "";
+  if (nextSig !== prevSig && nextZones.length > 0) {
+    const fallbackIntel = `⚔️ KRAGOR FİLO HAREKETİ: ${nextZones
+      .map((z) => {
+        const curN = world.allSystems[z.system_id]?.name || z.system_id;
+        const nxtN = z.next_target_system_id ? (world.allSystems[z.next_target_system_id]?.name || z.next_target_system_id) : null;
+        return `${curN} (${z.count} gemi${nxtN ? ` → ${nxtN} yönüne` : ""})`;
+      })
+      .join(" · ")}`;
+    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+      .bind("kragor", intel ? `⚔️ ${intel}` : fallbackIntel, now).run().catch(() => {});
+  }
+
+  return { ok: true, used_ai: Boolean(ai.ok), active_pilots: activePilots.length + activeGuests.length, zones: nextZones };
+}
