@@ -42,6 +42,10 @@ export async function getUniverseaConfig(db) {
   const activeHazards = Array.isArray(rawHazards)
     ? rawHazards.filter((h) => h && h.system_id && (!h.expires_unix || Number(h.expires_unix) > now))
     : [];
+  const rawKragor = parseJsonSafe(map.kragor_zones_json, null);
+  const kragorZones = Array.isArray(rawKragor)
+    ? rawKragor.filter((z) => z && z.system_id && (!z.expires_unix || Number(z.expires_unix) > now))
+    : [];
   const rawCommMult = parseJsonSafe(map.commodity_multipliers_json, {});
   const commMult = rawCommMult && typeof rawCommMult === "object" && !Array.isArray(rawCommMult) ? rawCommMult : {};
   return {
@@ -54,6 +58,7 @@ export async function getUniverseaConfig(db) {
     repair_multiplier: Math.max(0.5, Math.min(2.5, parseFloat(map.repair_multiplier || "1.0") || 1.0)),
     commodity_multipliers: commMult,
     active_hazards: activeHazards,
+    kragor_zones: kragorZones,
     active_event: parseJsonSafe(map.active_event_json, null),
     last_cron_unix: parseInt(map.last_cron_unix || "0", 10) || 0,
   };
@@ -228,6 +233,15 @@ export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, c
     );
   } else {
     lines.push("Aktif Sektör Tehlikeleri: Yok (tüm sektörler sakin)");
+  }
+  if (cfg.kragor_zones && cfg.kragor_zones.length > 0) {
+    lines.push(
+      `Aktif Kragor Akıncı Bölgeleri: ${cfg.kragor_zones
+        .map((z) => `${z.system_id} (${z.count} gemi, ${z.hp} HP, ${z.bounty} GPL ödül)`)
+        .join(" | ")}`
+    );
+  } else {
+    lines.push("Aktif Kragor Akıncı Bölgeleri: Yok (henüz Kragor akını konuşlandırılmadı)");
   }
 
   // 2. Approved Events & Council Decisions
@@ -980,7 +994,7 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 ${liveContext}
 
 Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret (farklı türlerde olsun: "galactic_event", "economy_balance" veya "new_station").
-- Bir sektöre tehlike ("hazard") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat fırsatı da oluştur!
+- Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
 JSON formatı:
 {
   "proposals": [
@@ -990,7 +1004,7 @@ JSON formatı:
       "summary": "Oyunculara ve evrene etkisi (1-2 cümle)",
       "reasoning": "Universea'nın bu öneriyi oyuncuların motivasyonunu sıcak tutmak için neden sunduğu (1 cümle)",
       "payload": {
-        // galactic_event ise: { "announcement": "...", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "dps": 2.5 } } (hazard opsiyoneldir, dps 1.0-6.0 arası)
+        // galactic_event ise: { "announcement": "...", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "clear_others": false } } (hazard ve kragor_raid opsiyoneldir; kragor_raid ile Kragor savaş gemilerinin hangi sistemde kaç adet çıkacağına sen karar verirsin!)
         // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "..." }
         // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "..." }
       }
@@ -1233,6 +1247,22 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
         expires_unix: now + durHrs * 3600,
       });
       evUpdates.active_hazards_json = JSON.stringify(keptHazards);
+    }
+    if (payload.kragor_raid && payload.kragor_raid.system_id && world.allSystems[payload.kragor_raid.system_id]) {
+      const kr = payload.kragor_raid;
+      const cfgNow = await getUniverseaConfig(db);
+      const keptZones = kr.clear_others
+        ? []
+        : (cfgNow.kragor_zones || []).filter((z) => z.system_id !== kr.system_id);
+      keptZones.push({
+        system_id: kr.system_id,
+        count: Math.max(1, Math.min(5, Math.round(Number(kr.count) || 2))),
+        hp: Math.max(60, Math.min(220, Math.round(Number(kr.hp) || 110))),
+        bounty: Math.max(250, Math.min(750, Math.round(Number(kr.bounty) || 450))),
+        label: String(kr.label || proposal.title).slice(0, 64),
+        expires_unix: now + durHrs * 3600,
+      });
+      evUpdates.kragor_zones_json = JSON.stringify(keptZones);
     }
     await setUniverseaConfig(db, evUpdates);
     if (payload.commodity_shock && baseWorld.COMMODITIES[payload.commodity_shock.commodity_id]) {

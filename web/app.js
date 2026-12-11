@@ -1787,7 +1787,7 @@
             ctx.fillText(`${I.trEntity(obj.id, obj.name)} (${fmtDist(obj.dist)})`, x + r * 1.05 + 10, y - 4);
           }
         } else if (obj.type === "asteroid") {
-          drawAsteroid(x, y, r, obj.phase, obj.id, obj.ore, sunL);
+          if (!use3D) drawAsteroid(x, y, r, obj.phase, obj.id, obj.ore, sunL);
         } else if (obj.type === "ship") {
           drawRemoteShip(x, y, r, obj, frame.time, use3D);
         }

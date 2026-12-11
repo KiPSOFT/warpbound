@@ -516,6 +516,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     dynamic_stations: dynWorld.dynamicStations,
     active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
     active_hazards: uniCfg.active_hazards || [],
+    kragor_zones: uniCfg.kragor_zones || [],
     economy_multipliers: {
       price: uniCfg.price_multiplier || 1.0,
       reward: uniCfg.reward_multiplier || 1.0,

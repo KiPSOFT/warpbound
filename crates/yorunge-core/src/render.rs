@@ -180,6 +180,19 @@ pub fn build_render_frame_json(
             rs.dir.x, rs.dir.y, rs.dir.z
         ));
     }
+    out.push_str("],\"asteroids\":[");
+    let mut afirst = true;
+    for a in &system.asteroids {
+        if a.pos.dist(ship_pos) > 15000.0 {
+            continue;
+        }
+        if !afirst { out.push(','); }
+        afirst = false;
+        out.push_str(&format!(
+            "{{\"pos\":[{:.1},{:.1},{:.1}],\"radius\":{:.1},\"ore\":{},\"phase\":{:.2}}}",
+            a.pos.x, a.pos.y, a.pos.z, a.radius, a.ore_remaining, a.rot_phase
+        ));
+    }
     out.push_str("]},");
 
     // 1. Stars projected onto screen [-2..2]

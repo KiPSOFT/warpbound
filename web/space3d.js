@@ -2204,6 +2204,57 @@
     return mb.build(gl);
   }
 
+  function buildAsteroidMesh(gl, seed) {
+    const mb = new StationMeshBuilder();
+    const latN = 8, lonN = 12;
+    const verts = [];
+    const disp = (x, y, z) => {
+      const n1 = Math.sin(x * 3.1 + seed * 1.7) * Math.cos(y * 2.7 - seed * 0.9) * Math.sin(z * 3.4 + seed);
+      const n2 = Math.cos(x * 6.3 - z * 5.2 + seed * 2.3) * Math.sin(y * 5.8 + seed);
+      return 1.0 + n1 * 0.28 + n2 * 0.11;
+    };
+    for (let i = 0; i <= latN; i++) {
+      const th = (i / latN) * Math.PI;
+      const st = Math.sin(th), ct = Math.cos(th);
+      const row = [];
+      for (let j = 0; j <= lonN; j++) {
+        const ph = (j / lonN) * Math.PI * 2;
+        const ux = st * Math.cos(ph), uy = ct, uz = st * Math.sin(ph);
+        const r = disp(ux, uy, uz);
+        const shade = 0.24 + (r - 0.7) * 0.35;
+        const col = [
+          Math.max(0.14, Math.min(0.52, shade * 1.06)),
+          Math.max(0.13, Math.min(0.48, shade * 0.98)),
+          Math.max(0.12, Math.min(0.44, shade * 0.90)),
+          0.0,
+        ];
+        row.push({ p: [ux * r, uy * r, uz * r], col });
+      }
+      verts.push(row);
+    }
+    const pushTri = (a, b, c) => {
+      const ux = b.p[0] - a.p[0], uy = b.p[1] - a.p[1], uz = b.p[2] - a.p[2];
+      const vx = c.p[0] - a.p[0], vy = c.p[1] - a.p[1], vz = c.p[2] - a.p[2];
+      let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      nx /= nl; ny /= nl; nz /= nl;
+      const base = mb.pos.length / 3;
+      mb._v(a.p[0], a.p[1], a.p[2], nx, ny, nz, a.col);
+      mb._v(b.p[0], b.p[1], b.p[2], nx, ny, nz, b.col);
+      mb._v(c.p[0], c.p[1], c.p[2], nx, ny, nz, c.col);
+      mb.idx.push(base, base + 1, base + 2);
+    };
+    for (let i = 0; i < latN; i++) {
+      for (let j = 0; j < lonN; j++) {
+        const v00 = verts[i][j], v10 = verts[i + 1][j];
+        const v01 = verts[i][j + 1], v11 = verts[i + 1][j + 1];
+        if (i > 0) pushTri(v00, v01, v10);
+        if (i < latN - 1) pushTri(v10, v01, v11);
+      }
+    }
+    return mb.build(gl);
+  }
+
   function shipIdFromName(name) {
     const n = String(name || "").toLowerCase();
     if (n.includes("kervan") || n.includes("caravan") || n.includes("yük") || n.includes("yuk") || n.includes("freighter")) return "yuk_gemisi";
@@ -2294,6 +2345,11 @@
         kesif: buildShipMesh(gl, "kesif"),
         kragor: buildShipMesh(gl, "kragor"),
       };
+      this.asteroidMeshes = [
+        buildAsteroidMesh(gl, 1.3),
+        buildAsteroidMesh(gl, 3.7),
+        buildAsteroidMesh(gl, 6.1),
+      ];
 
       this.ready = true;
     }
@@ -2485,7 +2541,8 @@
       // 2.5 Render 3D Player Ship (in External 3rd-Person Camera) + All 3D Remote Player & NPC Ships!
       const drawPlayerShip = Boolean(camOpts && camOpts.external);
       const worldShips = (frame.world3d && frame.world3d.ships) || [];
-      if (drawPlayerShip || worldShips.length > 0) {
+      const worldAsteroids = (frame.world3d && frame.world3d.asteroids) || [];
+      if (drawPlayerShip || worldShips.length > 0 || worldAsteroids.length > 0) {
         gl.useProgram(this.progShip);
         gl.uniformMatrix4fv(gl.getUniformLocation(this.progShip, "uProj"), false, proj);
         // Camera-relative rendering in 64-bit JS prevents float32 jitter at 50–200km outer-system coordinates!
@@ -2548,6 +2605,21 @@
           const uz = fx * ry - fy * rx;
           const relPos = [rs.pos[0] - cam.pos[0], rs.pos[1] - cam.pos[1], rs.pos[2] - cam.pos[2]];
           this._drawShipMesh(gl, mesh, relPos, [rx, ry, rz], [ux, uy, uz], [fx, fy, fz], sc);
+        }
+
+        // 2.6 Render True 3D Rocky Asteroids with Hardware Depth Buffer Occlusion!
+        for (let ai = 0; ai < worldAsteroids.length; ai++) {
+          const ast = worldAsteroids[ai];
+          const relPos = [ast.pos[0] - cam.pos[0], ast.pos[1] - cam.pos[1], ast.pos[2] - cam.pos[2]];
+          const ang = (ast.phase || 0) + (frame.time || 0) * 0.14;
+          const ca = Math.cos(ang), sa = Math.sin(ang);
+          const tilt = ((ai % 5) - 2) * 0.28;
+          const ct = Math.cos(tilt), st = Math.sin(tilt);
+          const right = [ca, 0, -sa];
+          const up = [sa * st, ct, ca * st];
+          const fwd = [sa * ct, -st, ca * ct];
+          const mesh = this.asteroidMeshes[ai % this.asteroidMeshes.length];
+          this._drawShipMesh(gl, mesh, relPos, right, up, fwd, ast.radius || 28);
         }
       }
 

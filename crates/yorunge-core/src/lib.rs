@@ -199,6 +199,8 @@ pub struct Simulation {
     pub pilot: PilotState,
     pub remote_players: Vec<RemotePlayer>,
     pub raiders: Vec<RaiderShip>,
+    pub kragor_zones: Vec<(String, usize, f64, i64)>, // (system_id, count, hp, bounty) decided by Universea
+    pub kragor_zones_from_server: bool,
     pub stars: Vec<StarPoint>,
     pub time_sec: f64,
     pub input: FlightInput,
@@ -215,6 +217,8 @@ impl Simulation {
             pilot: PilotState::new("Pilot-01".into()),
             remote_players: Vec::new(),
             raiders: Vec::new(),
+            kragor_zones: Vec::new(),
+            kragor_zones_from_server: false,
             stars: generate_starfield(),
             time_sec: 0.0,
             input: FlightInput::default(),
@@ -327,12 +331,28 @@ impl Simulation {
     }
 
     fn ensure_raiders_for_system(&mut self, sys_id: &str) {
-        if sys_id == "merkez" {
+        let zone_cfg: Option<(usize, f64, i64)> = if self.kragor_zones_from_server {
+            self.kragor_zones
+                .iter()
+                .find(|(sid, _, _, _)| sid == sys_id)
+                .map(|(_, c, hp, b)| (*c, *hp, *b))
+        } else {
+            match sys_id {
+                "maden" => Some((2, 75.0, 350)),
+                "sinir" => Some((3, 110.0, 480)),
+                "karanlik_kusak" => Some((3, 145.0, 650)),
+                _ => None,
+            }
+        };
+
+        let Some((count, base_hp, base_bounty)) = zone_cfg else {
+            self.raiders.retain(|r| r.system_id != sys_id);
+            return;
+        };
+        if self.raiders.iter().filter(|r| r.system_id == sys_id).count() == count {
             return;
         }
-        if self.raiders.iter().any(|r| r.system_id == sys_id) {
-            return;
-        }
+        self.raiders.retain(|r| r.system_id != sys_id);
         let Some(sys) = self.universe.system(sys_id) else {
             return;
         };
@@ -348,12 +368,12 @@ impl Simulation {
             anchors.push(Vec3::new(-4200.0, -180.0, 4600.0));
         }
 
-        let (count, base_hp, base_bounty, rank_names): (usize, f64, i64, [&str; 3]) = match sys_id {
-            "maden" => (2, 75.0, 350, ["Kragor Öncüsü Kor'Vek", "Kragor Öncüsü Torg", "Kragor Avcısı Drax"]),
-            "sinir" => (3, 110.0, 480, ["Kragor Akıncısı Martok", "Kragor Akıncısı Krell", "Kragor Yırtıcısı Vorn"]),
-            "karanlik_kusak" => (3, 145.0, 650, ["Kragor Savaş Beyi Kael", "Kragor Kıyıcı Gorn", "Kragor Akıncısı Zek"]),
-            _ => (3, 130.0, 560, ["Kragor Sınır Akıncısı", "Kragor Yırtıcı Kuş", "Kragor Savaş Beyi"]),
-        };
+        let rank_names: [&str; 4] = [
+            "Kragor Akıncısı Martok",
+            "Kragor Yırtıcısı Kor'Vek",
+            "Kragor Savaş Beyi Kael",
+            "Kragor Kıyıcı Gorn",
+        ];
 
         for i in 0..count {
             let anchor = anchors[i % anchors.len()];
@@ -1649,6 +1669,18 @@ impl Simulation {
                         let label = h.get("label").and_then(|v| v.as_str()).unwrap_or("SEKTÖR TEHLİKESİ").to_string();
                         let dps = h.get("dps").and_then(|v| v.as_f64()).unwrap_or(2.5).clamp(0.5, 7.5);
                         self.pilot.active_hazards.push((h_sys.to_string(), label, dps));
+                    }
+                }
+            }
+            if let Some(kz_arr) = data.get("kragor_zones").and_then(|v| v.as_arr()) {
+                self.kragor_zones_from_server = true;
+                self.kragor_zones.clear();
+                for z in kz_arr {
+                    if let Some(z_sys) = z.get("system_id").and_then(|v| v.as_str()) {
+                        let cnt = z.get("count").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 5) as usize;
+                        let hp = z.get("hp").and_then(|v| v.as_f64()).unwrap_or(110.0).clamp(60.0, 220.0);
+                        let bounty = z.get("bounty").and_then(|v| v.as_i64()).unwrap_or(450).clamp(250, 750);
+                        self.kragor_zones.push((z_sys.to_string(), cnt, hp, bounty));
                     }
                 }
             }
