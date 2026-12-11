@@ -244,6 +244,18 @@ export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, c
     lines.push("Aktif Kragor Akıncı Bölgeleri: Yok (henüz Kragor akını konuşlandırılmadı)");
   }
 
+  // 1.5 Live System -> Station Topology (includes all base + Universea dynamic systems & stations!)
+  const sysStationsMap = {};
+  for (const st of Object.values(world.allStations || {})) {
+    if (!sysStationsMap[st.system_id]) sysStationsMap[st.system_id] = [];
+    sysStationsMap[st.system_id].push(`${st.name} [${st.id}]`);
+  }
+  const topologyLines = Object.values(world.allSystems || {}).map((s) => {
+    const sts = sysStationsMap[s.id] || [];
+    return `${s.name} [${s.id}]: ${sts.length > 0 ? sts.join(", ") : "istasyon yok"}`;
+  });
+  lines.push(`Sistem → İstasyon Haritası (her istasyonu mutlaka kendi sistem adıyla an): ${topologyLines.join(" | ")}`);
+
   // 2. Approved Events & Council Decisions
   const approved = approvedRes.results || [];
   if (approved.length > 0) {
@@ -988,7 +1000,7 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 - Toplam kayıtlı pilot: ${pilotStats?.cnt || 0} (Ortalama bakiye: ${Math.round(pilotStats?.avg_cr || 1200)} GPL)
 - Son 24 saatte tamamlanan görev: ${completedCnt?.cnt || 0}
 - Aktif sistemler: ${Object.values(world.allSystems).map((s) => `${s.id} (${s.name})`).join(", ")}
-- Aktif istasyonlar: ${Object.values(world.allStations).map((s) => `${s.id} (${s.name})`).join(", ")}
+- Aktif istasyonlar (sistemleriyle): ${Object.values(world.allStations).map((s) => `${s.id} (${s.name} @ ${world.allSystems[s.system_id]?.name || s.system_id})`).join(", ")}
 - Mevcut bekleyen öneri sayısı: ${pendingPropCnt?.cnt || 0}
 
 ${liveContext}

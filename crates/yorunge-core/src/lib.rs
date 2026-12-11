@@ -338,7 +338,7 @@ impl Simulation {
                 .map(|(_, c, hp, b)| (*c, *hp, *b))
         } else {
             match sys_id {
-                "maden" => Some((2, 75.0, 350)),
+                "kusak" => Some((2, 75.0, 350)),
                 "sinir" => Some((3, 110.0, 480)),
                 "karanlik_kusak" => Some((3, 145.0, 650)),
                 _ => None,
@@ -357,8 +357,12 @@ impl Simulation {
             return;
         };
         let mut anchors: Vec<Vec3> = Vec::new();
+        // Place Kragor raiders along active station approaches (~2.4km away) so pilots encounter them on patrol/undock!
+        for st in &sys.stations {
+            anchors.push(st.pos.add(Vec3::new(1900.0, 260.0, 1600.0)));
+        }
         for b in &sys.bodies {
-            if matches!(b.kind, universe::BodyKind::AsteroidBelt | universe::BodyKind::Anomaly | universe::BodyKind::Planet) {
+            if matches!(b.kind, universe::BodyKind::AsteroidBelt | universe::BodyKind::Anomaly) {
                 let offset = Vec3::new(b.radius + 1400.0, 260.0, 1100.0);
                 anchors.push(b.pos.add(offset));
             }
