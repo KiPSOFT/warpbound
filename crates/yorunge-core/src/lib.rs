@@ -2930,9 +2930,13 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                         continue;
                     }
                     let is_target_body = ap.target_body_id.as_deref() == Some(body.id.as_str());
+                    if is_target_body {
+                        // Target body has its own safe stop_dist outside the atmosphere; never push away from it!
+                        continue;
+                    }
                     let pad = match body.kind {
                         universe::BodyKind::Star => 1700.0,
-                        _ => if is_target_body { 550.0 } else { 850.0 },
+                        _ => 850.0,
                     };
                     let clear_r = body.radius + pad;
                     let to_body = body.pos.sub(pilot.pos);
@@ -2964,7 +2968,13 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                     }
                 }
                 if avoid.len() > 0.001 {
-                    steer_dir = dir.add(avoid).norm();
+                    let combined = dir.add(avoid);
+                    if combined.len() > 0.15 {
+                        steer_dir = combined.norm();
+                    } else {
+                        let up = if dir.y.abs() < 0.9 { Vec3::new(0.0, 1.0, 0.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+                        steer_dir = dir.cross(up).norm();
+                    }
                 }
             }
 
@@ -2975,7 +2985,7 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
             } else if let Some(b_id) = &ap.target_body_id {
                 universe
                     .find_body(b_id)
-                    .map(|(_, b)| b.radius + 950.0)
+                    .map(|(_, b)| b.radius + if b.kind == universe::BodyKind::Star { 1600.0 } else { 950.0 })
                     .unwrap_or(680.0)
             } else {
                 680.0
