@@ -414,6 +414,7 @@ impl ServerWorld {
                             fuel_cost: 0.0,
                             fuel_paid: true,
                             warp_distance_ly: 0.0,
+                            turbo: false,
                         });
                     }
                 }
@@ -1013,6 +1014,7 @@ impl ServerWorld {
                     fuel_cost: preview.fuel_cost,
                     fuel_paid: true,
                     warp_distance_ly: preview.distance_ly,
+                    turbo: false,
                 });
                 pilot.last_notice = format!("Otopilot sunucuda başlatıldı: {}", preview.target_name);
                 Ok(pilot.last_notice.clone())
