@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "warpbound"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "egui",
@@ -3841,7 +3841,7 @@ dependencies = [
 
 [[package]]
 name = "yorunge-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "zerocopy"

@@ -74,9 +74,33 @@
     return `<span class="badge system">⚙️ Sistem Duyurusu</span>`;
   }
 
+  function applyDownloadButton() {
+    const dl = $("btn-download");
+    if (!dl) return;
+    const ua = (navigator.userAgent || "").toLowerCase();
+    const base = "https://github.com/KiPSOFT/warpbound/releases/latest/download";
+    if (ua.includes("iphone") || ua.includes("ipad") || ua.includes("android")) {
+      dl.href = "https://github.com/KiPSOFT/warpbound/releases/latest";
+      dl.textContent = isEn() ? "⬇ Desktop App" : "⬇ Masaüstü";
+    } else if (ua.includes("mac")) {
+      dl.href = `${base}/warpbound-macos.tar.gz`;
+      dl.textContent = isEn() ? "⬇ macOS App" : "⬇ macOS İndir";
+    } else if (ua.includes("win")) {
+      dl.href = `${base}/warpbound-windows.zip`;
+      dl.textContent = isEn() ? "⬇ Windows App" : "⬇ Windows İndir";
+    } else if (ua.includes("linux")) {
+      dl.href = `${base}/warpbound-linux.tar.gz`;
+      dl.textContent = isEn() ? "⬇ Linux App" : "⬇ Linux İndir";
+    } else {
+      dl.href = "https://github.com/KiPSOFT/warpbound/releases/latest";
+      dl.textContent = isEn() ? "⬇ Download App" : "⬇ Uygulama İndir";
+    }
+  }
+
   function applyStaticLang() {
     document.documentElement.lang = lang;
     $("btn-lang").textContent = isEn() ? "🌐 TR" : "🌐 EN";
+    applyDownloadButton();
     $("pano-title").textContent = isEn() ? "🚀 WARPBOUND BOARD" : "🚀 WARPBOUND PANO";
     $("pano-sub").textContent = isEn()
       ? "Galactic Announcements · Leaderboard · Pilot Guide"
@@ -320,6 +344,9 @@
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || "Failed");
       panoData = data;
+      if (data.version && $("pano-version")) {
+        $("pano-version").textContent = `v${data.version}`;
+      }
 
       $("st-pilots").textContent = fmtNum(data.stats.total_pilots);
       $("st-online").textContent = fmtNum(data.stats.online_pilots);

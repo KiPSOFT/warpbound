@@ -10,6 +10,8 @@ import {
   runUniverseaTacticalTick,
 } from "./universea.js";
 
+const APP_VERSION = "0.2.0";
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Content-Type",
@@ -569,7 +571,7 @@ export default {
     }
 
     if (request.method === "GET" && path === "/api/health") {
-      return jsonResp({ ok: true, online: true, engine: "cloudflare-d1", universea: true });
+      return jsonResp({ ok: true, online: true, version: APP_VERSION, engine: "cloudflare-d1", universea: true });
     }
 
     if (request.method === "GET" && path === "/api/pano") {
@@ -652,6 +654,7 @@ export default {
 
       return jsonResp({
         ok: true,
+        version: APP_VERSION,
         stats: {
           total_pilots: totalPilotsRow?.c || 0,
           online_pilots: onlinePilotsRow?.c || 0,

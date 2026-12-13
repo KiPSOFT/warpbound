@@ -1247,5 +1247,40 @@ command=Some(json!({"cmd":if port{"station"}else{"direct"},"text":msg,"target_pi
             money(d["credits"].as_i64().unwrap_or_default()),
         );
     });
+    card(ui, |ui| {
+        title(
+            ui,
+            &format!(
+                "{} · v{}",
+                tr(en, "MASAÜSTÜ UYGULAMASI & GITHUB", "DESKTOP APP & GITHUB"),
+                account::VERSION
+            ),
+        );
+        meta(
+            ui,
+            tr(
+                en,
+                "Warpbound'u tarayıcı olmadan tam performansla yerel (native) uygulama olarak oynayabilir veya kaynak kodunu inceleyebilirsin.",
+                "Play Warpbound natively at full performance without a browser, or browse the source code on GitHub.",
+            ),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if act(ui, "GitHub", WHITE, 82., true) {
+                account::open_url(account::GITHUB_URL);
+            }
+            if act(ui, "⬇ macOS", CYAN, 92., true) {
+                account::open_url(account::DOWNLOAD_MACOS);
+            }
+            if act(ui, "⬇ Windows", CYAN, 102., true) {
+                account::open_url(account::DOWNLOAD_WINDOWS);
+            }
+            if act(ui, "⬇ Linux", CYAN, 88., true) {
+                account::open_url(account::DOWNLOAD_LINUX);
+            }
+            if act(ui, tr(en, "Tüm Sürümler", "All Releases"), GOLD, 118., true) {
+                account::open_url(account::RELEASES_URL);
+            }
+        });
+    });
     command
 }

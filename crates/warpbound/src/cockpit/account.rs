@@ -1,9 +1,19 @@
 use super::*;
-pub fn board() {
-    let url = format!("{}/pano.html", network::server());
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const GITHUB_URL: &str = "https://github.com/KiPSOFT/warpbound";
+pub const RELEASES_URL: &str = "https://github.com/KiPSOFT/warpbound/releases/latest";
+pub const DOWNLOAD_MACOS: &str =
+    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-macos.tar.gz";
+pub const DOWNLOAD_WINDOWS: &str =
+    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-windows.zip";
+pub const DOWNLOAD_LINUX: &str =
+    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-linux.tar.gz";
+
+pub fn open_url(url: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(window) = web_sys::window() {
-        let _ = window.open_with_url_and_target_and_features(&url, "_blank", "noopener");
+        let _ = window.open_with_url_and_target_and_features(url, "_blank", "noopener");
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -18,6 +28,37 @@ pub fn board() {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let mut open = std::process::Command::new("xdg-open");
         let _ = open.arg(url).spawn();
+    }
+}
+
+pub fn board() {
+    open_url(&format!("{}/pano.html", network::server()));
+}
+
+pub fn detected_desktop_download() -> Option<(&'static str, &'static str)> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let ua = web_sys::window()?
+            .navigator()
+            .user_agent()
+            .ok()?
+            .to_lowercase();
+        if ua.contains("iphone") || ua.contains("ipad") || ua.contains("android") {
+            return None;
+        }
+        if ua.contains("mac") {
+            Some(("macOS", DOWNLOAD_MACOS))
+        } else if ua.contains("win") {
+            Some(("Windows", DOWNLOAD_WINDOWS))
+        } else if ua.contains("linux") {
+            Some(("Linux", DOWNLOAD_LINUX))
+        } else {
+            Some(("App", RELEASES_URL))
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
     }
 }
 impl Interface {

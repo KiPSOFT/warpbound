@@ -718,6 +718,18 @@ impl Interface {
                                 if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
                                     account::board();
                                 }
+                                if rect.width() > 980.
+                                    && button(ui, "GitHub", "", DIM).clicked()
+                                {
+                                    account::open_url(account::GITHUB_URL);
+                                }
+                                if rect.width() > 980. {
+                                    if let Some((os, url)) = account::detected_desktop_download() {
+                                        if button(ui, &format!("⬇ {os}"), "", GOLD).clicked() {
+                                            account::open_url(url);
+                                        }
+                                    }
+                                }
                                 let label = if self.net.online() {
                                     self.net.name.clone()
                                 } else if self.net.storage_error {
