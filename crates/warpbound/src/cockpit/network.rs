@@ -13,6 +13,12 @@ pub fn server() -> String {
     if let Ok(url) = std::env::var("WARPBOUND_SERVER") {
         return url.trim_end_matches('/').to_owned();
     }
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        if origin.starts_with("https://") {
+            return origin.trim_end_matches('/').to_owned();
+        }
+    }
     LIVE.into()
 }
 
