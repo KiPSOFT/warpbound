@@ -1185,7 +1185,9 @@ export default {
           ? `⚡ Lazer Silahı Seviye ${p[col]} yükseltildi (-${cost} GPL).`
           : `Gemi yükseltmesi tamamlandı (-${cost} GPL).`;
       } else if (cmd === "claim_bounty") {
-        const bounty = Math.max(250, Math.min(750, Math.round(Number(body.bounty) || 350)));
+        const baseBounty = Math.max(250, Math.min(750, Math.round(Number(body.bounty) || 350)));
+        const rewardMult = Number(uniCfg.reward_multiplier) || 1.0;
+        const bounty = Math.max(250, Math.min(1200, Math.round(baseBounty * rewardMult)));
         const rId = String(body.raider_id || "kragor").slice(0, 64);
         const rName = String(body.raider_name || "Kragor Akıncısı").slice(0, 60);
         const recent = (exp.recent_bounties && typeof exp.recent_bounties === "object") ? exp.recent_bounties : {};
@@ -1202,7 +1204,20 @@ export default {
         exp.kragor_kills = (Number(exp.kragor_kills) || 0) + 1;
         p.credits += bounty;
         p.exploration_json = JSON.stringify(exp);
-        msg = `💥 ${rName} yok edildi! (+${bounty} GPL av ödülü)`;
+
+        // Log rolling 20-minute kill heatmap in universea_config so Universea detects camping & adapts fleets!
+        const killsRow = await db.prepare("SELECT value FROM universea_config WHERE key = 'recent_kragor_kills_json'").first().catch(() => null);
+        const recentKills = parseJsonSafe(killsRow?.value, []);
+        const updatedKills = (Array.isArray(recentKills) ? recentKills : [])
+          .filter((k) => k && now - (Number(k.ts) || 0) <= 1200)
+          .slice(-39);
+        updatedKills.push({ system_id: p.system_id, pilot: p.pilot_name, ts: now });
+        await db.prepare("INSERT OR REPLACE INTO universea_config (key, value) VALUES ('recent_kragor_kills_json', ?1)")
+          .bind(JSON.stringify(updatedKills)).run().catch(() => {});
+
+        msg = rewardMult !== 1.0
+          ? `💥 ${rName} yok edildi! (+${bounty} GPL av ödülü · ${rewardMult.toFixed(2)}x)`
+          : `💥 ${rName} yok edildi! (+${bounty} GPL av ödülü)`;
       } else if (cmd === "buy_ship") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "Gemi satın almak veya değiştirmek için bir istasyona yanaşın." }, 400);

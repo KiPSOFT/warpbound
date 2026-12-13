@@ -48,6 +48,10 @@ export async function getUniverseaConfig(db) {
     : [];
   const rawCommMult = parseJsonSafe(map.commodity_multipliers_json, {});
   const commMult = rawCommMult && typeof rawCommMult === "object" && !Array.isArray(rawCommMult) ? rawCommMult : {};
+  const rawRecentKills = parseJsonSafe(map.recent_kragor_kills_json, []);
+  const recentKragorKills = Array.isArray(rawRecentKills)
+    ? rawRecentKills.filter((k) => k && k.system_id && now - (Number(k.ts) || 0) <= 1200)
+    : [];
   return {
     model: map.model || DEFAULT_UNIVERSEA_MODEL,
     system_prompt: String(map.system_prompt || "").trim(),
@@ -59,6 +63,7 @@ export async function getUniverseaConfig(db) {
     commodity_multipliers: commMult,
     active_hazards: activeHazards,
     kragor_zones: kragorZones,
+    recent_kragor_kills: recentKragorKills,
     active_event: parseJsonSafe(map.active_event_json, null),
     last_cron_unix: parseInt(map.last_cron_unix || "0", 10) || 0,
   };
@@ -237,12 +242,27 @@ export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, c
   if (cfg.kragor_zones && cfg.kragor_zones.length > 0) {
     lines.push(
       `Aktif Kragor Akıncı Bölgeleri: ${cfg.kragor_zones
-        .map((z) => `${z.system_id} (${z.count} gemi, ${z.hp} HP, ${z.bounty} GPL ödül)`)
+        .map((z) => `${z.system_id} (${z.count} gemi, ${z.hp} HP, ${z.bounty} GPL taban × ${cfg.reward_multiplier.toFixed(2)}x)`)
         .join(" | ")}`
     );
   } else {
     lines.push("Aktif Kragor Akıncı Bölgeleri: Yok (henüz Kragor akını konuşlandırılmadı)");
   }
+  const killCounts = {};
+  for (const k of cfg.recent_kragor_kills || []) {
+    if (now - (Number(k.ts) || 0) <= 900) {
+      if (!killCounts[k.system_id]) killCounts[k.system_id] = { count: 0, pilots: new Set() };
+      killCounts[k.system_id].count += 1;
+      if (k.pilot) killCounts[k.system_id].pilots.add(k.pilot);
+    }
+  }
+  const killHeat = Object.entries(killCounts).map(([sid, info]) => {
+    const flag = info.count >= 3 ? " ⚠️ YOĞUN KAMP / AV BASKISI" : "";
+    return `${sid}: ${info.count} imha (${Array.from(info.pilots).join(", ")})${flag}`;
+  });
+  lines.push(
+    `Son 15 dk Kragor İmha Yoğunluğu (Kamp/Farm Isı Haritası): ${killHeat.length > 0 ? killHeat.join(" | ") : "Henüz imha yok"}`
+  );
 
   // 1.5 Live System -> Station Topology (includes all base + Universea dynamic systems & stations!)
   const sysStationsMap = {};
@@ -1486,6 +1506,10 @@ Görev: Kragor savaş filolarının şu an hangi 1-3 sistemde konuşlu olacağı
 Kurallar:
 - "merkez" sistemine Kragor koyma (yeni oyuncular için güvenli kalsın).
 - Aktif pilotların bulunduğu veya komşu olduğu dış sistemlerde gerilim ve av fırsatı oluştur ama filoları her 5 dakikada mantıklı bir rota izleyerek kaydır.
+- ANTİ-KAMP / DİNAMİK TEPKİ: Yukarıdaki "Son 15 dk Kragor İmha Yoğunluğu"nda bir sistemde 3+ imha (YOĞUN KAMP / AV BASKISI) görüyorsan, Kragor komutanlığı buna mutlaka tepki versin:
+  1) Ya o sistemdeki Kragor filosunu tamamen geri çekip başka bir dış sisteme kaydır (pilotun tek noktada bekleyip kolay puan kasmasını boz) VE intel_notice ile "Kragorlar ağır kayıp verip X sisteminden çekildi, Y sistemine kayıyor" duyur;
+  2) Ya da çok yüksek HP'li (155-190 HP) kısa bir elit misilleme filosu gönderip ardından rotasyon başlat.
+- Ödül çarpanı (${cfg.reward_multiplier.toFixed(2)}x) artık Kragor av ödüllerine de doğrudan uygulanır; tehlikesiz bölgelerde taban ödülü düşük (300-440 GPL), tehlikeli bölgelerde yüksek (500-700 GPL) tut.
 - Sadece geçerli JSON döndür:
 {
   "kragor_zones": [
