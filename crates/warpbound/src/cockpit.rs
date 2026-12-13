@@ -77,6 +77,7 @@ struct Interface {
     hit: String,
     last_global_notice_id: i64,
     uni_banner: String,
+    uni_banner_en: String,
     uni_banner_until: f64,
     touch_ui: bool,
     touch_fwd: f64,
@@ -297,6 +298,7 @@ impl Interface {
             hit: String::new(),
             last_global_notice_id: 0,
             uni_banner: String::new(),
+            uni_banner_en: String::new(),
             uni_banner_until: 0.,
             touch_ui: false,
             touch_fwd: 0.,
@@ -464,8 +466,18 @@ impl Interface {
                     let first_load = self.last_global_notice_id == 0;
                     self.last_global_notice_id = nid;
                     if !first_load {
-                        if let Some(txt) = last["text"].as_str() {
-                            self.uni_banner = txt.to_string();
+                        let raw_tr = last["text"].as_str().unwrap_or("").trim();
+                        let raw_en = last["text_en"].as_str().unwrap_or("").trim();
+                        let (tr_s, en_s) = if !raw_en.is_empty() {
+                            (raw_tr.to_string(), raw_en.to_string())
+                        } else if let Some((a, b)) = raw_tr.split_once("  |  EN: ") {
+                            (a.trim().to_string(), format!("🌌 [UNIVERSEA] {}", b.trim()))
+                        } else {
+                            (raw_tr.to_string(), String::new())
+                        };
+                        if !tr_s.is_empty() || !en_s.is_empty() {
+                            self.uni_banner = tr_s;
+                            self.uni_banner_en = en_s;
                             self.uni_banner_until = s.time_sec + 14.0;
                         }
                     }
@@ -473,11 +485,22 @@ impl Interface {
             }
         }
         if !self.menu {
-            let banner_text = if s.time_sec < self.uni_banner_until && !self.uni_banner.is_empty() {
-                Some((CYAN, self.uni_banner.clone()))
+            let banner_text = if s.time_sec < self.uni_banner_until
+                && (!self.uni_banner.is_empty() || !self.uni_banner_en.is_empty())
+            {
+                let picked = if en && !self.uni_banner_en.is_empty() {
+                    self.uni_banner_en.clone()
+                } else {
+                    self.uni_banner.clone()
+                };
+                Some((CYAN, picked))
             } else if let Some(ev) = self.net.data["active_event"].as_object() {
-                let title = ev.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let summary = ev.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let title_tr = ev.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let title_en = ev.get("title_en").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let summary_tr = ev.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let summary_en = ev.get("summary_en").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let title = if en && !title_en.is_empty() { title_en } else { title_tr };
+                let summary = if en && !summary_en.is_empty() { summary_en } else { summary_tr };
                 if !title.is_empty() {
                     let msg = if summary.is_empty() {
                         format!("🌌 UNIVERSEA: {title}")

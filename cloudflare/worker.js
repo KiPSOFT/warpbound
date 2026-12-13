@@ -586,7 +586,7 @@ export default {
         db.prepare("SELECT pilot_name, credits, ship_id, system_id, exploration_json, last_seen_unix FROM pilots ORDER BY credits DESC LIMIT 25").all().catch(() => ({ results: [] })),
         db.prepare("SELECT pilot_name, COUNT(*) as completed_count, SUM(reward) as total_reward FROM completed_missions GROUP BY pilot_name ORDER BY completed_count DESC, total_reward DESC LIMIT 25").all().catch(() => ({ results: [] })),
         db.prepare("SELECT first_discoverer as pilot_name, COUNT(*) as discovery_count FROM shared_discoveries GROUP BY first_discoverer ORDER BY discovery_count DESC LIMIT 25").all().catch(() => ({ results: [] })),
-        db.prepare("SELECT id, kind, text, ts_unix FROM global_notices ORDER BY id DESC LIMIT 50").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT id, kind, text, text_en, ts_unix FROM global_notices ORDER BY id DESC LIMIT 50").all().catch(() => ({ results: [] })),
         loadDynamicUniverse(db, BASE_WORLD),
         getUniverseaConfig(db),
         db.prepare("SELECT COUNT(*) as c FROM pilots").first().catch(() => ({ c: 0 })),

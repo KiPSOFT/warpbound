@@ -1012,12 +1012,14 @@ JSON formatı:
   "proposals": [
     {
       "kind": "galactic_event" | "economy_balance" | "new_station",
-      "title": "Kısa başlık",
-      "summary": "Oyunculara ve evrene etkisi (1-2 cümle)",
+      "title": "Kısa Türkçe başlık",
+      "title_en": "Short English title",
+      "summary": "Oyunculara ve evrene etkisi (Türkçe 1-2 cümle)",
+      "summary_en": "Effect on players and galaxy (English 1-2 sentences)",
       "reasoning": "Universea'nın bu öneriyi oyuncuların motivasyonunu sıcak tutmak için neden sunduğu (1 cümle)",
       "payload": {
-        // galactic_event ise: { "announcement": "...", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "clear_others": false } } (hazard ve kragor_raid opsiyoneldir; kragor_raid ile Kragor savaş gemilerinin hangi sistemde kaç adet çıkacağına sen karar verirsin!)
-        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "..." }
+        // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "clear_others": false } }
+        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
         // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "..." }
       }
     }
@@ -1067,7 +1069,14 @@ JSON formatı:
     const title = String(pr.title || "Universea Evren Önerisi").slice(0, 96);
     const summary = String(pr.summary || "").slice(0, 320);
     const reasoning = String(pr.reasoning || "").slice(0, 280);
-    const payloadJson = JSON.stringify(pr.payload || {});
+    const payloadObj = { ...(pr.payload && typeof pr.payload === "object" ? pr.payload : {}) };
+    if (typeof pr.title_en === "string" && pr.title_en.trim()) {
+      payloadObj.title_en = pr.title_en.trim().slice(0, 96);
+    }
+    if (typeof pr.summary_en === "string" && pr.summary_en.trim()) {
+      payloadObj.summary_en = pr.summary_en.trim().slice(0, 320);
+    }
+    const payloadJson = JSON.stringify(payloadObj);
     await db.prepare(
       `INSERT INTO universea_proposals (id, kind, title, summary, reasoning, payload_json, status, triggered_by, created_unix)
        VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8)`
@@ -1148,12 +1157,13 @@ JSON formatı:
   const body = String(d?.body || fb.body).slice(0, 220);
   const headlineEn = String(d?.headline_en || fb.headline_en).slice(0, 72);
   const bodyEn = String(d?.body_en || fb.body_en).slice(0, 220);
-  const fullText = `🌌 [UNIVERSEA] ${headline} — ${body}  |  EN: ${headlineEn} — ${bodyEn}`;
+  const textTr = `🌌 [UNIVERSEA] ${headline} — ${body}`;
+  const textEn = `🌌 [UNIVERSEA] ${headlineEn} — ${bodyEn}`;
 
-  await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
-    .bind("universea_news", fullText, now).run();
+  await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
+    .bind("universea_news", textTr, textEn, now).run();
 
-  return { ok: true, used_ai: Boolean(ai.ok), headline, body, text: fullText };
+  return { ok: true, used_ai: Boolean(ai.ok), headline, body, text: textTr, text_en: textEn };
 }
 
 // --- 4. Apply an Approved Admin Proposal ---
@@ -1241,9 +1251,13 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     effectSummary = `Yeni istasyon '${stName}' (${sysId}) inşa edildi.`;
   } else if (proposal.kind === "galactic_event") {
     const durHrs = Math.max(1, Math.min(72, Number(payload.duration_hours) || 12));
+    const titleEn = String(payload.title_en || "").trim().slice(0, 96);
+    const summaryEn = String(payload.summary_en || "").trim().slice(0, 320);
     const evObj = {
       title: proposal.title,
+      title_en: titleEn,
       summary: proposal.summary,
+      summary_en: summaryEn,
       started_unix: now,
       expires_unix: now + durHrs * 3600,
     };
@@ -1255,6 +1269,7 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
         system_id: payload.hazard.system_id,
         type: String(payload.hazard.type || "ion_storm").slice(0, 32),
         label: String(payload.hazard.label || proposal.title).slice(0, 64),
+        label_en: String(payload.hazard.label_en || titleEn || "").slice(0, 64),
         dps: Math.max(0.5, Math.min(7.5, Number(payload.hazard.dps) || 2.5)),
         expires_unix: now + durHrs * 3600,
       });
@@ -1285,8 +1300,9 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       }
     }
     const text = payload.announcement || `⚡ GALAKTİK OLAY: ${proposal.title} — ${proposal.summary}`;
-    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
-      .bind("event", text, now).run();
+    const textEn = payload.announcement_en || (titleEn ? `⚡ GALACTIC EVENT: ${titleEn}${summaryEn ? ` — ${summaryEn}` : ""}` : "");
+    await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
+      .bind("event", text, textEn, now).run();
     effectSummary = `Galaktik olay '${proposal.title}' yürürlüğe girdi (${durHrs} saat).`;
   } else if (proposal.kind === "economy_balance") {
     const updates = {};
@@ -1313,8 +1329,9 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       await setUniverseaConfig(db, updates);
     }
     const text = payload.announcement || `📊 EKONOMİ GÜNCELLEMESİ: ${proposal.title} — ${proposal.summary}`;
-    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
-      .bind("economy", text, now).run();
+    const textEn = payload.announcement_en || (payload.title_en ? `📊 ECONOMY UPDATE: ${payload.title_en}${payload.summary_en ? ` — ${payload.summary_en}` : ""}` : "");
+    await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
+      .bind("economy", text, textEn, now).run();
     effectSummary = `Ekonomi dengesi güncellendi (${JSON.stringify(updates)}).`;
   }
 
@@ -1481,7 +1498,8 @@ Kurallar:
       "label": "Kısa filo adı/durumu"
     }
   ],
-  "intel_notice": "Filolar sektör değiştirdiyse 1 kısa cümlelik radar istihbaratı (değişmediyse boş bırak)"
+  "intel_notice": "Filolar sektör değiştirdiyse 1 kısa Türkçe cümlelik radar istihbaratı (değişmediyse boş bırak)",
+  "intel_notice_en": "If fleets moved sectors, 1 short English radar intel sentence (empty if unchanged)"
 }`;
 
   const ai = await callOpenRouter(env, db, {
@@ -1534,6 +1552,7 @@ Kurallar:
   });
 
   const intel = ai.ok && typeof ai.data?.intel_notice === "string" ? ai.data.intel_notice.trim().slice(0, 260) : "";
+  const intelEn = ai.ok && typeof ai.data?.intel_notice_en === "string" ? ai.data.intel_notice_en.trim().slice(0, 260) : "";
   if (nextSig !== prevSig && nextZones.length > 0) {
     const fallbackIntel = `⚔️ KRAGOR FİLO HAREKETİ: ${nextZones
       .map((z) => {
@@ -1542,8 +1561,15 @@ Kurallar:
         return `${curN} (${z.count} gemi${nxtN ? ` → ${nxtN} yönüne` : ""})`;
       })
       .join(" · ")}`;
-    await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
-      .bind("kragor", intel ? `⚔️ ${intel}` : fallbackIntel, now).run().catch(() => {});
+    const fallbackIntelEn = `⚔️ KRAGOR FLEET MOVEMENT: ${nextZones
+      .map((z) => {
+        const curN = world.allSystems[z.system_id]?.name || z.system_id;
+        const nxtN = z.next_target_system_id ? (world.allSystems[z.next_target_system_id]?.name || z.next_target_system_id) : null;
+        return `${curN} (${z.count} ships${nxtN ? ` → heading to ${nxtN}` : ""})`;
+      })
+      .join(" · ")}`;
+    await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
+      .bind("kragor", intel ? `⚔️ ${intel}` : fallbackIntel, intelEn ? `⚔️ ${intelEn}` : fallbackIntelEn, now).run().catch(() => {});
   }
 
   return { ok: true, used_ai: Boolean(ai.ok), active_pilots: activePilots.length + activeGuests.length, zones: nextZones };

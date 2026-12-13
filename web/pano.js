@@ -228,8 +228,8 @@
     const evBox = $("active-event-box");
     if (ev && ev.title) {
       evBox.classList.remove("hidden");
-      $("active-event-title").textContent = ev.title;
-      $("active-event-summary").textContent = ev.summary || "";
+      $("active-event-title").textContent = (isEn() && ev.title_en) ? ev.title_en : ev.title;
+      $("active-event-summary").textContent = (isEn() && ev.summary_en) ? ev.summary_en : (ev.summary || "");
     } else {
       evBox.classList.add("hidden");
     }
@@ -245,7 +245,7 @@
           ${noticeBadge(n.kind)}
           <span>${fmtTime(n.ts_unix)}</span>
         </div>
-        <div class="notice-text">${esc(localizeNoticeText(n.text))}</div>
+        <div class="notice-text">${esc(isEn() && n.text_en ? n.text_en : localizeNoticeText(n.text))}</div>
       </article>
     `).join("");
   }
