@@ -532,6 +532,37 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
     let point = |v: &Value| project(coords(v));
     let mut labels = vec![];
     if !stars {
+        // Draw concentric orbital rings centered on the system's star(s) barycenter
+        let star_pts: Vec<Vec2> = objects
+            .iter()
+            .filter(|(v, k)| *k == "bodies" && v["kind"] == "star")
+            .map(|(v, _)| coords(v))
+            .collect();
+        if !star_pts.is_empty() {
+            let bary = star_pts
+                .iter()
+                .copied()
+                .fold(Vec2::ZERO, |acc, v| acc + v)
+                / (star_pts.len() as f32);
+            let bary_px = project(bary);
+            for (v, k) in &objects {
+                if *k != "bodies" {
+                    continue;
+                }
+                let bk = v["kind"].as_str().unwrap_or("");
+                if matches!(bk, "planet" | "asteroid_belt") {
+                    let r_px = (coords(v) - bary).length() * scale;
+                    if r_px > 6. {
+                        let col = if bk == "asteroid_belt" {
+                            GOLD.gamma_multiply(0.18)
+                        } else {
+                            CYAN.gamma_multiply(0.16)
+                        };
+                        p.circle_stroke(bary_px, r_px, Stroke::new(1_f32, col));
+                    }
+                }
+            }
+        }
         let at = project(ship);
         p.circle_filled(at, 5., CYAN);
         let label = p.text(

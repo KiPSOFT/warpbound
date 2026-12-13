@@ -2699,10 +2699,18 @@ impl Simulation {
                 } else {
                     0.0
                 };
+                let bkind = match b.kind {
+                    universe::BodyKind::Star => "star",
+                    universe::BodyKind::Planet => "planet",
+                    universe::BodyKind::Moon => "moon",
+                    universe::BodyKind::AsteroidBelt => "asteroid_belt",
+                    universe::BodyKind::Anomaly => "anomaly",
+                };
                 out.push_str(&format!(
-                    "{{\"id\":{},\"name\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"kind\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
                     escape_json(&b.id),
                     escape_json(&b.name),
+                    escape_json(bkind),
                     b.pos.x,
                     b.pos.y,
                     b.pos.z,

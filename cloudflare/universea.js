@@ -742,7 +742,9 @@ JSON formatı:
   if (isBinary) {
     const compClass = starTable[d.companion_star_class] ? d.companion_star_class : (starClass === "M" ? "K" : "M");
     const compSpecs = starTable[compClass];
-    const sep = Math.round((starSpecs.radius + compSpecs.radius) * 0.65 + 2200);
+    const compR = Math.round(compSpecs.radius * 0.82);
+    // Guarantee wide physical clearance between binary stars (surfaces >= 5,000 m apart!)
+    const sep = Math.round(starSpecs.radius + compR + 5200);
     bodies.push({
       id: `${sysId}_yildiz_a`,
       name: String(d.sun_name || `${sysName} A`).slice(0, 48),
@@ -767,7 +769,7 @@ JSON formatı:
       kind: "star",
       planet_type: "star",
       pos: [barycenter[0] + Math.round(sep * 0.55), barycenter[1] + 420, barycenter[2] + 900],
-      radius: Math.round(compSpecs.radius * 0.82),
+      radius: compR,
       color: compSpecs.color,
       secondary_color: "#d94524",
       has_rings: false,
@@ -799,17 +801,18 @@ JSON formatı:
   const innerGroup = normalizedPlanets.filter((p) => p.zone === "inner" || p.zone === "habitable");
   const outerGroup = normalizedPlanets.filter((p) => p.zone === "outer" || p.zone === "cryo");
 
-  const goldenAngle = 2.3999632297; // ~137.5° guarantees wide 360° separation
+  const totalSlots = innerGroup.length + outerGroup.length + 1; // planets + mid-system belt
+  const angleStep = (Math.PI * 2) / Math.max(4, totalSlots);
   const startAngle = 0.65 + ((existingCoords.length * 1.17) % (Math.PI * 2));
   const placedPlanets = [];
-  let currentOrbitR = Math.round((isBinary ? 19500 : 15500) * starSpecs.lumScale);
+  let currentOrbitR = Math.round((isBinary ? 21000 : 16500) * starSpecs.lumScale);
   let slotIdx = 0;
 
   const placePlanetOnUniqueOrbit = (pl) => {
     const orbitR = currentOrbitR;
-    // Strict Kepler / Titius-Bode clearance: next orbit is ALWAYS >= 1.38x AND >= +13,500 m further out!
-    currentOrbitR = Math.round(Math.max(orbitR + 13500, orbitR * 1.38));
-    const angle = startAngle + slotIdx * goldenAngle;
+    // Balanced Kepler / Titius-Bode spacing: distinct concentric orbits without runaway 160km blowup
+    currentOrbitR = Math.round(orbitR + 13000 + slotIdx * 1600);
+    const angle = startAngle + slotIdx * angleStep + (slotIdx % 2 === 0 ? 0.14 : -0.11);
     const px = Math.round(barycenter[0] + Math.cos(angle) * orbitR);
     const pz = Math.round(barycenter[2] + Math.sin(angle) * orbitR);
     const py = Math.round(((slotIdx % 2 === 0 ? -1 : 1) * (900 + slotIdx * 420)));
@@ -859,8 +862,8 @@ JSON formatı:
 
   // 2. Place MID-SYSTEM ASTEROID BELT right at the Frost Line (between rocky & gas giants!)
   const beltOrbitR = currentOrbitR;
-  currentOrbitR = Math.round(Math.max(beltOrbitR + 14000, beltOrbitR * 1.32));
-  const beltAngle = startAngle + slotIdx * goldenAngle;
+  currentOrbitR = Math.round(beltOrbitR + 14000);
+  const beltAngle = startAngle + slotIdx * angleStep;
   const beltObj = {
     id: `${sysId}_kemer`,
     name: String(d.belt_name || `${sysName} Asteroit Kuşağı`).slice(0, 48),
@@ -887,7 +890,7 @@ JSON formatı:
 
   // 4. Place Frontier Warp Anomaly at the outermost rim
   const anomR = currentOrbitR;
-  const anomAngle = startAngle + slotIdx * goldenAngle;
+  const anomAngle = startAngle + slotIdx * angleStep + 0.35;
   bodies.push({
     id: `${sysId}_anomali`,
     name: `${sysName} Sınır Warp İzi`,
