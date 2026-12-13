@@ -16,3 +16,4 @@ node_modules/
 /web/warpbound*.d.ts
 *.bundle
 /flange.*
+/.local/
