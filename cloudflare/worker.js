@@ -10,7 +10,7 @@ import {
   runUniverseaTacticalTick,
 } from "./universea.js";
 
-const APP_VERSION = "0.2.0";
+const APP_VERSION = "0.2.1";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",

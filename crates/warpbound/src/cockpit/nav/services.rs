@@ -1268,13 +1268,13 @@ command=Some(json!({"cmd":if port{"station"}else{"direct"},"text":msg,"target_pi
             if act(ui, "GitHub", WHITE, 82., true) {
                 account::open_url(account::GITHUB_URL);
             }
-            if act(ui, "⬇ macOS", CYAN, 92., true) {
+            if act(ui, "⬇ macOS (.dmg)", CYAN, 126., true) {
                 account::open_url(account::DOWNLOAD_MACOS);
             }
-            if act(ui, "⬇ Windows", CYAN, 102., true) {
+            if act(ui, "⬇ Windows (.msi)", CYAN, 136., true) {
                 account::open_url(account::DOWNLOAD_WINDOWS);
             }
-            if act(ui, "⬇ Linux", CYAN, 88., true) {
+            if act(ui, "⬇ Linux (.AppImage)", CYAN, 148., true) {
                 account::open_url(account::DOWNLOAD_LINUX);
             }
             if act(ui, tr(en, "Tüm Sürümler", "All Releases"), GOLD, 118., true) {

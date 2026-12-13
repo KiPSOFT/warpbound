@@ -14,26 +14,113 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            asset: warpbound-macos.tar.gz
+            asset: warpbound-macos.dmg
           - os: windows-latest
-            asset: warpbound-windows.zip
+            asset: warpbound-windows.msi
           - os: ubuntu-latest
-            asset: warpbound-linux.tar.gz
+            asset: warpbound-linux.AppImage
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Extract package version
+        id: ver
+        shell: bash
+        run: |
+          V=$(grep -m1 '^version = ' crates/warpbound/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
       - run: cargo build --locked --release -p warpbound
-      - name: Package macOS / Linux archive
-        if: runner.os != 'Windows'
-        run: tar -czf "${{ matrix.asset }}" -C target/release warpbound
-      - name: Package Windows archive
+
+      - name: Package macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="dmg-root/WARPBOUND.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp target/release/warpbound "$APP/Contents/MacOS/warpbound"
+          chmod +x "$APP/Contents/MacOS/warpbound"
+
+          # Generate .icns icon from ship artwork
+          mkdir -p AppIcon.iconset
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" web/assets/ship-kesif.png --out "AppIcon.iconset/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -z "$sz2" "$sz2" web/assets/ship-kesif.png --out "AppIcon.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>WARPBOUND</string>
+            <key>CFBundleDisplayName</key><string>WARPBOUND</string>
+            <key>CFBundleIdentifier</key><string>online.warpbound.desktop</string>
+            <key>CFBundleVersion</key><string>${{ steps.ver.outputs.version }}</string>
+            <key>CFBundleShortVersionString</key><string>${{ steps.ver.outputs.version }}</string>
+            <key>CFBundleExecutable</key><string>warpbound</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+
+          codesign --force --deep --sign - "$APP"
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "WARPBOUND" -srcfolder dmg-root -ov -format UDZO "${{ matrix.asset }}"
+
+      - name: Package Windows MSI
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/release/warpbound.exe -DestinationPath "${{ matrix.asset }}" -Force
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix build installer/warpbound.wxs `
+            -d Version="${{ steps.ver.outputs.version }}" `
+            -d BinPath="target/release/warpbound.exe" `
+            -arch x64 `
+            -o "${{ matrix.asset }}"
+
+      - name: Package Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p AppDir/usr/bin
+          cp target/release/warpbound AppDir/usr/bin/warpbound
+          chmod +x AppDir/usr/bin/warpbound
+          cp web/assets/ship-kesif.png AppDir/warpbound.png
+
+          cat > AppDir/warpbound.desktop <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=WARPBOUND
+          Comment=3D Multiplayer Space Flight Simulator
+          Exec=warpbound
+          Icon=warpbound
+          Categories=Game;Simulation;
+          Terminal=false
+          EOF
+
+          cat > AppDir/AppRun <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/warpbound" "$@"
+          EOF
+          chmod +x AppDir/AppRun
+
+          curl -fsSL -o appimagetool "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run AppDir "${{ matrix.asset }}"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}

@@ -1,0 +1,40 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="WARPBOUND"
+    Manufacturer="KiPSOFT"
+    Version="$(var.Version)"
+    UpgradeCode="8A6B2F40-7E2D-4C6B-9B24-9A1D72E3F410"
+    Scope="perMachine">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of WARPBOUND is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="WARPBOUND">
+        <Component Id="MainExecutable" Guid="3F5219C4-4D39-4E58-A0FA-0E5B6183D5D2">
+          <File Id="WarpboundExe" Source="$(var.BinPath)" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="WARPBOUND">
+        <Component Id="ApplicationShortcut" Guid="6D2E4B91-8A71-41F5-89A3-5D9F8B7E1C44">
+          <Shortcut
+            Id="StartMenuShortcut"
+            Name="WARPBOUND"
+            Description="WARPBOUND — 3D Multiplayer Space Flight Simulator"
+            Target="[INSTALLFOLDER]warpbound.exe"
+            WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
+          <RegistryValue Root="HKCU" Key="Software\KiPSOFT\WARPBOUND" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="ProductFeature" Title="WARPBOUND" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="ApplicationShortcut" />
+    </Feature>
+  </Package>
+</Wix>

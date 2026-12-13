@@ -83,14 +83,14 @@
       dl.href = "https://github.com/KiPSOFT/warpbound/releases/latest";
       dl.textContent = isEn() ? "⬇ Desktop App" : "⬇ Masaüstü";
     } else if (ua.includes("mac")) {
-      dl.href = `${base}/warpbound-macos.tar.gz`;
-      dl.textContent = isEn() ? "⬇ macOS App" : "⬇ macOS İndir";
+      dl.href = `${base}/warpbound-macos.dmg`;
+      dl.textContent = isEn() ? "⬇ macOS (.dmg)" : "⬇ macOS (.dmg)";
     } else if (ua.includes("win")) {
-      dl.href = `${base}/warpbound-windows.zip`;
-      dl.textContent = isEn() ? "⬇ Windows App" : "⬇ Windows İndir";
+      dl.href = `${base}/warpbound-windows.msi`;
+      dl.textContent = isEn() ? "⬇ Windows (.msi)" : "⬇ Windows (.msi)";
     } else if (ua.includes("linux")) {
-      dl.href = `${base}/warpbound-linux.tar.gz`;
-      dl.textContent = isEn() ? "⬇ Linux App" : "⬇ Linux İndir";
+      dl.href = `${base}/warpbound-linux.AppImage`;
+      dl.textContent = isEn() ? "⬇ Linux (.AppImage)" : "⬇ Linux (.AppImage)";
     } else {
       dl.href = "https://github.com/KiPSOFT/warpbound/releases/latest";
       dl.textContent = isEn() ? "⬇ Download App" : "⬇ Uygulama İndir";

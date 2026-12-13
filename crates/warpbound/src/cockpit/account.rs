@@ -4,11 +4,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_URL: &str = "https://github.com/KiPSOFT/warpbound";
 pub const RELEASES_URL: &str = "https://github.com/KiPSOFT/warpbound/releases/latest";
 pub const DOWNLOAD_MACOS: &str =
-    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-macos.tar.gz";
+    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-macos.dmg";
 pub const DOWNLOAD_WINDOWS: &str =
-    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-windows.zip";
+    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-windows.msi";
 pub const DOWNLOAD_LINUX: &str =
-    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-linux.tar.gz";
+    "https://github.com/KiPSOFT/warpbound/releases/latest/download/warpbound-linux.AppImage";
 
 pub fn open_url(url: &str) {
     #[cfg(target_arch = "wasm32")]
