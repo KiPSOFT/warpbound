@@ -1240,10 +1240,17 @@ command=Some(json!({"cmd":if port{"station"}else{"direct"},"text":msg,"target_pi
         })
     });
     card(ui, |ui| {
-        title(ui, tr(en, "PİLOT BAKİYESİ", "PILOT BALANCE"));
+        title(ui, tr(en, "PİLOT RÜTBESİ & BAKİYE", "PILOT RANK & BALANCE"));
+        let srv_rank = &n.data["pilot"]["rank"];
+        let rank_str = if let (Some(ic), Some(t)) = (srv_rank["icon"].as_str(), srv_rank["title"].as_str()) {
+            let title = if en { srv_rank["title_en"].as_str().unwrap_or(t) } else { t };
+            format!("{ic} {title} · ")
+        } else {
+            String::new()
+        };
         heading(
             ui,
-            d["pilot_name"].as_str().unwrap_or("Pilot"),
+            &format!("{rank_str}{}", d["pilot_name"].as_str().unwrap_or("Pilot")),
             money(d["credits"].as_i64().unwrap_or_default()),
         );
     });

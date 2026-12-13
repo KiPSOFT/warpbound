@@ -120,6 +120,13 @@ impl Interface {
                             GOLD,
                             Color32::from_rgb(42, 31, 16),
                         );
+                        let (r_icon, r_title) = account::rank_badge(s, &self.net, en);
+                        pill(
+                            ui,
+                            format!("{r_icon} {r_title}"),
+                            Color32::from_rgb(206, 172, 255),
+                            Color32::from_rgb(38, 22, 62),
+                        );
                     });
                 });
                 let mut actions = |ui: &mut Ui| {

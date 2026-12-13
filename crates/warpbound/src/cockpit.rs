@@ -730,16 +730,27 @@ impl Interface {
                                         }
                                     }
                                 }
+                                let (r_icon, r_title) = account::rank_badge(s, &self.net, en);
                                 let label = if self.net.online() {
-                                    self.net.name.clone()
+                                    if rect.width() >= 1120. {
+                                        format!("{r_icon} {} · {r_title}", self.net.name)
+                                    } else {
+                                        format!("{r_icon} {}", self.net.name)
+                                    }
                                 } else if self.net.storage_error {
                                     tr(en, "Kayıt hatası", "Save error").into()
                                 } else if rect.width() < 680. {
-                                    tr(en, "Hesap", "Account").into()
+                                    format!("{r_icon} {}", tr(en, "Hesap", "Account"))
                                 } else {
-                                    tr(en, "Misafir · Giriş / Kayıt", "Guest · Sign in / Register").into()
+                                    format!(
+                                        "{r_icon} {r_title} · {}",
+                                        tr(en, "Giriş", "Sign in")
+                                    )
                                 };
-                                if button(ui, &label, "", CYAN).clicked() {
+                                if button(ui, &label, "", CYAN)
+                                    .on_hover_text(format!("{r_icon} {r_title}"))
+                                    .clicked()
+                                {
                                     self.net.auth = true;
                                     self.net.login = false;
                                     self.until = 0.;

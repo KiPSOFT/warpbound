@@ -35,6 +35,35 @@ pub fn board() {
     open_url(&format!("{}/pano.html", network::server()));
 }
 
+pub fn rank_badge(s: &Simulation, net: &network::Network, en: bool) -> (String, String) {
+    let srv = &net.data["pilot"]["rank"];
+    if let (Some(icon), Some(title_tr)) = (srv["icon"].as_str(), srv["title"].as_str()) {
+        let title = if en {
+            srv["title_en"].as_str().filter(|v| !v.is_empty()).unwrap_or(title_tr)
+        } else {
+            title_tr
+        };
+        return (icon.to_string(), title.to_string());
+    }
+    let cr = s.pilot.credits;
+    let scanned = s.pilot.exploration.scanned_bodies.len();
+    let completed = s.completed_missions.len();
+    let (icon, tr_t, en_t) = if cr >= 50000 || scanned >= 28 {
+        ("👑", "Galaktik Amiral", "Galactic Admiral")
+    } else if cr >= 25000 || scanned >= 18 {
+        ("⭐", "Yıldız Komutanı", "Star Commander")
+    } else if cr >= 12000 || scanned >= 10 {
+        ("🧭", "Sınır Kaşifi", "Frontier Explorer")
+    } else if cr >= 5000 || completed >= 5 {
+        ("🚢", "Kervan Kaptanı", "Caravan Captain")
+    } else if cr >= 2000 || completed >= 2 {
+        ("⚡", "Uzay Kuryesi", "Space Courier")
+    } else {
+        ("🚀", "Acemi Pilot", "Rookie Pilot")
+    };
+    (icon.into(), if en { en_t } else { tr_t }.into())
+}
+
 pub fn detected_desktop_download() -> Option<(&'static str, &'static str)> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -114,7 +143,8 @@ impl Interface {
                 ui.spacing_mut().interact_size.y=38.;
                 ui.spacing_mut().button_padding=vec2(14., 9.);
                 if n.online() {
-                    ui.colored_label(CYAN, &n.name);
+                    let (r_icon, r_title) = rank_badge(s, n, en);
+                    ui.colored_label(CYAN, format!("{r_icon} {} · {r_title}", n.name));
                     ui.label(&n.email);
                     let status = tr(
                         en,

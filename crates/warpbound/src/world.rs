@@ -557,10 +557,17 @@ impl World {
             );
         }
         for b in sys.bodies.iter().filter(|b| b.has_rings) {
+            let light = star.map_or(sys.sun_dir, |s| s.pos.sub(b.pos).norm());
+            let rgb = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(0xd8e2ec);
+            let ch = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
             let tint = if b.id == "mavi_dev" {
                 Vec3::new(0.68, 0.84, 0.98)
             } else {
-                Vec3::new(0.86, 0.90, 0.94)
+                Vec3::new(
+                    0.52 + ch(16) * 0.42,
+                    0.54 + ch(8) * 0.40,
+                    0.56 + ch(0) * 0.38,
+                )
             };
             add(
                 3,
@@ -569,7 +576,7 @@ impl World {
                 b.radius,
                 0.,
                 0.,
-                sys.sun_dir,
+                light,
                 tint,
                 identity,
             );

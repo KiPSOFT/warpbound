@@ -32,13 +32,17 @@ layout(set=0,binding=2) uniform sampler texSampler;
 
     void shade() {
       float r = length(vLocalPos.xz);
-      float t = (r - 1.38) / (2.25 - 1.38);
-      if (t < 0.0 || t > 1.0) discard;
+      float t = clamp((r - 1.38) / (2.25 - 1.38), 0.0, 1.0);
 
-      float bands = 0.55 + 0.45 * sin(t * 44.0) * cos(t * 19.0);
-      float gap = smoothstep(0.03, 0.08, abs(t - 0.58));
-      float edgeFade = smoothstep(0.0, 0.12, t) * smoothstep(1.0, 0.85, t);
+      // Analytic fwidth filtering eliminates moire shimmering at grazing angles / far distance
+      float fw = clamp(fwidth(t) * 14.0, 0.0, 1.0);
+      float fineBands = 0.55 + 0.45 * sin(t * 44.0) * cos(t * 19.0);
+      float bands = mix(fineBands, 0.55, fw);
+      float gapWidth = mix(0.03, 0.01, fw);
+      float gap = mix(smoothstep(gapWidth, 0.08, abs(t - 0.58)), 0.85, fw * 0.65);
+      float edgeFade = smoothstep(0.01, 0.14, t) * smoothstep(0.99, 0.84, t);
       float alpha = edgeFade * gap * (0.28 + bands * 0.44);
+      if (alpha < 0.004) discard;
 
       vec3 rel = vWorldPos - uObjPos;
       vec3 sun = normalize(uSunDir);
