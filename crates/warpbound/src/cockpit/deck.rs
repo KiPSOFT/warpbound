@@ -77,7 +77,7 @@ impl Interface {
         let Some(sys) = s.universe.system(&a.system_id) else {
             return 0.;
         };
-        let k = (r.width() / 1048.).min(r.height() / 680.).clamp(0.32, 1.);
+        let k = (r.width() / 960.).min(r.height() / 660.).clamp(0.42, 1.);
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
         let target = a.target_id.as_deref().unwrap_or("");
         let mark = |id: &str, name: &str, pos: Vec3| {
@@ -334,7 +334,7 @@ impl Interface {
                 "DOCK",
                 self.docked || self.snapshot["can_dock_station"].is_string(),
             ),
-            ("FUEL", true), // Web annunciator stays lit.
+            ("FUEL", fuel < 0.25),
         ];
         for (i, (name, on)) in lamps.into_iter().enumerate() {
             let x = ((i % 4) as f32 - 1.5) * 54.;

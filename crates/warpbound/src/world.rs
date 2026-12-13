@@ -98,7 +98,12 @@ fn bindings(
     (buffer, group)
 }
 impl World {
-    pub fn new(d: &Device, q: &Queue, c: &SurfaceConfiguration) -> Self {
+    pub fn new(
+        d: &Device,
+        q: &Queue,
+        c: &SurfaceConfiguration,
+        target: TextureFormat,
+    ) -> Self {
         macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")))),)*])}}
         let meshes = models!(
             "sphere",
@@ -228,7 +233,7 @@ impl World {
                     entry_point: Some("main"),
                     compilation_options: Default::default(),
                     targets: &[Some(ColorTargetState {
-                        format: c.format.add_srgb_suffix(),
+                        format: target,
                         blend: ring.then_some(BlendState::ALPHA_BLENDING),
                         write_mask: ColorWrites::ALL,
                     })],
@@ -593,7 +598,7 @@ mod tests {
             alpha_mode: CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
-        let mut world = World::new(&d, &q, &config);
+        let mut world = World::new(&d, &q, &config, config.format.add_srgb_suffix());
         let size = Extent3d {
             width: 1280,
             height: 720,

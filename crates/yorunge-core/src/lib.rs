@@ -93,7 +93,7 @@ impl PilotState {
             cargo,
             active_missions: vec![starter],
             docked_station_id: None,
-            target_id: Some("merkez_limani".into()),
+            target_id: Some("yorunge_pazari".into()),
             autopilot: None,
             warp_intensity: 0.0,
             mining_active: false,
@@ -1268,7 +1268,12 @@ impl Simulation {
         } else if !st_has_shipyard {
             return Err("Yeni gemi satın almak için tersaneli bir istasyona yanaşın.".into());
         }
-        if self.pilot.cargo_used() > new_spec.base_cargo + self.pilot.ship.upgrades.cargo_level * 6 {
+        let new_cap = ShipConfig {
+            class: target_class,
+            upgrades: self.pilot.ship.upgrades.clone(),
+        }
+        .cargo_capacity();
+        if self.pilot.cargo_used() > new_cap {
             return Err("Mevcut yükünüz bu geminin ambarına sığmıyor. Önce yükünüzü satın veya teslim edin.".into());
         }
         let msg = if already_owned {

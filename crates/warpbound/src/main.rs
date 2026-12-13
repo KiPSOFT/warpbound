@@ -23,6 +23,7 @@ struct Renderer {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    target: wgpu::TextureFormat,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
@@ -125,10 +126,11 @@ impl Renderer {
         });
         Self {
             cockpit: cockpit::Cockpit::new(&window, &device, target),
-            world: world::World::new(&device, &queue, &config),
+            world: world::World::new(&device, &queue, &config, target),
             window,
             surface,
             config,
+            target,
             device,
             queue,
             pipeline,
@@ -152,7 +154,7 @@ impl Renderer {
     fn draw(&mut self, sim: &mut Simulation, hover: (f64, f64)) -> Result<(), wgpu::SurfaceError> {
         let frame = self.surface.get_current_texture()?;
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.config.format.add_srgb_suffix()),
+            format: Some(self.target),
             ..Default::default()
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -247,6 +249,7 @@ struct App {
     sim: Simulation,
     keys: HashSet<KeyCode>,
     mouse: steering::Steering,
+    steer_touch: Option<u64>,
     last: Instant,
     acc: f64,
     hidden: bool,
@@ -326,7 +329,8 @@ impl ApplicationHandler for App {
                 match touch.phase {
                     Started => {
                         self.audio.start();
-                        if !blocked {
+                        if !blocked && self.steer_touch.is_none() {
+                            self.steer_touch = Some(touch.id);
                             if let Some(o) = &mut r.world.orbit {
                                 o.button(true);
                                 o.moved(pos.x, pos.y);
@@ -337,7 +341,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     Moved => {
-                        if !blocked {
+                        if !blocked && self.steer_touch == Some(touch.id) {
                             if let Some(o) = &mut r.world.orbit {
                                 o.moved(pos.x, pos.y);
                             } else {
@@ -346,10 +350,13 @@ impl ApplicationHandler for App {
                         }
                     }
                     Ended | Cancelled => {
-                        if let Some(o) = &mut r.world.orbit {
-                            o.button(false);
-                        } else {
-                            self.mouse.button(false);
+                        if self.steer_touch == Some(touch.id) {
+                            self.steer_touch = None;
+                            if let Some(o) = &mut r.world.orbit {
+                                o.button(false);
+                            } else {
+                                self.mouse.button(false);
+                            }
                         }
                     }
                 }
@@ -401,7 +408,9 @@ impl ApplicationHandler for App {
                     }
                     if key == Escape && event.state.is_pressed() && !event.repeat {
                         r.cockpit.save(&self.sim);
-                        el.exit()
+                        self.keys.clear();
+                        self.mouse = Default::default();
+                        r.cockpit.key(KeyM, &mut self.sim, false);
                     } else if event.state.is_pressed() {
                         if !event.repeat {
                             r.cockpit.key(
@@ -450,14 +459,20 @@ impl ApplicationHandler for App {
                 let strafe = (pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA) + t_strafe).clamp(-1., 1.);
                 let roll = held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64;
                 self.sim.set_boost(held(ShiftLeft) || held(ShiftRight) || t_boost);
+                if !r.cockpit.menu() && held(KeyX) && self.sim.pilot.docked_station_id.is_none() {
+                    let _ = self.sim.fire_weapon();
+                }
                 const DT: f64 = 1. / 60.;
+                let pause_sim = r.cockpit.guide_active();
                 while self.acc >= DT {
-                    if let Some(o) = &mut r.world.orbit {
-                        o.bank += (-strafe * 0.22 - o.bank) * 0.12;
+                    if !pause_sim {
+                        if let Some(o) = &mut r.world.orbit {
+                            o.bank += (-strafe * 0.22 - o.bank) * 0.12;
+                        }
+                        let (yaw, pitch) = self.mouse.tick();
+                        self.sim.set_input(thrust, strafe, yaw, pitch, roll);
+                        self.sim.step(DT);
                     }
-                    let (yaw, pitch) = self.mouse.tick();
-                    self.sim.set_input(thrust, strafe, yaw, pitch, roll);
-                    self.sim.step(DT);
                     self.acc -= DT;
                 }
                 self.audio.update(
@@ -487,6 +502,7 @@ fn main() {
         sim: Simulation::new(),
         keys: HashSet::new(),
         mouse: Default::default(),
+        steer_touch: None,
         last: Instant::now(),
         acc: 0.,
         hidden: false,

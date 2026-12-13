@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://warpbound.newkipsoftware.workers.dev/</loc></url>
-  <url><loc>https://warpbound.newkipsoftware.workers.dev/pano</loc></url>
+  <url><loc>https://warpbound.online/</loc></url>
+  <url><loc>https://warpbound.online/pano</loc></url>
+  <url><loc>https://warpbound.online/llms.txt</loc></url>
 </urlset>

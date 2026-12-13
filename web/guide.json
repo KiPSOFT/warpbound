@@ -85,7 +85,7 @@
       "intro_tr": "Uzayda yakıtsız kalmak veya gövdenin parçalanması oyunu kilitlemez — ancak maliyeti vardır.",
       "intro_en": "Running out of fuel or losing your hull never soft-locks your ship, though rescue comes at a cost.",
       "items": [
-        { "key": "Yakıt Biterse", "tr": "Yakıtın bittiğinde ekranın ortasında büyük kırmızı 'Acil İkmal' kartı açılır. Çağırırsan %25 yakıt yüklenir (kredin yoksa borç olarak eksiye yazılır).", "en": "When fuel hits 0, a centered red Emergency Refuel card appears. Calling it restores 25% fuel (billed to credits or debt)." },
+        { "key": "Yakıt Biterse", "tr": "Yakıtın bittiğinde ekranın ortasında büyük kırmızı 'Acil İkmal' kartı açılır. Çağırırsan depon %100 doldurulur (kredin yoksa borç olarak eksiye yazılır).", "en": "When fuel hits 0, a centered red Emergency Refuel card appears. Calling it refills 100% fuel (billed to credits or debt)." },
         { "key": "Hasar Kaynakları", "tr": "Asteroit/gezegen/istasyon çarpmaları, yıldız radyasyonu, Universea sektör tehlikeleri (iyon fırtınaları) ve Kragor ateşi gövdeni düşürür; ekran yanlardan kırmızı yanar.", "en": "Collisions, star radiation, Universea sector hazards (ion storms), and Kragor fire reduce hull and flash crimson edges on screen." },
         { "key": "Gövde %0", "tr": "Gövden %0'a inerse acil kurtarma çekicisi seni en yakın istasyona çeker (çekici ücreti alınır). İkmal sekmesinden yakıt alıp gövdeni tamir ettirebilirsin.", "en": "At 0% hull, an emergency tow rescues you to the nearest station for a fee. Refuel and repair your hull in the Services tab." }
       ]

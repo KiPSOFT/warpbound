@@ -1,9 +1,10 @@
 # Warpbound
 
-> Warpbound is a Turkish and English first-person space flight simulator. Pilots trade at orbital stations, mine asteroids and explore star systems in a shared universe.
+> Warpbound is a Turkish and English multiplayer 3D space flight simulator built in pure Rust (wgpu / WebGPU / WebGL2) with an AI-driven living galaxy (Universea). Pilots trade at orbital stations, mine asteroids, battle Kragor raiders, and discover new star systems in a shared universe.
 
 ## Resources
 
-- [Play Warpbound](https://warpbound.newkipsoftware.workers.dev/): The browser game requires JavaScript and WebAssembly.
-- [Pilot guide and galactic board](https://warpbound.newkipsoftware.workers.dev/pano): Flight controls, rankings and events.
-- [Source and documentation](https://github.com/KiPSOFT/warpbound): Rust simulation, browser client and local setup.
+- [Play Warpbound](https://warpbound.online/): Play in WebGPU / WebGL2 browsers or download native macOS, Windows, and Linux builds.
+- [Pilot guide and galactic board](https://warpbound.online/pano): Flight controls, rankings, live Universea events, and discoveries.
+- [Structured Pilot Guide JSON](https://warpbound.online/guide.json): Bilingual (TR + EN) controls, ship classes, combat, and exploration handbook.
+- [Source and releases](https://github.com/KiPSOFT/warpbound): Pure Rust client, simulation core, and Cloudflare Workers backend.

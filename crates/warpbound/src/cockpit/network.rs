@@ -6,7 +6,7 @@ use std::{
 };
 use yorunge_core::economy::Commodity;
 
-pub const LIVE: &str = "https://warpbound.newkipsoftware.workers.dev";
+pub const LIVE: &str = "https://warpbound.online";
 
 pub fn server() -> String {
     #[cfg(not(target_arch = "wasm32"))]
@@ -170,6 +170,9 @@ impl Network {
                 return true;
             }
             "logout" => {
+                if !self.token.is_empty() {
+                    let _ = request("leave", json!({"token": self.token}));
+                }
                 if let Some(local) = self.backup.take() {
                     *s = *local;
                 }
@@ -280,10 +283,19 @@ impl Network {
                 }
             };
             if path == "guest_sync" {
-                s.handle_command_json(
-                    &json!({"cmd":"sync_from_server","remote_players":data["remote_players"]})
-                        .to_string(),
-                );
+                let mut update = json!({
+                    "cmd": "sync_from_server",
+                    "remote_players": data["remote_players"],
+                    "active_event": data["active_event"],
+                    "active_hazards": data["active_hazards"],
+                    "kragor_zones": data["kragor_zones"],
+                });
+                for field in ["dynamic_systems", "dynamic_stations"] {
+                    if data[field].is_array() && self.data[field] != data[field] {
+                        update[field] = data[field].clone();
+                    }
+                }
+                s.handle_command_json(&update.to_string());
                 self.data = data;
                 return None;
             }

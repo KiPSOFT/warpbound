@@ -1551,8 +1551,15 @@ Kurallar:
     last_tactical_unix: now,
   });
 
-  const intel = ai.ok && typeof ai.data?.intel_notice === "string" ? ai.data.intel_notice.trim().slice(0, 260) : "";
-  const intelEn = ai.ok && typeof ai.data?.intel_notice_en === "string" ? ai.data.intel_notice_en.trim().slice(0, 260) : "";
+  const trimClean = (s, max) => {
+    const t = String(s || "").trim();
+    if (t.length <= max) return t;
+    const cut = t.slice(0, max);
+    const lastSpace = cut.lastIndexOf(" ");
+    return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).replace(/[,;:\-]+$/, "") + "…";
+  };
+  const intel = ai.ok && typeof ai.data?.intel_notice === "string" ? trimClean(ai.data.intel_notice, 420) : "";
+  const intelEn = ai.ok && typeof ai.data?.intel_notice_en === "string" ? trimClean(ai.data.intel_notice_en, 420) : "";
   if (nextSig !== prevSig && nextZones.length > 0) {
     const fallbackIntel = `⚔️ KRAGOR FİLO HAREKETİ: ${nextZones
       .map((z) => {

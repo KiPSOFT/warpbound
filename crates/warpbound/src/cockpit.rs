@@ -138,6 +138,9 @@ impl Cockpit {
     pub fn menu(&self) -> bool {
         self.ui.menu || self.ui.net.auth || self.ui.guide_open || self.ui.entry.is_some()
     }
+    pub fn guide_active(&self) -> bool {
+        self.ui.guide_open
+    }
     pub fn event(&mut self, w: &Window, e: &WindowEvent) -> bool {
         let response = self.state.on_window_event(w, e);
         self.menu() || response.consumed || self.ui.mouse_blocked
@@ -505,6 +508,7 @@ impl Interface {
                 }
             }
         }
+        let mut uni_shown = false;
         if !self.menu {
             let banner_text = if s.time_sec < self.uni_banner_until
                 && (!self.uni_banner.is_empty() || !self.uni_banner_en.is_empty())
@@ -536,6 +540,7 @@ impl Interface {
                 None
             };
             if let Some((col, msg)) = banner_text {
+                uni_shown = true;
                 Area::new("universea-event-banner".into())
                     .order(Order::Foreground)
                     .interactable(false)
@@ -558,12 +563,15 @@ impl Interface {
             }
         }
         if s.time_sec < self.hit_until {
-            let at = if pilot.hazard_warning.is_some() || pilot.hull <= pilot.ship.max_hull() * 0.3
+            let mut at = if pilot.hazard_warning.is_some() || pilot.hull <= pilot.ship.max_hull() * 0.3
             {
                 112.
             } else {
                 77.
             };
+            if uni_shown {
+                at += 46.;
+            }
             Area::new("damage notice".into())
                 .order(Order::Foreground)
                 .interactable(false)
@@ -627,8 +635,8 @@ impl Interface {
                                 ui.label(
                                     RichText::new(tr(
                                         en,
-                                        "Geminiz yakıtsız kaldı. Acil ikmal servisi çağırarak %25 yakıt yükleyebilirsiniz.",
-                                        "Your ship is out of fuel. Call emergency refueling to receive 25% fuel.",
+                                        "Geminiz yakıtsız kaldı. Acil ikmal servisi çağırarak deponuzu %100 doldurabilirsiniz.",
+                                        "Your ship is out of fuel. Call emergency refueling to refill 100% fuel.",
                                     ))
                                     .size(13.5)
                                     .color(WHITE),
@@ -738,23 +746,27 @@ impl Interface {
                         {
                             self.music_off = !self.music_off;
                         }
-                        if rect.width() > 920.
-                            && button(
+                        if button(
                                 ui,
                                 if self.muted {
                                     tr(en, "Sessiz", "Muted")
                                 } else {
                                     tr(en, "Ses", "Sound")
                                 },
-                                "U",
+                                if rect.width() > 760. { "U" } else { "" },
                                 if self.muted { DIM } else { CYAN },
                             )
                             .clicked()
                         {
                             self.muted = !self.muted;
                         }
-                        if rect.width() > 520.
-                            && button(ui, tr(en, "Kamera", "Camera"), "V", WHITE).clicked()
+                        if button(
+                                ui,
+                                tr(en, "Kamera", "Camera"),
+                                if rect.width() > 760. { "V" } else { "" },
+                                WHITE,
+                            )
+                            .clicked()
                         {
                             camera = true;
                         }

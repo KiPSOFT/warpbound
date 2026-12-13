@@ -48,7 +48,7 @@
   }
 
   function classifyNotice(kind) {
-    if (kind === "universea_news" || kind === "event" || kind === "economy") return "universea";
+    if (kind === "universea_news" || kind === "event" || kind === "economy" || kind === "kragor") return "universea";
     if (kind === "discovery" || kind === "station") return "discovery";
     return "system";
   }
@@ -58,6 +58,7 @@
       if (kind === "universea_news") return `<span class="badge universea">🌌 Universea Bulletin</span>`;
       if (kind === "event") return `<span class="badge event">⚡ Galactic Event</span>`;
       if (kind === "economy") return `<span class="badge universea">📊 Economy</span>`;
+      if (kind === "kragor") return `<span class="badge event">⚔️ Kragor Intel</span>`;
       if (kind === "discovery") return `<span class="badge">🔭 Discovery</span>`;
       if (kind === "station") return `<span class="badge">🛰️ New Station</span>`;
       if (kind === "penalty") return `<span class="badge system">⚠️ Contract</span>`;
@@ -66,6 +67,7 @@
     if (kind === "universea_news") return `<span class="badge universea">🌌 Universea Bülteni</span>`;
     if (kind === "event") return `<span class="badge event">⚡ Galaktik Olay</span>`;
     if (kind === "economy") return `<span class="badge universea">📊 Ekonomi</span>`;
+    if (kind === "kragor") return `<span class="badge event">⚔️ Kragor İstihbaratı</span>`;
     if (kind === "discovery") return `<span class="badge">🔭 Keşif</span>`;
     if (kind === "station") return `<span class="badge">🛰️ Yeni İstasyon</span>`;
     if (kind === "penalty") return `<span class="badge system">⚠️ Sözleşme</span>`;

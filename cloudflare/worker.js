@@ -124,11 +124,12 @@ function getShipLocations(exp, ownedShips, activeShipId) {
 
 function shipCaps(pilot) {
   const sp = SHIPS[pilot.ship_id] || SHIPS.mekik;
+  const cargoPerLvl = sp.id === "yuk_gemisi" ? 24 : sp.id === "madenci" ? 14 : sp.id === "kesif" ? 8 : 6;
   return {
     spec: sp,
-    cargoCap: sp.base_cargo + (pilot.cargo_level || 0) * 14,
+    cargoCap: sp.base_cargo + (pilot.cargo_level || 0) * cargoPerLvl,
     maxFuel: sp.base_fuel + (pilot.fuel_level || 0) * 40,
-    warpRange: sp.base_warp + (pilot.warp_level || 0) * 2.5,
+    warpRange: sp.base_warp + (pilot.warp_level || 0) * 4.5,
   };
 }
 
@@ -696,11 +697,13 @@ export default {
         "INSERT OR REPLACE INTO guests (guest_id, system_id, pos_x, pos_y, pos_z, ship_name, docked_station_id, last_seen_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
       ).bind(gid, sysId, pos[0], pos[1], pos[2], shipName, docked, now).run();
 
-      const [pilotsRes, guestsRes, stChatRes, dmRes] = await Promise.all([
+      const [pilotsRes, guestsRes, stChatRes, dmRes, dynWorld, uniCfg] = await Promise.all([
         db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE system_id = ?1").bind(sysId).all(),
         db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - 20).all(),
         docked ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(docked).all() : Promise.resolve({ results: [] }),
         db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(gid).all(),
+        loadDynamicUniverse(db, BASE_WORLD),
+        getUniverseaConfig(db),
       ]);
 
       const remotePlayers = [];
@@ -725,6 +728,11 @@ export default {
         docked_pilots: dockedPilots,
         station_chat: (stChatRes.results || []).reverse(),
         direct_messages: (dmRes.results || []).reverse(),
+        dynamic_systems: dynWorld.dynamicSystems,
+        dynamic_stations: dynWorld.dynamicStations,
+        active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
+        active_hazards: uniCfg.active_hazards || [],
+        kragor_zones: uniCfg.kragor_zones || [],
       });
     }
 
@@ -1137,12 +1145,19 @@ export default {
           : `Gemi yükseltmesi tamamlandı (-${cost} GPL).`;
       } else if (cmd === "claim_bounty") {
         const bounty = Math.max(250, Math.min(750, Math.round(Number(body.bounty) || 350)));
+        const rId = String(body.raider_id || "kragor").slice(0, 64);
         const rName = String(body.raider_name || "Kragor Akıncısı").slice(0, 60);
-        const lastB = Number(exp.last_bounty_unix || 0);
-        if (now - lastB < 3) {
+        const recent = (exp.recent_bounties && typeof exp.recent_bounties === "object") ? exp.recent_bounties : {};
+        // Dedup same raider_id within 15s (respawn is 45s) while allowing rapid multi-kills of different raiders!
+        if (recent[rId] && now - Number(recent[rId]) < 15) {
           return jsonResp({ ok: true, message: "" });
         }
-        exp.last_bounty_unix = now;
+        const cleaned = {};
+        for (const [k, ts] of Object.entries(recent)) {
+          if (now - Number(ts) < 60) cleaned[k] = ts;
+        }
+        cleaned[rId] = now;
+        exp.recent_bounties = cleaned;
         exp.kragor_kills = (Number(exp.kragor_kills) || 0) + 1;
         p.credits += bounty;
         p.exploration_json = JSON.stringify(exp);

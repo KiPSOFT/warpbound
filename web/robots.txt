@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Sitemap: https://warpbound.newkipsoftware.workers.dev/sitemap.xml
+Sitemap: https://warpbound.online/sitemap.xml
