@@ -41,7 +41,7 @@ layout(set=0,binding=0,std140) uniform Scene {
       float c = cos(uSpin);
       float s = sin(uSpin);
       // Hero 3/4 tilt so players see full top & side architectural detail as they approach
-      float tilt = 0.42;
+      float tilt = -0.49;
       float ct = cos(tilt), st = sin(tilt);
       vec3 p = vec3(aPos.x * c + aPos.z * s, aPos.y, -aPos.x * s + aPos.z * c);
       vec3 n = vec3(aNorm.x * c + aNorm.z * s, aNorm.y, -aNorm.x * s + aNorm.z * c);

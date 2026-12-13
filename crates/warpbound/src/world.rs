@@ -33,7 +33,7 @@ impl Mesh {
 pub struct World {
     pub orbit: Option<crate::orbit::Orbit>,
     meshes: HashMap<&'static str, Mesh>,
-    pipelines: [RenderPipeline; 4],
+    pipelines: [RenderPipeline; 6],
     layout: BindGroupLayout,
     texture: TextureView,
     sampler: Sampler,
@@ -98,15 +98,13 @@ fn bindings(
     (buffer, group)
 }
 impl World {
-    pub fn new(
-        d: &Device,
-        q: &Queue,
-        c: &SurfaceConfiguration,
-        target: TextureFormat,
-    ) -> Self {
+    pub fn new(d: &Device, q: &Queue, c: &SurfaceConfiguration, target: TextureFormat) -> Self {
         macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")))),)*])}}
         let meshes = models!(
             "sphere",
+            "crust",
+            "oceanic",
+            "giant",
             "ring",
             "hub",
             "refinery",
@@ -214,7 +212,7 @@ impl World {
                     },
                 })
             };
-            let ring = name == "RING";
+            let transparent = matches!(name, "RING" | "CORONA" | "SKY");
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
@@ -234,14 +232,25 @@ impl World {
                     compilation_options: Default::default(),
                     targets: &[Some(ColorTargetState {
                         format: target,
-                        blend: ring.then_some(BlendState::ALPHA_BLENDING),
+                        blend: if matches!(name, "CORONA" | "SKY") {
+                            Some(BlendState {
+                                color: BlendComponent {
+                                    src_factor: BlendFactor::One,
+                                    dst_factor: BlendFactor::One,
+                                    operation: BlendOperation::Add,
+                                },
+                                alpha: BlendComponent::OVER,
+                            })
+                        } else {
+                            transparent.then_some(BlendState::ALPHA_BLENDING)
+                        },
                         write_mask: ColorWrites::ALL,
                     })],
                 }),
                 primitive: Default::default(),
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: !ring,
+                    depth_write_enabled: !transparent,
                     depth_compare: CompareFunction::Less,
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -265,6 +274,12 @@ impl World {
             program!("STATION"),
             program!("SHIP"),
             program!("RING"),
+            pipeline(
+                "CORONA",
+                include_str!("../assets/PLANET.VS"),
+                include_str!("../assets/PLANET.FS"),
+            ),
+            program!("SKY"),
         ];
         Self {
             orbit: None,
@@ -400,6 +415,51 @@ impl World {
             }
             self.bytes.resize(start + SLOT as usize, 0);
         };
+        // Keep the sky centred on the eye, including in external camera mode.
+        let seed = sys.id.bytes().fold(2166136261u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(16777619)
+        });
+        let palettes = [
+            (
+                Vec3::new(0.09, 0.35, 0.57),
+                Vec3::new(0.56, 0.28, 0.68),
+                0.38,
+            ),
+            (
+                Vec3::new(0.68, 0.25, 0.09),
+                Vec3::new(0.95, 0.63, 0.29),
+                -0.54,
+            ),
+            (
+                Vec3::new(0.13, 0.27, 0.75),
+                Vec3::new(0.18, 0.85, 0.88),
+                0.65,
+            ),
+            (
+                Vec3::new(0.34, 0.11, 0.52),
+                Vec3::new(0.81, 0.19, 0.36),
+                -0.24,
+            ),
+        ];
+        let (gas, core, tilt) = palettes[match sys.id.as_str() {
+            "merkez" => 0,
+            "kusak" => 1,
+            "sinir" => 2,
+            "karanlik_kusak" => 3,
+            _ => seed as usize % palettes.len(),
+        }];
+        add(
+            5,
+            "sphere",
+            eye,
+            1000.,
+            tilt,
+            f64::from(seed % 4096),
+            gas,
+            core,
+            identity,
+        );
+        let mut stars = Vec::new();
         for b in &sys.bodies {
             if !matches!(b.kind, BodyKind::Planet | BodyKind::Moon | BodyKind::Star) {
                 continue;
@@ -418,15 +478,24 @@ impl World {
                 .map_or(sys.sun_dir, |s| s.pos.sub(b.pos).norm());
             let rgb = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(0xffdca8);
             let channel = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
+            let color = Vec3::new(channel(16), channel(8), channel(0));
+            if sun {
+                stars.push((b, color));
+            }
             add(
                 0,
-                "sphere",
+                match kind {
+                    20 => "sphere",
+                    4 | 13..=16 => "giant",
+                    0..=2 | 7 | 10 | 17 | 19 => "crust",
+                    _ => "oceanic",
+                },
                 b.pos,
                 b.radius,
                 time * if sun { 0.02 } else { 0.045 },
                 kind as f64,
                 light,
-                Vec3::new(channel(16), channel(8), channel(0)),
+                color,
                 identity,
             );
         }
@@ -569,15 +638,19 @@ impl World {
                     0.56 + ch(0) * 0.38,
                 )
             };
+            add(3, "ring", b.pos, b.radius, 0., 0., light, tint, identity);
+        }
+        // Draw after opaque bodies so foreground planets eclipse the corona.
+        for (b, color) in stars {
             add(
-                3,
-                "ring",
+                4,
+                "sphere",
                 b.pos,
-                b.radius,
-                0.,
-                0.,
-                light,
-                tint,
+                b.radius * 1.65,
+                time * 0.02,
+                21.,
+                zero,
+                color,
                 identity,
             );
         }
@@ -630,7 +703,14 @@ mod tests {
         });
         let mut sim = Simulation::new();
         let mut render = |sim: &Simulation, name: &str| {
-            world.orbit = (name == "external").then(Default::default);
+            world.orbit = name.starts_with("external").then(Default::default);
+            if name.starts_with("external_") {
+                let camera = world.orbit.as_mut().unwrap();
+                camera.button(true);
+                camera.moved(0., 0.);
+                camera.moved(38., 75.);
+                camera.button(false);
+            }
             let mut enc = d.create_command_encoder(&Default::default());
             enc.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: &[Some(RenderPassColorAttachment {
@@ -703,6 +783,30 @@ mod tests {
             }
             rgb
         };
+        // Compare station silhouettes at the same distance and sun angle.
+        let mut preview = Simulation::new();
+        let sys = &mut preview.universe.systems[0];
+        preview.pilot.system_id = sys.id.clone();
+        preview.pilot.basis = Basis::identity();
+        preview.pilot.pos = Vec3::ZERO;
+        sys.sun_dir = Vec3::new(-0.45, 0.78, -0.52).norm();
+        sys.bodies.clear();
+        sys.asteroids.clear();
+        sys.stations.truncate(1);
+        sys.stations[0].pos = Vec3::new(0., 0., 1100.);
+        sys.stations[0].radius = 260.;
+        use StationKind::*;
+        for (kind, name) in [
+            (TradeHub, "station_hub"),
+            (Research, "station_research"),
+            (Outpost, "station_outpost"),
+            (MiningPost, "station_mining"),
+            (Refinery, "station_refinery"),
+            (Shipyard, "station_shipyard"),
+        ] {
+            preview.universe.systems[0].stations[0].kind = kind;
+            render(&preview, name);
+        }
         render(&sim, "hub");
         render(&sim, "cockpit");
         render(&sim, "navigation");
@@ -734,8 +838,28 @@ mod tests {
             render(&sim, name);
         }
         render(&sim, "external");
+        let original = sim.pilot.ship.class;
+        for &class in yorunge_core::ships::ShipClass::all() {
+            sim.pilot.ship.class = class;
+            render(&sim, &format!("external_{}", class.spec().id));
+        }
+        sim.pilot.ship.class = original;
         for system in sim.universe.systems.clone() {
             sim.pilot.system_id = system.id.clone();
+            sim.pilot.pos = Vec3::new(0., 0., 80000.);
+            sim.pilot.basis = Basis::identity();
+            render(&sim, &format!("sky_{}", system.id));
+            let mut stars = system.bodies.iter().filter(|b| b.kind == BodyKind::Star);
+            if let (Some(a), Some(b)) = (stars.next(), stars.next()) {
+                let midpoint = a.pos.add(b.pos).scale(0.5);
+                let distance = a.pos.dist(b.pos).max(6. * a.radius.max(b.radius));
+                sim.pilot.pos = midpoint.sub(Vec3::new(0., 0., distance));
+                sim.pilot.basis = Basis::identity();
+                let first = render(&sim, "binary");
+                sim.time_sec += 2.;
+                assert!(first != render(&sim, "binary_later"));
+                sim.time_sec -= 2.;
+            }
             for body in system
                 .bodies
                 .iter()

@@ -1,14 +1,9 @@
 use super::*;
 use std::f32::consts::PI;
-use yorunge_core::{math::Vec3, universe::BodyKind};
+use yorunge_core::math::Vec3;
 
 fn line(p: &Painter, a: Pos2, b: Pos2, width: f32, c: Color32) {
     p.line_segment([a, b], Stroke::new(width, c));
-}
-fn glow(p: &Painter, at: Pos2, r: f32, color: Color32) {
-    for i in 1..=15 {
-        p.circle_filled(at, r * i as f32 / 15., color.gamma_multiply(0.025));
-    }
 }
 fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, label: &str, number: String, color: Color32) {
     p.circle_filled(c, 46. * k, Color32::BLACK);
@@ -166,14 +161,6 @@ impl Interface {
                 );
             }
             for b in &sys.bodies {
-                if b.kind == BodyKind::Star {
-                    if let Some(at) = screen(b.pos) {
-                        let radius = (r.height() * 0.83 * b.radius as f32 / b.pos.dist(eye) as f32
-                            * 1.65)
-                            .min(r.height() * 0.44);
-                        glow(p, at, radius, GOLD);
-                    }
-                }
                 if a.target_id.as_deref() == Some(&b.id) {
                     mark(&b.id, &b.name, b.pos);
                 }

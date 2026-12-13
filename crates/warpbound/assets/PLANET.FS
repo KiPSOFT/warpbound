@@ -65,27 +65,52 @@ layout(set=0,binding=2) uniform sampler texSampler;
       vec3 l = normalize(uSunDir);
       vec3 v = normalize(vViewDir);
 
-      if (uPlanetType == 20) {
-        // 20. True 3D Self-Luminous Star Sphere (boiling plasma convection + sunspots + fiery corona limb)
-        float g1 = fbm(p * 6.5 + vec3(uTime * 0.08, -uTime * 0.05, uTime * 0.06));
-        float g2 = fbm(p * 13.0 - vec3(uTime * 0.11, uTime * 0.07, -uTime * 0.09));
-        float plasma = clamp(g1 * 0.65 + g2 * 0.35, 0.0, 1.0);
-        float spots = smoothstep(0.22, 0.44, plasma);
-        float ndv = max(0.0, dot(n, v));
-        vec3 deepCol = uStarColor * 0.52;
-        vec3 midCol = mix(uStarColor, vec3(1.0, 0.95, 0.86), 0.32);
-        vec3 hotCol = mix(uStarColor, vec3(1.0, 1.0, 0.96), 0.78);
-        vec3 surf = mix(deepCol, midCol, spots);
-        surf = mix(surf, hotCol, smoothstep(0.54, 0.86, plasma) * (0.45 + 0.55 * ndv));
-        float limb = pow(1.0 - ndv, 2.3);
-        result = vec4(surf + uStarColor * limb * 0.52, 1.0);
+      if (uPlanetType == 21) {
+        // Evaluate only the far side of the transparent shell. Impact is
+        // measured in photosphere radii, independent of field of view.
+        vec3 ray = normalize(uObjPos + vWorldNorm * uRadius);
+        if (dot(ray,n) <= 0.0) discard;
+        vec3 offset = ray * dot(ray,uObjPos) - uObjPos;
+        float h = max(0.0, length(offset) * 1.65 / uRadius - 1.0);
+        vec3 radial = normalize(offset);
+        float phase = uTime * 0.22 + uRadius * 0.013;
+        float flux = fbm(radial * 8.0 + vec3(phase * 0.28));
+        float threads = noise(radial * 64.0 + vec3(flux * 4.0 - h * 5.0));
+        float eruption = smoothstep(0.53,0.79,flux) * (0.45 + threads);
+        float reach = 0.036 + 0.17 * eruption;
+        float fire = 0.68 * exp(-h / reach) + 0.36 * exp(-h * 5.8);
+        fire *= 1.0 - smoothstep(0.42,0.62,h);
+        result = vec4(uStarColor * vec3(1.0,0.82,0.66) * fire, 0.0);
         return;
       }
 
-      float h0 = fbm(p * 4.5);
-      float hx = fbm((p + vec3(0.02, 0.0, 0.0)) * 4.5);
-      float hy = fbm((p + vec3(0.0, 0.02, 0.0)) * 4.5);
-      vec3 bumpN = normalize(n + vec3(h0 - hx, h0 - hy, 0.0) * 1.45);
+      if (uPlanetType == 20) {
+        float t = uTime * 0.085 + uRadius * 0.013;
+        vec3 flow = vec3(fbm(p*4.0 + t), fbm(p*5.0 - t), noise(p*8.0 + t));
+        vec3 q = p + 0.135 * (flow - 0.5);
+        float field = fbm(q*7.0 + vec3(0,t,0));
+        float cells = fbm(q*42.0 - vec3(t,0,t));
+        float filaments = 1.0 - smoothstep(0.008,0.075,abs(field + 0.19*cells - 0.61));
+        float heat = smoothstep(0.21,0.79,0.55*field + 0.45*cells);
+        vec3 ember = uStarColor * vec3(0.72,0.32,0.18);
+        vec3 hot = mix(uStarColor,vec3(1.0),0.46);
+        vec3 surface = mix(ember, hot, heat);
+        surface += uStarColor * (0.28 * filaments + 0.17 * cells);
+        float limb = 1.0 - clamp(dot(n,v),0.0,1.0);
+        result = vec4(surface * (1.0 - 0.25*limb) + hot * pow(limb,5.0)*0.52,1.0);
+        return;
+      }
+
+      // Object-space ridges stay attached to the rotating crust.
+      float grain = fbm(p * 36.0 + vec3(noise(p * 7.0) * 3.0));
+      float relief = abs(grain - 0.49);
+      vec3 tangent = normalize(cross(abs(p.y) < 0.95 ? vec3(0,1,0) : vec3(1,0,0), p));
+      vec3 bitangent = cross(p, tangent);
+      float base = noise(p * 24.0);
+      vec3 slope = tangent * (base - noise(p * 24.0 + tangent * 0.18))
+                 + bitangent * (base - noise(p * 24.0 + bitangent * 0.18));
+      float cs = cos(uSpin), sn = sin(uSpin);
+      vec3 bumpN = normalize(n + vec3(cs*slope.x + sn*slope.z, slope.y, cs*slope.z - sn*slope.x));
 
       vec3 albedo = vec3(0.5);
       vec3 atmoColor = vec3(0.35, 0.72, 1.0);
@@ -116,7 +141,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float h = fbm(p * 4.8);
         float vent = smoothstep(0.74, 0.86, fbm(p * 9.0));
         albedo = mix(vec3(0.56, 0.44, 0.10), vec3(0.95, 0.86, 0.28), h);
-        albedo = mix(albedo, vec3(0.45, 0.15, 0.06), smoothstep(0.62, 0.78, h0));
+        albedo = mix(albedo, vec3(0.45, 0.15, 0.06), smoothstep(0.62, 0.78, grain));
         emissive = vec3(1.0, 0.42, 0.05) * vent * 0.85;
         useN = bumpN;
         atmoColor = vec3(0.98, 0.80, 0.24);
@@ -139,17 +164,17 @@ layout(set=0,binding=2) uniform sampler texSampler;
         specStrength = 0.15;
       } else if (uPlanetType == 5) {
         // 5. Terran (Anayurt): sapphire oceans, green/mountain continents, polar caps, drifting clouds
-        float h = fbm(p * 3.2);
+        float h = fbm(p * 3.2) + (grain - 0.49) * 0.12;
         float detail = fbm(p * 11.0);
         float isLand = smoothstep(0.495, 0.525, h);
-        vec3 ocean = mix(vec3(0.04, 0.18, 0.44), vec3(0.10, 0.46, 0.72), smoothstep(0.30, 0.50, h));
+        vec3 ocean = mix(vec3(0.015, 0.075, 0.24), vec3(0.04, 0.62, 0.71), smoothstep(0.38, 0.51, h));
         vec3 land = mix(vec3(0.16, 0.44, 0.24), vec3(0.62, 0.54, 0.34), smoothstep(0.54, 0.68, h + (detail - 0.5) * 0.16));
         land = mix(land, vec3(0.76, 0.74, 0.70), smoothstep(0.72, 0.84, h + detail * 0.12));
         albedo = mix(ocean, land, isLand);
         useN = normalize(mix(n, bumpN, isLand * 0.85));
         float polar = smoothstep(0.75, 0.88, abs(p.y) + (h - 0.5) * 0.18);
         albedo = mix(albedo, vec3(0.92, 0.96, 1.0), polar);
-        float clouds = smoothstep(0.52, 0.74, fbm(p * 4.8 + vec3(uTime * 0.012, 0.0, uTime * 0.004)));
+        float clouds = smoothstep(0.52, 0.74, fbm(p * 5.8 + vec3(grain * 0.9) + vec3(uTime * 0.012, 0.0, uTime * 0.004)));
         albedo = mix(albedo, vec3(0.96, 0.98, 1.0), clouds * 0.68);
         specStrength = mix(0.55, 0.06, isLand) * (1.0 - clouds * 0.75);
         atmoColor = vec3(0.36, 0.78, 1.0);
@@ -207,7 +232,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float isLand = smoothstep(0.48, 0.53, h);
         albedo = mix(vec3(0.05, 0.07, 0.22), vec3(0.14, 0.12, 0.34), isLand);
         float bio = smoothstep(0.58, 0.78, fbm(p * 10.0)) * isLand;
-        emissive = mix(vec3(0.08, 0.92, 0.85), vec3(0.68, 0.28, 1.0), h0) * bio * 0.75;
+        emissive = mix(vec3(0.08, 0.92, 0.85), vec3(0.68, 0.28, 1.0), grain) * bio * 0.75;
         useN = normalize(mix(n, bumpN, isLand * 0.75));
         atmoColor = vec3(0.48, 0.52, 1.0);
         specStrength = mix(0.45, 0.08, isLand);
@@ -285,16 +310,30 @@ layout(set=0,binding=2) uniform sampler texSampler;
         atmoStrength = 0.18;
       }
 
-      float ndl = dot(useN, l);
-      float diffuse = smoothstep(-0.32, 0.78, ndl);
-      float fillLight = max(0.0, dot(useN, normalize(vec3(-0.55, 0.35, -0.75)))) * 0.22;
-      float fresnel = pow(1.0 - max(0.0, dot(n, v)), 2.8);
-      vec3 halfVec = normalize(l + v);
-      float spec = pow(max(0.0, dot(useN, halfVec)), 36.0) * specStrength * max(0.0, ndl);
+      if (uPlanetType == 4 || (uPlanetType >= 13 && uPlanetType <= 16)) {
+        // Sheared jet streams with narrow, turbulent cloud edges.
+        float latitude = p.y + 0.085 * fbm(p * 6.0 + vec3(uTime * 0.009)) + 0.012 * grain;
+        float jet = sin(latitude * 115.0 + 2.4 * grain);
+        albedo *= 0.93 + 0.11 * jet + 0.28 * (grain - 0.48);
+        albedo = mix(albedo, vec3(1.0,0.96,0.9), 0.21 * smoothstep(0.78,1.0,jet));
+      } else {
+        albedo *= 0.90 + 0.82 * relief + 0.24 * (grain - 0.48);
+      }
 
-      vec3 lit = albedo * (0.11 + diffuse * 0.96 + fillLight) + vec3(1.0, 0.96, 0.88) * spec + emissive;
-      float atmoMask = fresnel * smoothstep(-0.45, 0.55, dot(n, l));
-      vec3 finalColor = lit + atmoColor * atmoMask * atmoStrength;
+      float ndl = dot(useN, l);
+      float day = smoothstep(-0.14, 0.2, dot(n,l));
+      float diffuse = sqrt(max(0.0, ndl)) * day;
+      float edge = 1.0 - clamp(dot(n,v), 0.0, 1.0);
+      vec3 halfVec = normalize(l + v);
+      float gloss = smoothstep(0.16, 0.52, specStrength);
+      float spec = pow(max(0.0, dot(useN, halfVec)), mix(28.0, 128.0, gloss))
+                 * specStrength * day * (0.65 + edge);
+      vec3 lit = albedo * (vec3(0.085,0.105,0.15) + diffuse * 0.98)
+               + vec3(1.0, 0.96, 0.88) * spec + emissive;
+      float scatter = smoothstep(-0.38, 0.52, dot(n,l));
+      float haze = atmoStrength * (0.07 + scatter) * pow(edge, 2.4);
+      vec3 finalColor = lit + haze * (0.68 * atmoColor + 0.45 * pow(edge, 7.0));
+
       result = vec4(finalColor, 1.0);
     }
 

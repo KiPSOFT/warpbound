@@ -171,8 +171,8 @@ impl Renderer {
             if z <= 0.001 {
                 continue;
             }
-            let x = star.dir.dot(basis.right) * h / (z * w);
-            let y = star.dir.dot(basis.up) / z;
+            let x = star.dir.dot(basis.right) * 1.66 * h / (z * w);
+            let y = star.dir.dot(basis.up) * 1.66 / z;
             let radius = star.size * 5.0 * self.window.scale_factor();
             for value in [x, y, radius / w, radius / h, star.brightness] {
                 self.data.extend_from_slice(&(value as f32).to_ne_bytes());
