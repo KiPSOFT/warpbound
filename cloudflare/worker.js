@@ -384,7 +384,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
     db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE pilot_name != ?1 AND system_id = ?2").bind(p.pilot_name, p.system_id).all(),
-    db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND last_seen_unix >= ?2").bind(p.system_id, now - 35).all(),
+    db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND last_seen_unix >= ?2").bind(p.system_id, now - 120).all(),
     p.docked_station_id
       ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(p.docked_station_id).all()
       : Promise.resolve({ results: [] }),
@@ -408,7 +408,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     dockedPilots.push({ pilot_name: p.pilot_name, ship_name: caps.spec.name });
   }
   for (const op of otherPilotsRes.results || []) {
-    const active = now - (op.last_seen_unix || 0) <= 45 || Boolean(op.autopilot_json);
+    const active = now - (op.last_seen_unix || 0) <= 120 || Boolean(op.autopilot_json);
     const sp = SHIPS[op.ship_id] || SHIPS.mekik;
     if (p.docked_station_id && op.docked_station_id === p.docked_station_id) {
       dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name });
@@ -678,14 +678,14 @@ export default {
       const docked = body.docked_station_id ? String(body.docked_station_id) : null;
       const pos = Array.isArray(body.pos) && body.pos.length === 3 ? body.pos.map(Number) : [0, 20, 1120];
 
-      await db.prepare("DELETE FROM guests WHERE last_seen_unix < ?1").bind(now - 35).run();
+      await db.prepare("DELETE FROM guests WHERE last_seen_unix < ?1").bind(now - 120).run();
       await db.prepare(
         "INSERT OR REPLACE INTO guests (guest_id, system_id, pos_x, pos_y, pos_z, ship_name, docked_station_id, last_seen_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
       ).bind(gid, sysId, pos[0], pos[1], pos[2], shipName, docked, now).run();
 
       const [pilotsRes, guestsRes, stChatRes, dmRes] = await Promise.all([
         db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE system_id = ?1").bind(sysId).all(),
-        db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - 35).all(),
+        db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - 120).all(),
         docked ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(docked).all() : Promise.resolve({ results: [] }),
         db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(gid).all(),
       ]);
@@ -695,7 +695,7 @@ export default {
       for (const op of pilotsRes.results || []) {
         const sp = SHIPS[op.ship_id] || SHIPS.mekik;
         if (docked && op.docked_station_id === docked) dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name });
-        if (now - (op.last_seen_unix || 0) > 45 && !op.autopilot_json) continue;
+        if (now - (op.last_seen_unix || 0) > 120 && !op.autopilot_json) continue;
         const opos = [op.pos_x, op.pos_y, op.pos_z];
         const d = dist3(pos, opos);
         remotePlayers.push({ pilot_name: op.pilot_name, ship_name: sp.name, system_id: op.system_id, pos: opos, docked_station_id: op.docked_station_id || null, dist_m: Math.round(d), in_sensor_range: d <= 15000 });

@@ -127,6 +127,44 @@ impl Interface {
             for st in &sys.stations {
                 mark(&st.id, &st.name, st.pos);
             }
+            for rp in &s.remote_players {
+                if rp.system_id != sys.id || rp.docked_station_id.is_some() {
+                    continue;
+                }
+                let Some(at) = screen(rp.pos) else { continue };
+                if !r.contains(at) {
+                    continue;
+                }
+                let dist = rp.pos.dist(eye);
+                if dist > 45000. {
+                    continue;
+                }
+                let ray = rp.pos.sub(eye).norm();
+                if sys.bodies.iter().any(|b| {
+                    let d = b.pos.sub(eye).dot(ray);
+                    d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                }) {
+                    continue;
+                }
+                let pcol = Color32::from_rgb(72, 245, 196);
+                let sz = 11.;
+                let pts = [
+                    at + vec2(0., -sz),
+                    at + vec2(sz, 0.),
+                    at + vec2(0., sz),
+                    at + vec2(-sz, 0.),
+                ];
+                for i in 0..4 {
+                    line(p, pts[i], pts[(i + 1) % 4], 1.8, pcol);
+                }
+                text(
+                    p,
+                    at + vec2(0., -20.),
+                    format!("{} · {:.2} km", rp.pilot_name, dist / 1000.),
+                    12.,
+                    pcol,
+                );
+            }
             for b in &sys.bodies {
                 if b.kind == BodyKind::Star {
                     if let Some(at) = screen(b.pos) {
@@ -376,6 +414,11 @@ impl Interface {
         for n in &s.raiders {
             if n.system_id == sys.id && n.respawn_timer <= 0. {
                 blip(n.pos, RED);
+            }
+        }
+        for rp in &s.remote_players {
+            if rp.system_id == sys.id && rp.docked_station_id.is_none() {
+                blip(rp.pos, Color32::from_rgb(72, 245, 196));
             }
         }
         p.circle_filled(radar, 2. * k, WHITE);
