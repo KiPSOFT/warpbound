@@ -74,6 +74,21 @@ pub fn write(k: &str, v: Option<&str>) -> bool {
         .and_then(|_| fs::rename(temp, path))
         .is_ok()
 }
+pub fn random_session_id() -> String {
+    let mut bytes = [0u8; 16];
+    #[cfg(target_arch = "wasm32")]
+    if let Some(win) = web_sys::window() {
+        if let Ok(crypto) = win.crypto() {
+            let _ = crypto.get_random_values_with_u8_array(&mut bytes);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = getrandom::getrandom(&mut bytes);
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn guest() -> Option<(String, String)> {
     let mut bytes = [0; 24];
     #[cfg(target_arch = "wasm32")]

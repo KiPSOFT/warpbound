@@ -705,9 +705,16 @@ export default {
     // --- 0. Instant Disconnect / Tab Close (/api/leave) ---
     if (path === "/api/leave") {
       const tok = typeof body.token === "string" && /^[0-9a-f]{64}$/.test(body.token) ? body.token : null;
+      const clientSid = typeof body.client_session_id === "string" ? body.client_session_id.slice(0, 64) : "";
       const gid = await guestName(body.guest_secret);
       if (tok) {
-        await db.prepare("UPDATE pilots SET last_seen_unix = 0 WHERE token = ?1").bind(tok).run().catch(() => {});
+        const prow = await db.prepare("SELECT pilot_name, exploration_json FROM pilots WHERE token = ?1").bind(tok).first().catch(() => null);
+        if (prow) {
+          const pexp = parseJsonSafe(prow.exploration_json, {});
+          if (!clientSid || !pexp.active_session_id || pexp.active_session_id === clientSid) {
+            await db.prepare("UPDATE pilots SET last_seen_unix = 0 WHERE pilot_name = ?1").bind(prow.pilot_name).run().catch(() => {});
+          }
+        }
       }
       if (gid) {
         await db.prepare("DELETE FROM guests WHERE guest_id = ?1").bind(gid).run().catch(() => {});
@@ -851,6 +858,9 @@ export default {
           pending_data: pendingMigrated,
           owned_ships: [...ownedShipSet],
           ship_locations: migratedShipLocs,
+          ...(typeof body.client_session_id === "string" && body.client_session_id.trim()
+            ? { active_session_id: body.client_session_id.trim().slice(0, 64) }
+            : {}),
         }),
         last_notice: migrated ? `Hoş geldin ${name}! Anonim ilerlemen hesabına aktarıldı.` : `Hoş geldin ${name}!`,
         last_seen_unix: now,
@@ -875,6 +885,13 @@ export default {
         row.pass_hash = await passwordHash(pass);
         row.token = randomHex(32);
         await db.prepare("UPDATE pilots SET pass_hash=?1, token=?2 WHERE pilot_name=?3").bind(row.pass_hash, row.token, row.pilot_name).run();
+      }
+      const loginSid = typeof body.client_session_id === "string" ? body.client_session_id.trim().slice(0, 64) : "";
+      if (loginSid) {
+        const lexp = parseJsonSafe(row.exploration_json, {});
+        lexp.active_session_id = loginSid;
+        row.exploration_json = JSON.stringify(lexp);
+        await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2").bind(row.exploration_json, row.pilot_name).run();
       }
       await advancePilotTimers(db, row);
       const sync = await buildSyncPayload(db, row, true);
@@ -939,6 +956,26 @@ export default {
     const token = String(body.token || "");
     const p = /^[0-9a-f]{64}$/.test(token) ? await db.prepare("SELECT * FROM pilots WHERE token = ?1").bind(token).first() : null;
     if (!p) return jsonResp({ ok: false, error: "Oturum geçersiz. Tekrar giriş yapın." }, 401);
+
+    // Single-active-session enforcement across tabs & devices
+    const clientSid = typeof body.client_session_id === "string" ? body.client_session_id.trim().slice(0, 64) : "";
+    if (clientSid) {
+      const sExp = parseJsonSafe(p.exploration_json, {});
+      if (path === "/api/sync" && Boolean(body.initial)) {
+        if (sExp.active_session_id !== clientSid) {
+          sExp.active_session_id = clientSid;
+          p.exploration_json = JSON.stringify(sExp);
+          await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2")
+            .bind(p.exploration_json, p.pilot_name).run();
+        }
+      } else if (sExp.active_session_id && sExp.active_session_id !== clientSid) {
+        return jsonResp({
+          ok: false,
+          _session_replaced: true,
+          error: "Bu hesap başka bir sekmede veya cihazda açıldı.",
+        }, 409);
+      }
+    }
 
     await advancePilotTimers(db, p);
 

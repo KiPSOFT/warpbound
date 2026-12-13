@@ -71,6 +71,8 @@ pub(super) struct Network {
     pub messages: [String; 3],
     pub data: Value,
     token: String,
+    session_id: String,
+    pub session_replaced: bool,
     pub auth: bool,
     pub login: bool,
     pub persistent: bool,
@@ -88,11 +90,18 @@ pub(super) struct Network {
     scan: Option<String>,
 }
 impl Network {
+    fn sid(&mut self) -> String {
+        if self.session_id.is_empty() {
+            self.session_id = storage::random_session_id();
+        }
+        self.session_id.clone()
+    }
     pub fn boot(&mut self, s: &mut Simulation) {
         if !self.persistent || self.initialized {
             return;
         }
         self.initialized = true;
+        let sid = self.sid();
         self.guest = storage::guest();
         if let Some(raw) = storage::read(storage::SAVE) {
             if !serde_json::from_str(&raw).is_ok_and(|v| storage::restore(s, &v)) {
@@ -104,7 +113,7 @@ impl Network {
             self.email = storage::read(storage::EMAIL).unwrap_or_default();
             self.pending = Some((
                 "resume",
-                request("sync", json!({"token":self.token,"initial":true})),
+                request("sync", json!({"token":self.token,"initial":true,"client_session_id":sid})),
             ));
         }
     }
@@ -127,11 +136,26 @@ impl Network {
         self.backup.is_some()
     }
     pub fn force_resync(&mut self) {
+        if self.session_replaced {
+            return;
+        }
         self.next = 0.;
         if self.online() && !self.token.is_empty() {
+            let sid = self.sid();
             self.pending = Some((
                 "sync",
-                request("sync", json!({"token":self.token,"initial":true})),
+                request("sync", json!({"token":self.token,"initial":false,"client_session_id":sid})),
+            ));
+        }
+    }
+    pub fn reclaim_session(&mut self) {
+        self.session_replaced = false;
+        self.next = 0.;
+        if self.online() && !self.token.is_empty() {
+            let sid = self.sid();
+            self.pending = Some((
+                "sync",
+                request("sync", json!({"token":self.token,"initial":true,"client_session_id":sid})),
             ));
         }
     }
@@ -159,7 +183,8 @@ impl Network {
                     "register"
                 };
                 self.save(s);
-                let mut body = json!({"email":self.email.trim(),"password":std::mem::take(&mut self.password),"pilot_name":self.name.trim()});
+                let sid = self.sid();
+                let mut body = json!({"email":self.email.trim(),"password":std::mem::take(&mut self.password),"pilot_name":self.name.trim(),"client_session_id":sid});
                 if path == "register" {
                     let Some(save) = storage::snapshot(s) else {
                         return true;
@@ -171,7 +196,8 @@ impl Network {
             }
             "logout" => {
                 if !self.token.is_empty() {
-                    let _ = request("leave", json!({"token": self.token}));
+                    let sid = self.sid();
+                    let _ = request("leave", json!({"token": self.token, "client_session_id": sid}));
                 }
                 if let Some(local) = self.backup.take() {
                     *s = *local;
@@ -267,6 +293,11 @@ impl Network {
                 Ok(v) if v["ok"] == true => v,
                 Ok(v) => {
                     let msg = v["error"].as_str().unwrap_or("İşlem başarısız");
+                    if v["_session_replaced"] == true {
+                        self.session_replaced = true;
+                        self.queue.clear();
+                        return Some(Err(msg.into()));
+                    }
                     if matches!(path, "resume" | "sync")
                         && (v["_unauthorized"] == true || msg.contains("Oturum geçersiz"))
                     {
@@ -378,6 +409,9 @@ impl Network {
                 }
             }
         } else {
+            if self.session_replaced {
+                return None;
+            }
             let (path, mut body) = if let Some(job) = self.queue.pop_front() {
                 job
             } else if s.time_sec >= self.next {
@@ -390,6 +424,7 @@ impl Network {
                 return None;
             };
             body["token"] = json!(self.token);
+            body["client_session_id"] = json!(self.sid());
             self.pending = Some((path, request(path, body)));
         }
         None

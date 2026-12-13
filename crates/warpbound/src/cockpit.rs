@@ -137,10 +137,14 @@ impl Cockpit {
         self.ui.muted
     }
     pub fn menu(&self) -> bool {
-        self.ui.menu || self.ui.net.auth || self.ui.guide_open || self.ui.entry.is_some()
+        self.ui.menu
+            || self.ui.net.auth
+            || self.ui.guide_open
+            || self.ui.net.session_replaced
+            || self.ui.entry.is_some()
     }
     pub fn guide_active(&self) -> bool {
-        self.ui.guide_open
+        self.ui.guide_open || self.ui.net.session_replaced
     }
     pub fn event(&mut self, w: &Window, e: &WindowEvent) -> bool {
         let response = self.state.on_window_event(w, e);
@@ -469,6 +473,72 @@ impl Interface {
                 [left, left + vec2((width - 20.) * t, 0.)],
                 Stroke::new(2_f32, GOLD),
             );
+            return;
+        }
+        if self.net.session_replaced {
+            self.mouse_blocked = true;
+            ctx.layer_painter(LayerId::background()).rect_filled(
+                rect,
+                0.,
+                Color32::from_black_alpha(200),
+            );
+            let mut reclaim = false;
+            let mut do_logout = false;
+            egui::Window::new("SessionReplaced")
+                .id(Id::new("session-replaced"))
+                .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                .title_bar(false)
+                .resizable(false)
+                .frame(
+                    Frame::window(&ctx.style())
+                        .fill(Color32::from_rgb(13, 19, 32))
+                        .corner_radius(12.)
+                        .inner_margin(20.)
+                        .stroke(Stroke::new(1.5_f32, GOLD)),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width((rect.width() - 60.).clamp(240., 440.));
+                    ui.spacing_mut().item_spacing.y = 12.;
+                    ui.label(
+                        RichText::new(tr(
+                            en,
+                            "⚠️ OTURUM BAŞKA SEKMEDE AÇILDI",
+                            "⚠️ SESSION OPENED ELSEWHERE",
+                        ))
+                        .size(16.)
+                        .strong()
+                        .color(GOLD),
+                    );
+                    ui.label(
+                        RichText::new(tr(
+                            en,
+                            "Bu pilot hesabı başka bir sekmede veya cihazda aktif edildi. Konum ve veri çakışmasını önlemek için bu sekme duraklatıldı.",
+                            "This pilot account was opened in another tab or device. This tab has been paused to prevent position and data conflicts.",
+                        ))
+                        .size(13.)
+                        .color(WHITE),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if button(
+                            ui,
+                            tr(en, "Bu Sekmede Devam Et", "Resume in This Tab"),
+                            "",
+                            CYAN,
+                        )
+                        .clicked()
+                        {
+                            reclaim = true;
+                        }
+                        if button(ui, tr(en, "Çıkış Yap", "Sign Out"), "", RED).clicked() {
+                            do_logout = true;
+                        }
+                    });
+                });
+            if reclaim {
+                self.net.reclaim_session();
+            } else if do_logout {
+                self.command(s, json!({"cmd":"logout"}));
+            }
             return;
         }
         if self.net.auth {
