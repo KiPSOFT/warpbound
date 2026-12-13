@@ -75,7 +75,9 @@ pub struct WarpLane {
 pub struct StarSystem {
     pub id: String,
     pub name: String,
+    pub name_en: String,
     pub subtitle: String,
+    pub subtitle_en: String,
     pub map_x: f64,
     pub map_y: f64,
     pub sun_dir: Vec3,
@@ -101,7 +103,9 @@ impl Universe {
         systems.push(StarSystem {
             id: "merkez".into(),
             name: "Merkez Sistemi".into(),
+            name_en: "Core System".into(),
             subtitle: "Başlangıç Limanı ve Ticaret Merkezi".into(),
+            subtitle_en: "Starting Harbor and Trade Hub".into(),
             map_x: 0.0,
             map_y: 0.0,
             sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
@@ -269,7 +273,9 @@ impl Universe {
         systems.push(StarSystem {
             id: "kusak".into(),
             name: "Kuşak Sistemi".into(),
+            name_en: "Belt System".into(),
             subtitle: "Madencilik ve Rafineri Bölgesi".into(),
+            subtitle_en: "Mining and Refinery Zone".into(),
             map_x: 7.5,
             map_y: 2.5,
             sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
@@ -386,7 +392,9 @@ impl Universe {
         systems.push(StarSystem {
             id: "sinir".into(),
             name: "Sınır Sistemi".into(),
+            name_en: "Frontier System".into(),
             subtitle: "İkili Yıldız Araştırma ve Keşif Bölgesi".into(),
+            subtitle_en: "Binary Star Research and Exploration Sector".into(),
             map_x: 14.0,
             map_y: -3.5,
             sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
@@ -537,7 +545,9 @@ impl Universe {
         systems.push(StarSystem {
             id: "karanlik_kusak".into(),
             name: "Karanlık Kuşak".into(),
+            name_en: "Dark Belt".into(),
             subtitle: "Keşfedilen Derin Maden Sahası".into(),
+            subtitle_en: "Charted Deep Mining Frontier".into(),
             map_x: 21.5,
             map_y: 1.5,
             sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),

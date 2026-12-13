@@ -93,6 +93,7 @@ impl Cockpit {
         let ctx = Context::default();
         let mut ui = Interface::new(&ctx);
         ui.net.persistent = true;
+        ui.en = storage::read(storage::LANG).as_deref() == Some("en");
         let hidden = storage::read(storage::HIDE_GUIDE).as_deref() == Some("1");
         ui.guide_dont_show = hidden;
         ui.guide_open = !hidden;
@@ -772,6 +773,7 @@ impl Interface {
                         }
                         if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
                             self.en = !en;
+                            storage::write(storage::LANG, Some(if self.en { "en" } else { "tr" }));
                             self.refresh = 0.;
                         }
                         if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {

@@ -189,6 +189,7 @@ pub struct RemotePlayer {
     pub ship_name: String,
     pub system_id: String,
     pub pos: Vec3,
+    pub dir: Vec3,
     pub docked_station_id: Option<String>,
 }
 
@@ -1499,7 +1500,19 @@ impl Simulation {
                     _ => continue,
                 };
                 let name = ds.get("name").and_then(|v| v.as_str()).unwrap_or(&id).to_string();
+                let name_en = ds
+                    .get("name_en")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&name)
+                    .to_string();
                 let subtitle = ds.get("subtitle").and_then(|v| v.as_str()).unwrap_or("Universea Keşif Sistemi").to_string();
+                let subtitle_en = ds
+                    .get("subtitle_en")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&subtitle)
+                    .to_string();
                 let map_x = ds.get("map_x").and_then(|v| v.as_f64()).unwrap_or(28.0);
                 let map_y = ds.get("map_y").and_then(|v| v.as_f64()).unwrap_or(0.0);
                 let sun_color = ds.get("sun_color").and_then(|v| v.as_str()).unwrap_or("#ffdca8").to_string();
@@ -1602,7 +1615,9 @@ impl Simulation {
                 let star_sys = universe::StarSystem {
                     id,
                     name,
+                    name_en,
                     subtitle,
+                    subtitle_en,
                     map_x,
                     map_y,
                     sun_dir: Vec3::new(0.0, 0.12, -0.99).norm(),
@@ -1937,7 +1952,31 @@ impl Simulation {
             }
         }
 
+        if let Some(em) = data.get("economy_multipliers") {
+            if let Some(p) = em.get("price").and_then(|v| v.as_f64()) {
+                self.economy.price_multiplier = p.clamp(0.4, 3.0);
+            }
+            if let Some(r) = em.get("repair").and_then(|v| v.as_f64()) {
+                self.economy.repair_multiplier = r.clamp(0.4, 3.0);
+            }
+            if let Some(cm) = em.get("commodities").and_then(|v| v.as_obj()) {
+                self.economy.commodity_multipliers.clear();
+                for (k, v) in cm {
+                    if let Some(m) = v.as_f64() {
+                        self.economy
+                            .commodity_multipliers
+                            .insert(k.clone(), m.clamp(0.4, 3.0));
+                    }
+                }
+            }
+        }
+
         if let Some(rp_arr) = data.get("remote_players").and_then(|v| v.as_arr()) {
+            let prev: std::collections::HashMap<String, (Vec3, Vec3)> = self
+                .remote_players
+                .iter()
+                .map(|r| (r.pilot_name.clone(), (r.pos, r.dir)))
+                .collect();
             self.remote_players.clear();
             for rp in rp_arr {
                 let name = rp.get("pilot_name").and_then(|v| v.as_str()).unwrap_or("");
@@ -1958,11 +1997,22 @@ impl Simulation {
                 } else {
                     Vec3::ZERO
                 };
+                let dir = if let Some((old_pos, old_dir)) = prev.get(name) {
+                    let delta = pos.sub(*old_pos);
+                    if delta.len() > 2.0 {
+                        delta.norm()
+                    } else {
+                        *old_dir
+                    }
+                } else {
+                    Vec3::new(0.0, 0.0, 1.0)
+                };
                 self.remote_players.push(RemotePlayer {
                     pilot_name: name.into(),
                     ship_name: rp.get("ship_name").and_then(|v| v.as_str()).unwrap_or("Mekik").into(),
                     system_id: rp.get("system_id").and_then(|v| v.as_str()).unwrap_or("merkez").into(),
                     pos,
+                    dir,
                     docked_station_id: rp.get("docked_station_id").and_then(|v| v.as_str()).map(str::to_string),
                 });
             }
@@ -2560,6 +2610,11 @@ impl Simulation {
         }
         out.push_str("],");
 
+        out.push_str(&format!(
+            "\"repair_multiplier\":{:.2},",
+            self.economy.repair_multiplier
+        ));
+
         // Current docked station market
         out.push_str("\"market\":");
         if let Some(st_id) = &self.pilot.docked_station_id {
@@ -2575,8 +2630,8 @@ impl Simulation {
                         escape_json(slot.commodity.name_tr()),
                         slot.stock,
                         slot.target_stock,
-                        slot.buy_price(),
-                        slot.sell_price(),
+                        self.economy.effective_buy_price(slot),
+                        self.economy.effective_sell_price(slot),
                         self.pilot.cargo_qty(slot.commodity),
                     ));
                 }
@@ -2599,10 +2654,12 @@ impl Simulation {
                 .system_distance_ly(&self.pilot.system_id, &s.id)
                 .unwrap_or(0.0);
             out.push_str(&format!(
-                "{{\"id\":{},\"name\":{},\"subtitle\":{},\"map_x\":{:.2},\"map_y\":{:.2},\"sun_color\":{},\"unlocked\":{},\"distance_ly\":{:.1},\"stations\":[",
+                "{{\"id\":{},\"name\":{},\"name_en\":{},\"subtitle\":{},\"subtitle_en\":{},\"map_x\":{:.2},\"map_y\":{:.2},\"sun_color\":{},\"unlocked\":{},\"distance_ly\":{:.1},\"stations\":[",
                 escape_json(&s.id),
                 escape_json(&s.name),
+                escape_json(&s.name_en),
                 escape_json(&s.subtitle),
+                escape_json(&s.subtitle_en),
                 s.map_x,
                 s.map_y,
                 escape_json(&s.sun_color),

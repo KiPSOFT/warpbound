@@ -4,10 +4,13 @@ pub const TOKEN: &str = "yorunge_token";
 pub const PILOT: &str = "yorunge_pilot";
 pub const EMAIL: &str = "yorunge_email";
 pub const HIDE_GUIDE: &str = "warpbound_hide_guide";
+pub const LANG: &str = "warpbound_lang";
 #[cfg(target_arch = "wasm32")]
 fn key(k: &str) -> String {
-    // Keep local guest progress but never send a local test session to production.
+    // Keep local guest progress and shared UI preferences on exact keys (shared with /pano.html).
     if k == SAVE
+        || k == LANG
+        || k == HIDE_GUIDE
         || web_sys::window()
             .and_then(|w| w.location().origin().ok())
             .as_deref()

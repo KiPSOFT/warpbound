@@ -150,9 +150,34 @@ pub struct EconomyState {
     pub next_mission_seq: u64,
     pub next_npc_seq: u64,
     pub tick_accum: f64,
+    pub price_multiplier: f64,
+    pub repair_multiplier: f64,
+    pub commodity_multipliers: BTreeMap<String, f64>,
 }
 
 impl EconomyState {
+    pub fn commodity_mult(&self, c: Commodity) -> f64 {
+        let base = self.price_multiplier.clamp(0.4, 3.0);
+        let specific = self
+            .commodity_multipliers
+            .get(c.id())
+            .copied()
+            .unwrap_or(1.0)
+            .clamp(0.4, 3.0);
+        (base * specific).clamp(0.35, 4.0)
+    }
+
+    pub fn effective_buy_price(&self, slot: &MarketSlot) -> i64 {
+        ((slot.buy_price() as f64) * self.commodity_mult(slot.commodity))
+            .round()
+            .max(10.0) as i64
+    }
+
+    pub fn effective_sell_price(&self, slot: &MarketSlot) -> i64 {
+        ((slot.sell_price() as f64) * self.commodity_mult(slot.commodity))
+            .round()
+            .max(8.0) as i64
+    }
     pub fn ensure_station_market(&mut self, station_id: &str) {
         if self.markets.contains_key(station_id) {
             return;
@@ -311,6 +336,9 @@ impl EconomyState {
             next_mission_seq: 100,
             next_npc_seq: 1,
             tick_accum: 0.0,
+            price_multiplier: 1.0,
+            repair_multiplier: 1.0,
+            commodity_multipliers: BTreeMap::new(),
         };
         eco.refresh_shortage_missions(universe);
         eco

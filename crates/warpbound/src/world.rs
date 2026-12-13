@@ -530,7 +530,7 @@ impl World {
             } else {
                 ("mekik", 16.)
             };
-            ship(id, p.pos, scale, z);
+            ship(id, p.pos, scale, p.dir);
         }
         for (i, a) in sys
             .asteroids

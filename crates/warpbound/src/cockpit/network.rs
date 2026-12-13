@@ -68,7 +68,7 @@ pub(super) struct Network {
     pub password: String,
     pub name: String,
     pub target: String,
-    pub messages: [String; 2],
+    pub messages: [String; 3],
     pub data: Value,
     token: String,
     pub auth: bool,
@@ -195,10 +195,11 @@ impl Network {
                 self.login = false;
                 return true;
             }
-            _ if !self.online() && !matches!(cmd["cmd"].as_str(), Some("station" | "direct")) => {
+            _ if !self.online() && !matches!(cmd["cmd"].as_str(), Some("station" | "direct" | "galaxy")) => {
                 return false
             }
             "station" => "chat/station",
+            "galaxy" => "chat/galaxy",
             "direct" => "chat/direct",
             "dock" => {
                 let p = s.pilot.pos;
@@ -350,7 +351,12 @@ impl Network {
             }
             if path.starts_with("chat/") {
                 self.next = 0.;
-                self.messages[(path == "chat/direct") as usize].clear();
+                let idx = match path {
+                    "chat/direct" => 1,
+                    "chat/galaxy" => 2,
+                    _ => 0,
+                };
+                self.messages[idx].clear();
             }
             return Some(Ok(data["message"].take()));
         }

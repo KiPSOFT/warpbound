@@ -609,7 +609,7 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option
             let rate = if fuel {
                 st.and_then(|v| v["fuel_price"].as_f64()).unwrap_or(2.2)
             } else {
-                4.
+                4. * d["repair_multiplier"].as_f64().unwrap_or(1.0)
             };
             let cost = if missing < 0.5 {
                 0
@@ -663,7 +663,7 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option
                 .into()
             } else {
                 format!(
-                    "{missing:.0} {} · 4 GPL/{}",
+                    "{missing:.0} {} · {rate:.1} GPL/{}",
                     tr(en, "hasar", "damage"),
                     tr(en, "birim", "unit")
                 )
@@ -743,6 +743,7 @@ pub(super) fn explore(
     d: &Value,
     en: bool,
     close: &mut bool,
+    pending_proposals: &Value,
 ) -> Option<Value> {
     let mut cmd = None;
     let ex = &d["exploration"];
@@ -808,6 +809,40 @@ pub(super) fn explore(
             "New systems increase exploration totals."
         )
     ));
+    let proposals = rows(pending_proposals);
+    if !proposals.is_empty() {
+        Frame::NONE
+            .fill(Color32::from_rgba_unmultiplied(46, 26, 72, 210))
+            .stroke(Stroke::new(1.2_f32, GOLD.gamma_multiply(0.75)))
+            .corner_radius(10.)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(tr(
+                        en,
+                        "⏳ GALAKTİK KONSEY ONAYINDA",
+                        "⏳ PENDING GALACTIC COUNCIL APPROVAL",
+                    ))
+                    .strong()
+                    .size(13.)
+                    .color(GOLD),
+                );
+                for pr in proposals {
+                    let p_title = pr["title"].as_str().unwrap_or("Yeni Yıldız Sistemi");
+                    let p_sum = pr["summary"].as_str().unwrap_or("");
+                    ui.label(
+                        RichText::new(if p_sum.is_empty() {
+                            format!("• {p_title}")
+                        } else {
+                            format!("• {p_title} — {p_sum}")
+                        })
+                        .size(12.)
+                        .color(WHITE),
+                    );
+                }
+            });
+    }
     let systems = rows(&d["systems"]);
     let frontier = systems.iter().rev().find(|v| {
         v["unlocked"] == true
@@ -1054,6 +1089,72 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
             if online && act(ui, tr(en, "Çıkış Yap", "Log out"), RED, 88., true) {
                 command = Some(json!({"cmd":"logout"}));
             }
+        });
+    });
+    card(ui, |ui| {
+        title(
+            ui,
+            tr(
+                en,
+                "GALAKSİ KANALI (TÜM PİLOTLAR)",
+                "GALAXY CHANNEL (ALL PILOTS)",
+            ),
+        );
+        let can_gal = n.can_chat();
+        if !can_gal {
+            meta(
+                ui,
+                tr(en, "Sunucu bağlantısı bekleniyor.", "Waiting for server."),
+            );
+        }
+        ScrollArea::vertical()
+            .id_salt("galaxy_chat")
+            .stick_to_bottom(true)
+            .min_scrolled_height(120.)
+            .max_height(130.)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let msgs = rows(&n.data["galaxy_chat"]);
+                if msgs.is_empty() {
+                    meta(
+                        ui,
+                        tr(
+                            en,
+                            "Henüz galaksi mesajı yok. İlk selamı sen gönder!",
+                            "No galaxy messages yet. Say hello!",
+                        ),
+                    );
+                }
+                for v in msgs {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(CYAN, v["pilot_name"].as_str().unwrap_or_default());
+                        ui.label(v["text"].as_str().unwrap_or_default());
+                    });
+                }
+            });
+        ui.add_enabled_ui(can_gal, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut n.messages[2])
+                        .char_limit(240)
+                        .desired_width((ui.available_width() - 88.).max(100.))
+                        .hint_text(tr(
+                            en,
+                            "Galaksiye mesaj yaz…",
+                            "Broadcast to galaxy…",
+                        )),
+                );
+                let msg = n.messages[2].trim();
+                if act(
+                    ui,
+                    tr(en, "Gönder", "Send"),
+                    CYAN,
+                    68.,
+                    !msg.is_empty() && !n.sending(),
+                ) {
+                    command = Some(json!({"cmd":"galaxy","text":msg}));
+                }
+            });
         });
     });
     pair(ui, |ui, i| {

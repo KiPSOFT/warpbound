@@ -7,6 +7,17 @@ fn rows(v: &Value) -> &[Value] {
 fn name(v: &Value) -> &str {
     v["name"].as_str().unwrap_or("—")
 }
+fn name_localized(v: &Value, en: bool) -> &str {
+    if en {
+        v["name_en"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| v["name"].as_str())
+            .unwrap_or("—")
+    } else {
+        v["name"].as_str().unwrap_or("—")
+    }
+}
 impl Interface {
     pub(super) fn navigation(&mut self, ctx: &Context, s: &Simulation) -> Option<Value> {
         let en = self.en;
@@ -298,7 +309,7 @@ fn tab_contents(
                         ui,
                         if stars { 98. } else { 149. },
                         |ui| {
-                            ui.label(RichText::new(name(v)).size(13.).strong().color(if stars {
+                            ui.label(RichText::new(name_localized(v, en)).size(13.).strong().color(if stars {
                                 object_color(v)
                             } else if selected {
                                 GOLD
@@ -438,7 +449,7 @@ fn tab_contents(
         }
         3 => command = services::trade(ui, s, d, en),
         4 => command = services::shipyard(ui, s, d, en, ships),
-        5 => command = services::explore(ui, s, d, en, close),
+        5 => command = services::explore(ui, s, d, en, close, &net.data["pending_system_proposals"]),
         6 => command = services::refuel(ui, s, d, en),
         _ => command = services::comms(ui, d, en, net),
     }
@@ -589,7 +600,7 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
         } else {
             p.circle_filled(at, if stars { 7. } else { 5. }, color);
         }
-        let galley = p.layout_no_wrap(name(v).to_owned(), FontId::monospace(11.), color);
+        let galley = p.layout_no_wrap(name_localized(v, en).to_owned(), FontId::monospace(11.), color);
         let size = galley.size();
         for y in [-16., 16., -32., 32., -48., 48., -64., 64.] {
             let mut label = at + vec2(0., y);

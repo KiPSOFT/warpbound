@@ -380,7 +380,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
   const myPos = [p.pos_x, p.pos_y, p.pos_z];
 
   // Board missions, completed missions, global notices, markets, remote players, chats, credits leaderboard
-  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes] = await Promise.all([
+  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, galChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes, pendingSysRes] = await Promise.all([
     db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
@@ -389,12 +389,14 @@ async function buildSyncPayload(db, p, forcePose = false) {
     p.docked_station_id
       ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(p.docked_station_id).all()
       : Promise.resolve({ results: [] }),
+    db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
     db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(p.pilot_name).all(),
     db.prepare("SELECT discovery_id as id, name, kind, first_discoverer FROM shared_discoveries").all(),
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
     loadDynamicUniverse(db, BASE_WORLD),
     getUniverseaConfig(db),
     db.prepare("SELECT pilot_name, credits, ship_id, system_id, last_seen_unix, exploration_json FROM pilots ORDER BY credits DESC LIMIT 15").all().catch(() => ({ results: [] })),
+    db.prepare("SELECT id, title, summary, created_unix FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' ORDER BY created_unix DESC LIMIT 5").all().catch(() => ({ results: [] })),
   ]);
 
   let market = null;
@@ -511,7 +513,9 @@ async function buildSyncPayload(db, p, forcePose = false) {
     remote_players: remotePlayers,
     docked_pilots: dockedPilots,
     station_chat: (stChatRes.results || []).reverse(),
+    galaxy_chat: (galChatRes.results || []).reverse(),
     direct_messages: (dmRes.results || []).reverse(),
+    pending_system_proposals: pendingSysRes.results || [],
     credits_leaderboard: creditsLeaderboard,
     warp_lanes: (laneRes.results || []).map((l) => ({ id: l.id, discovered: Boolean(l.discovered), discovered_by: l.discovered_by || null })),
     dynamic_systems: dynWorld.dynamicSystems,
@@ -623,6 +627,29 @@ export default {
         discovery_count: row.discovery_count || 0,
       }));
 
+      const allPilotBountiesRes = await db
+        .prepare("SELECT pilot_name, ship_id, system_id, exploration_json, last_seen_unix FROM pilots")
+        .all()
+        .catch(() => ({ results: [] }));
+      let totalKragorKills = 0;
+      const byBounties = (allPilotBountiesRes.results || [])
+        .map((row) => {
+          const exp = parseJsonSafe(row.exploration_json, {});
+          const kills = Number(exp.kragor_kills) || 0;
+          totalKragorKills += kills;
+          const sp = SHIPS[row.ship_id] || SHIPS.mekik;
+          return {
+            pilot_name: row.pilot_name,
+            ship_id: row.ship_id || "mekik",
+            ship_name: sp.name,
+            kragor_kills: kills,
+            online: now - (row.last_seen_unix || 0) <= 90,
+          };
+        })
+        .filter((r) => r.kragor_kills > 0)
+        .sort((a, b) => b.kragor_kills - a.kragor_kills)
+        .slice(0, 25);
+
       return jsonResp({
         ok: true,
         stats: {
@@ -632,6 +659,7 @@ export default {
           dynamic_systems_count: dynWorld.dynamicSystems.length,
           completed_missions_total: totalCompRow?.c || 0,
           total_discoveries: totalDiscRow?.c || 0,
+          total_kragor_kills: totalKragorKills,
         },
         active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
         announcements: noticesRes.results || [],
@@ -639,6 +667,7 @@ export default {
           by_credits: byCredits,
           by_missions: byMissions,
           by_discoveries: byDiscoveries,
+          by_bounties: byBounties,
         },
         dynamic_systems: dynWorld.dynamicSystems.map((s) => ({
           id: s.id,
@@ -697,10 +726,11 @@ export default {
         "INSERT OR REPLACE INTO guests (guest_id, system_id, pos_x, pos_y, pos_z, ship_name, docked_station_id, last_seen_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
       ).bind(gid, sysId, pos[0], pos[1], pos[2], shipName, docked, now).run();
 
-      const [pilotsRes, guestsRes, stChatRes, dmRes, dynWorld, uniCfg] = await Promise.all([
+      const [pilotsRes, guestsRes, stChatRes, galChatRes, dmRes, dynWorld, uniCfg] = await Promise.all([
         db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE system_id = ?1").bind(sysId).all(),
         db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - 20).all(),
         docked ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(docked).all() : Promise.resolve({ results: [] }),
+        db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
         db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(gid).all(),
         loadDynamicUniverse(db, BASE_WORLD),
         getUniverseaConfig(db),
@@ -727,6 +757,7 @@ export default {
         remote_players: remotePlayers,
         docked_pilots: dockedPilots,
         station_chat: (stChatRes.results || []).reverse(),
+        galaxy_chat: (galChatRes.results || []).reverse(),
         direct_messages: (dmRes.results || []).reverse(),
         dynamic_systems: dynWorld.dynamicSystems,
         dynamic_stations: dynWorld.dynamicStations,
@@ -847,8 +878,8 @@ export default {
       return jsonResp({ ok: true, token: row.token, pilot_name: row.pilot_name, email: row.email, sync });
     }
 
-    // --- 4. Station Chat & Direct Messages (Registered + Guests) ---
-    if (path === "/api/chat/station" || path === "/api/chat/direct") {
+    // --- 4. Station Chat, Galaxy Chat & Direct Messages (Registered + Guests) ---
+    if (path === "/api/chat/station" || path === "/api/chat/galaxy" || path === "/api/chat/direct") {
       const text = String(body.text || "").trim();
       if (!text || text.length > 240) return jsonResp({ ok: false, error: "Mesaj 1-240 karakter olmalıdır." }, 400);
       let sender = null;
@@ -867,6 +898,13 @@ export default {
         }
       }
       if (!sender) return jsonResp({ ok: false, error: "Oturum bulunamadı." }, 401);
+
+      if (path === "/api/chat/galaxy") {
+        await db.prepare("INSERT INTO station_chat (station_id, pilot_name, ship_name, text, ts_unix) VALUES ('__galaxy__',?1,?2,?3,?4)")
+          .bind(sender.name, sender.ship, text, now).run();
+        if (isReg) return jsonResp({ ok: true, sync: await buildSyncPayload(db, sender.row, false) });
+        return jsonResp({ ok: true, guest_sent: true });
+      }
 
       if (path === "/api/chat/station") {
         if (!sender.docked) return jsonResp({ ok: false, error: "Liman kanalında yazışmak için bir istasyona yanaşmış olmalısınız." }, 400);

@@ -103,6 +103,9 @@
     $("lb-btn-credits").textContent = isEn() ? "💰 Richest Pilots (GPL)" : "💰 En Zengin Pilotlar (GPL)";
     $("lb-btn-missions").textContent = isEn() ? "📦 Mission Champions" : "📦 Görev Şampiyonları";
     $("lb-btn-discoveries").textContent = isEn() ? "🔭 First Explorers" : "🔭 İlk Kaşifler";
+    if ($("lb-btn-bounties")) {
+      $("lb-btn-bounties").textContent = isEn() ? "⚔️ Kragor Hunters" : "⚔️ Kragor Avcıları";
+    }
     $("dyn-sys-title").textContent = isEn()
       ? "🪐 Discovered Star Systems (Universea History)"
       : "🪐 Keşfedilen Yeni Yıldız Sistemleri (Universea Tarihi)";
@@ -249,6 +252,24 @@
             <td><strong>${esc(r.pilot_name)}</strong></td>
             <td style="color:var(--cyan); font-weight:700;">${fmtNum(r.completed_count)}</td>
             <td style="color:var(--amber); font-weight:700;">+${fmtNum(r.total_reward)} GPL</td>
+          </tr>
+        `).join("");
+      }
+    } else if (activeLbTab === "by_bounties") {
+      title.textContent = isEn() ? "⚔️ Kragor Hunters (Confirmed Kills)" : "⚔️ Kragor Avcıları (İmha Edilen Akıncılar)";
+      head.innerHTML = isEn()
+        ? `<tr><th>Rank</th><th>Pilot</th><th>Active Ship</th><th>Kragor Destroyed</th></tr>`
+        : `<tr><th>Sıra</th><th>Pilot</th><th>Aktif Gemi</th><th>İmha Edilen Kragor</th></tr>`;
+      const rows = lb.by_bounties || [];
+      if (rows.length === 0) {
+        body.innerHTML = `<tr><td colspan="4" class="muted">${isEn() ? "No Kragor kills recorded yet." : "Henüz Kragor avı kaydı yok."}</td></tr>`;
+      } else {
+        body.innerHTML = rows.map((r, i) => `
+          <tr>
+            <td>${rankLabel(i)}</td>
+            <td><span class="${r.online ? "online-dot" : "offline-dot"}"></span><strong>${esc(r.pilot_name)}</strong></td>
+            <td>${esc(trShipName(r.ship_id, r.ship_name))}</td>
+            <td style="color:var(--red); font-weight:700;">💥 ${fmtNum(r.kragor_kills)}</td>
           </tr>
         `).join("");
       }

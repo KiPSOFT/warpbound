@@ -184,7 +184,7 @@ impl Interface {
                 s,
                 eye,
                 cam,
-                if orbit.is_some() { 0. } else { 172. * k },
+                if orbit.is_some() { 64. * k } else { 172. * k },
             );
         }
         let boost = (s.input.boost && s.input.thrust_fwd > 0.)
@@ -199,7 +199,141 @@ impl Interface {
             effects::warp(p, r, s, boost, self.en);
         }
         if orbit.is_some() {
-            return 0.;
+            if self.docked || self.entry.is_some() {
+                return 0.;
+            }
+            let h = (52. * k).max(40.);
+            let w = (r.width() - 28.).min(660.);
+            let strip = Rect::from_center_size(
+                pos2(r.center().x, r.bottom() - h * 0.5 - 10.),
+                vec2(w, h),
+            );
+            let accent = if boost { GOLD } else { CYAN };
+            p.rect_filled(strip, 10., Color32::from_rgba_unmultiplied(7, 13, 24, 212));
+            p.rect_stroke(
+                strip,
+                10.,
+                Stroke::new(1.1_f32, accent.gamma_multiply(0.55)),
+                StrokeKind::Inside,
+            );
+            let speed = a.vel.len();
+            let fuel_pct = ((a.fuel / a.ship.max_fuel().max(1.)) * 100.).clamp(0., 100.);
+            let hull_pct = ((a.hull / a.ship.max_hull().max(1.)) * 100.).clamp(0., 100.);
+            let target_info = sys
+                .stations
+                .iter()
+                .find(|st| st.id == target)
+                .map(|st| (english::name(self.en, &st.id, &st.name), st.pos.dist(a.pos)))
+                .or_else(|| {
+                    sys.bodies
+                        .iter()
+                        .find(|b| b.id == target)
+                        .map(|b| (english::name(self.en, &b.id, &b.name), b.pos.dist(a.pos)))
+                });
+            let fs = (11.5 * k).max(10.);
+            let val_fs = (13.5 * k).max(11.5);
+            let cols = 4.;
+            let cw = w / cols;
+            let col_x = |i: f32| strip.left() + cw * (i + 0.5);
+            let top_y = strip.top() + h * 0.30;
+            let bot_y = strip.top() + h * 0.68;
+
+            // Col 0: Speed
+            text(
+                p,
+                pos2(col_x(0.), top_y),
+                if boost {
+                    tr(self.en, "HIZ · TURBO", "SPEED · TURBO")
+                } else {
+                    tr(self.en, "HIZ", "SPEED")
+                },
+                fs * 0.85,
+                if boost { GOLD } else { DIM },
+            );
+            text(
+                p,
+                pos2(col_x(0.), bot_y),
+                format!("{speed:.0} m/s"),
+                val_fs,
+                accent,
+            );
+
+            // Col 1: Fuel
+            let fuel_col = if fuel_pct < 25. { RED } else { CYAN };
+            text(
+                p,
+                pos2(col_x(1.), top_y),
+                tr(self.en, "YAKIT", "FUEL"),
+                fs * 0.85,
+                DIM,
+            );
+            text(
+                p,
+                pos2(col_x(1.), bot_y),
+                format!("{fuel_pct:.0}%"),
+                val_fs,
+                fuel_col,
+            );
+
+            // Col 2: Hull
+            let hull_col = if hull_pct < 35. {
+                RED
+            } else if hull_pct < 70. {
+                GOLD
+            } else {
+                Color32::from_rgb(86, 224, 152)
+            };
+            text(
+                p,
+                pos2(col_x(2.), top_y),
+                tr(self.en, "GÖVDE", "HULL"),
+                fs * 0.85,
+                DIM,
+            );
+            text(
+                p,
+                pos2(col_x(2.), bot_y),
+                format!("{hull_pct:.0}%"),
+                val_fs,
+                hull_col,
+            );
+
+            // Col 3: Target or Autopilot
+            let (t_lbl, t_val, t_col) = if let Some(ap) = &a.autopilot {
+                (
+                    tr(self.en, "OTOPİLOT", "AUTOPILOT"),
+                    ap.target_name.clone(),
+                    GOLD,
+                )
+            } else if let Some((tname, dist)) = target_info {
+                (
+                    tr(self.en, "HEDEF", "TARGET"),
+                    format!("{tname} · {:.1} km", dist / 1000.),
+                    WHITE,
+                )
+            } else {
+                (tr(self.en, "HEDEF", "TARGET"), "—".to_string(), DIM)
+            };
+            let t_short = if t_val.chars().count() > 18 {
+                format!("{}…", t_val.chars().take(17).collect::<String>())
+            } else {
+                t_val
+            };
+            text(p, pos2(col_x(3.), top_y), t_lbl, fs * 0.85, DIM);
+            text(p, pos2(col_x(3.), bot_y), t_short, val_fs * 0.9, t_col);
+
+            // Subtle column dividers
+            for i in 1..4 {
+                let dx = strip.left() + cw * i as f32;
+                line(
+                    p,
+                    pos2(dx, strip.top() + 8.),
+                    pos2(dx, strip.bottom() - 8.),
+                    1.,
+                    DIM.gamma_multiply(0.22),
+                );
+            }
+            return h + 14.;
         }
         self.sway += (vec2(-hover.0 as f32 * 10., hover.1 as f32 * 7.) - self.sway) * 0.09;
         p.image(
