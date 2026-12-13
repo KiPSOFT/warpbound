@@ -24,6 +24,24 @@ function showStatus(message, showLinks = false) {
 window.addEventListener("error", (event) => showStatus(event.message || "Beklenmeyen hata", true));
 window.addEventListener("unhandledrejection", (event) => showStatus(event.reason || "Beklenmeyen hata", true));
 
+function notifyLeave() {
+  try {
+    const token =
+      localStorage.getItem("warpbound_live_yorunge_token") ||
+      localStorage.getItem("yorunge_token") ||
+      "";
+    const guest_secret =
+      sessionStorage.getItem("warpbound_live_warpbound_guest_secret") ||
+      sessionStorage.getItem("warpbound_guest_secret") ||
+      "";
+    if (!token && !guest_secret) return;
+    const payload = new Blob([JSON.stringify({ token, guest_secret })], { type: "application/json" });
+    navigator.sendBeacon("/api/leave", payload);
+  } catch {}
+}
+window.addEventListener("pagehide", notifyLeave);
+window.addEventListener("beforeunload", notifyLeave);
+
 (async () => {
   const hasWebGpu = Boolean(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
   const hasWebGl2 = (() => {
