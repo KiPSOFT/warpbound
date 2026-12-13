@@ -32,121 +32,168 @@ impl Interface {
             .resizable(false)
             .frame(
                 Frame::window(&ctx.style())
-                    .fill(Color32::from_rgba_unmultiplied(8, 13, 24, 248))
+                    .fill(Color32::from_rgba_unmultiplied(7, 12, 23, 250))
                     .corner_radius(14.)
-                    .inner_margin(Margin::symmetric(22, 16))
-                    .stroke(Stroke::new(1_f32, Color32::from_rgb(46, 70, 98))),
+                    .inner_margin(Margin::symmetric(22, 18))
+                    .stroke(Stroke::new(1.2_f32, Color32::from_rgb(42, 68, 98))),
             );
         window.show(ctx, |ui| {
             ui.set_min_size(size);
             let top = ui.cursor().top();
+            let pill = |ui: &mut Ui, txt: String, col: Color32, bg: Color32| {
+                Frame::NONE
+                    .fill(bg)
+                    .stroke(Stroke::new(1_f32, col.gamma_multiply(0.42)))
+                    .corner_radius(6.)
+                    .inner_margin(Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(txt).size(11.5).strong().color(col));
+                    });
+            };
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.;
+                    ui.spacing_mut().item_spacing.y = 6.;
                     ui.label(
                         RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
-                            .size(18.)
-                            .extra_letter_spacing(2.2)
+                            .size(18.5)
+                            .extra_letter_spacing(2.4)
                             .strong()
-                            .color(CYAN),
+                            .color(WHITE),
                     );
-                    ui.colored_label(
-                        DIM,
-                        format!(
-                            "{} · {} · {} {:.0}/{:.0} · {} {:.1} {}",
-                            d["system_name"].as_str().unwrap_or(""),
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.;
+                        pill(
+                            ui,
+                            d["system_name"].as_str().unwrap_or("—").to_string(),
+                            CYAN,
+                            Color32::from_rgb(13, 35, 48),
+                        );
+                        pill(
+                            ui,
                             if docked {
-                                tr(en, "LİMANDA", "DOCKED")
+                                tr(en, "LİMANDA", "DOCKED").into()
                             } else {
-                                tr(en, "SERBEST UÇUŞ", "FREE FLIGHT")
+                                tr(en, "SERBEST UÇUŞ", "FREE FLIGHT").into()
                             },
-                            tr(en, "Yakıt", "Fuel"),
-                            s.pilot.fuel,
-                            d["max_fuel"].as_f64().unwrap_or_default(),
-                            tr(en, "Warp Menzili", "Warp Range"),
-                            d["warp_range"].as_f64().unwrap_or_default(),
-                            tr(en, "IY", "LY")
-                        ),
-                    );
+                            if docked {
+                                Color32::from_rgb(86, 224, 152)
+                            } else {
+                                GOLD
+                            },
+                            Color32::from_rgb(18, 28, 42),
+                        );
+                        pill(
+                            ui,
+                            format!(
+                                "{} {:.0}/{:.0}",
+                                tr(en, "Yakıt", "Fuel"),
+                                s.pilot.fuel,
+                                d["max_fuel"].as_f64().unwrap_or_default()
+                            ),
+                            WHITE,
+                            Color32::from_rgb(18, 28, 42),
+                        );
+                        pill(
+                            ui,
+                            format!(
+                                "Warp {:.1} {}",
+                                d["warp_range"].as_f64().unwrap_or_default(),
+                                tr(en, "IY", "LY")
+                            ),
+                            Color32::from_rgb(168, 198, 240),
+                            Color32::from_rgb(18, 28, 42),
+                        );
+                        pill(
+                            ui,
+                            format!("{} GPL", services::money(s.pilot.credits)),
+                            GOLD,
+                            Color32::from_rgb(42, 31, 16),
+                        );
+                    });
                 });
                 let mut actions = |ui: &mut Ui| {
-                    if button(ui, tr(en, "Kokpite Dön", "Back to Cockpit"), "Esc", WHITE).clicked() {
+                    if button(ui, tr(en, "Kokpite Dön", "Back"), "Esc", WHITE).clicked() {
                         close = true;
                     }
                     if docked && button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
                         command = Some(json!({"cmd":"undock"}));
                     }
                 };
-                if size.x > 530. {
+                if size.x > 560. {
                     ui.with_layout(Layout::right_to_left(Align::Center), &mut actions);
                 } else {
                     actions(ui);
                 }
             });
-            ui.add_space(4.);
-            ui.separator();
-            ui.add_space(2.);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                ui.spacing_mut().button_padding = vec2(12., 7.);
-                for (i, (t, e)) in [
-                    ("Sistem Haritası", "System Map"),
-                    ("Yıldız Haritası", "Star Map"),
-                    ("Görevler", "Missions"),
-                    ("Ticaret", "Trade"),
-                    ("Tersane", "Shipyard"),
-                    ("Keşif", "Exploration"),
-                    ("İkmal", "Services"),
-                    ("İletişim & Evren", "Comms & Galaxy"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let title = tr(en, t, e);
-                    let selected = self.tab == i;
-                    let resp = ui.add(
-                        Button::new(
-                            RichText::new(title)
-                                .size(13.5)
-                                .strong()
-                                .color(if selected { GOLD } else { Color32::from_rgb(168, 189, 213) }),
-                        )
-                        .fill(if selected {
-                            Color32::from_rgba_unmultiplied(64, 42, 16, 220)
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(if selected {
-                            Stroke::new(1.2_f32, GOLD)
-                        } else {
-                            Stroke::new(1_f32, Color32::TRANSPARENT)
-                        })
-                        .corner_radius(7.),
-                    );
-                    if resp.hovered() && !selected {
-                        ui.painter()
-                            .rect_filled(resp.rect, 7., CYAN.gamma_multiply(0.12));
-                    }
-                    if resp.clicked() {
-                        self.tab = i;
-                    }
-                }
-            });
-            ui.add_space(2.);
-            ui.separator();
+            ui.add_space(10.);
+            Frame::NONE
+                .fill(Color32::from_rgb(11, 18, 31))
+                .stroke(Stroke::new(1_f32, Color32::from_rgb(31, 51, 77)))
+                .corner_radius(10.)
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6., 6.);
+                        ui.spacing_mut().button_padding = vec2(12., 7.);
+                        for (i, (t, e)) in [
+                            ("Sistem Haritası", "System Map"),
+                            ("Yıldız Haritası", "Star Map"),
+                            ("Görevler", "Missions"),
+                            ("Ticaret", "Trade"),
+                            ("Tersane", "Shipyard"),
+                            ("Keşif", "Exploration"),
+                            ("İkmal", "Services"),
+                            ("İletişim & Evren", "Comms & Galaxy"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let title = tr(en, t, e);
+                            let selected = self.tab == i;
+                            let resp = ui.add(
+                                Button::new(
+                                    RichText::new(title)
+                                        .size(13.)
+                                        .strong()
+                                        .color(if selected { GOLD } else { Color32::from_rgb(164, 186, 212) }),
+                                )
+                                .fill(if selected {
+                                    Color32::from_rgba_unmultiplied(64, 42, 16, 235)
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(if selected {
+                                    Stroke::new(1.2_f32, GOLD)
+                                } else {
+                                    Stroke::new(1_f32, Color32::TRANSPARENT)
+                                })
+                                .corner_radius(7.),
+                            );
+                            if resp.hovered() && !selected {
+                                ui.painter()
+                                    .rect_filled(resp.rect, 7., CYAN.gamma_multiply(0.12));
+                            }
+                            if resp.clicked() {
+                                self.tab = i;
+                            }
+                        }
+                    });
+                });
+            ui.add_space(8.);
             if self.until > s.time_sec && !self.toast.is_empty() {
                 Frame::NONE
-                    .fill(Color32::from_rgba_unmultiplied(18, 36, 52, 220))
-                    .stroke(Stroke::new(1_f32, GOLD.gamma_multiply(0.75)))
+                    .fill(Color32::from_rgba_unmultiplied(18, 36, 52, 230))
+                    .stroke(Stroke::new(1_f32, GOLD.gamma_multiply(0.8)))
                     .corner_radius(8.)
                     .inner_margin(Margin::symmetric(12, 7))
                     .show(ui, |ui| {
                         ui.set_width((ui.available_width()).max(1.));
                         ui.colored_label(GOLD, &self.toast);
                     });
-                ui.add_space(4.);
+                ui.add_space(6.);
             }
-            let height = (size.y - (ui.cursor().top() - top)).max(60.);
+            let height = (size.y - (ui.cursor().top() - top) - 4.).max(80.);
             let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
             let mut list = |ui: &mut Ui| {
                 let scroll = ScrollArea::vertical()
@@ -181,7 +228,7 @@ impl Interface {
                             chart(ui, d, self.tab == 1, vec2(width, height), en);
                         },
                     );
-                    ui.add_space(6.);
+                    ui.add_space(12.);
                     ui.vertical(&mut list);
                 });
             } else {
@@ -289,8 +336,8 @@ fn tab_contents(
                                         tr(en, "Kilitle", "Lock")
                                     },
                                     "",
-                                    WHITE,
-                                    61.,
+                                    if selected { GOLD } else { WHITE },
+                                    64.,
                                     true,
                                 )
                                 .clicked()

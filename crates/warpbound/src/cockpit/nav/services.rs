@@ -1,17 +1,17 @@
 use super::*;
 use controls::sized_button;
-const BORDER: Color32 = Color32::from_rgb(38, 46, 57);
-const BG: Color32 = Color32::from_rgb(11, 15, 22);
-const TILE: Color32 = Color32::from_rgb(15, 21, 31);
+const BORDER: Color32 = Color32::from_rgb(33, 51, 74);
+const BG: Color32 = Color32::from_rgb(11, 18, 30);
+const TILE: Color32 = Color32::from_rgb(16, 25, 40);
 pub(super) fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::new()
-        .inner_margin(14)
-        .corner_radius(8)
+        .inner_margin(16)
+        .corner_radius(10)
         .fill(BG)
         .stroke(Stroke::new(1_f32, BORDER))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 9.;
+            ui.spacing_mut().item_spacing.y = 10.;
             body(ui);
         });
 }
@@ -71,10 +71,10 @@ pub(super) fn row(
     actions: impl FnOnce(&mut Ui),
 ) {
     Frame::new()
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(12, 9))
         .fill(TILE)
-        .corner_radius(6)
-        .stroke(Stroke::new(1_f32, BORDER))
+        .corner_radius(8)
+        .stroke(Stroke::new(1_f32, Color32::from_rgb(38, 58, 84)))
         .show(ui, |ui| {
             let width = ui.available_width();
             ui.set_width(width);
