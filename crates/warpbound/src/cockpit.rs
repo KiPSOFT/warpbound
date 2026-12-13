@@ -9,6 +9,7 @@ mod storage;
 mod web_paste;
 use controls::button;
 mod english;
+mod guide;
 mod nav;
 use crate::orbit::Orbit;
 use egui::*;
@@ -83,12 +84,18 @@ struct Interface {
     touch_fwd: f64,
     touch_strafe: f64,
     touch_boost: bool,
+    guide_open: bool,
+    guide_dont_show: bool,
+    guide_section: usize,
 }
 impl Cockpit {
     pub fn new(window: &Window, d: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let ctx = Context::default();
         let mut ui = Interface::new(&ctx);
         ui.net.persistent = true;
+        let hidden = storage::read(storage::HIDE_GUIDE).as_deref() == Some("1");
+        ui.guide_dont_show = hidden;
+        ui.guide_open = !hidden;
         Self {
             ui,
             #[cfg(target_arch = "wasm32")]
@@ -129,7 +136,7 @@ impl Cockpit {
         self.ui.muted
     }
     pub fn menu(&self) -> bool {
-        self.ui.menu || self.ui.net.auth || self.ui.entry.is_some()
+        self.ui.menu || self.ui.net.auth || self.ui.guide_open || self.ui.entry.is_some()
     }
     pub fn event(&mut self, w: &Window, e: &WindowEvent) -> bool {
         let response = self.state.on_window_event(w, e);
@@ -142,6 +149,12 @@ impl Cockpit {
             if k == Escape {
                 ui.net.auth = false;
                 ui.net.password.clear();
+            }
+            return;
+        }
+        if ui.guide_open {
+            if k == Escape {
+                ui.guide_open = false;
             }
             return;
         }
@@ -304,6 +317,9 @@ impl Interface {
             touch_fwd: 0.,
             touch_strafe: 0.,
             touch_boost: false,
+            guide_open: false,
+            guide_dont_show: false,
+            guide_section: 0,
         }
     }
 
@@ -454,6 +470,11 @@ impl Interface {
         if self.net.auth {
             self.mouse_blocked = true;
             self.account(ctx, s);
+            return;
+        }
+        if self.guide_open {
+            self.mouse_blocked = true;
+            self.guide_modal(ctx);
             return;
         }
         let fg_damage = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("damage-vignette")));

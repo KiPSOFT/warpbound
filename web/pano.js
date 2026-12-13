@@ -108,115 +108,52 @@
     renderGuide();
   }
 
+  let guideData = null;
+  let guideLoading = false;
+
   function renderGuide() {
     const el = $("guide-grid");
-    if (isEn()) {
-      el.innerHTML = `
-        <article class="guide-card">
-          <h3>🎮 1. Flight &amp; Cockpit Controls</h3>
-          <ul>
-            <li><kbd>W</kbd> / <kbd>S</kbd>: Forward / reverse thrust — hold <kbd>Shift</kbd> for Impulse Boost</li>
-            <li><kbd>A</kbd> / <kbd>D</kbd>: Lateral strafe — <kbd>Q</kbd> / <kbd>E</kbd>: Roll</li>
-            <li><strong>Mouse movement</strong> (or arrow keys): Steers your ship</li>
-            <li><kbd>V</kbd>: Toggle Cockpit / 3rd-Person External Camera (drag mouse to orbit 360°)</li>
-            <li><kbd>M</kbd>: Navigation, Galaxy Map, Trade, Shipyard &amp; Missions</li>
-            <li><kbd>F</kbd>: Dock in station range — <kbd>T</kbd>: Scan celestial body — <kbd>Space</kbd>: Mining laser</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>🧭 2. Autopilot &amp; Warp Travel</h3>
-          <ul>
-            <li>Open <kbd>M</kbd> to plot a route to any station, planet, or star system and engage <strong>Autopilot</strong>.</li>
-            <li>If fuel is low, you'll receive a <strong>Low Fuel Warning</strong> before departure; autopilot stops automatically if fuel hits zero.</li>
-            <li>If stranded, click the red <strong>Emergency Refuel Service</strong> button (debt allowed for fuel) to get flying again.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>💰 3. Trade &amp; Mission Board</h3>
-          <ul>
-            <li>Dock at stations to buy low-stock commodities and sell where demand is high in the <strong>Trade</strong> tab.</li>
-            <li><strong>Missions</strong> always deliver to another station; docking at the target station automatically completes the contract and pays <strong>GPL (Latinum)</strong>.</li>
-            <li>When the board runs low, AI director <strong>Universea</strong> autonomously creates fresh contracts.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>🚀 4. Shipyard &amp; Parked Ship Hangar</h3>
-          <ul>
-            <li>4 ship classes: <strong>Shuttle</strong> (fast courier), <strong>Freighter</strong> (72t cargo), <strong>Mining Rig</strong> (heavy laser), and <strong>Explorer</strong> (20 LY warp &amp; fast scanner).</li>
-            <li>New ships can only be bought at <strong>shipyard stations</strong>; your previous ship stays parked at that station's hangar.</li>
-            <li>Dock at the station where an owned ship is parked to switch back for free (<kbd>0 GPL</kbd>) using <strong>Use Ship</strong>.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>⛏️ 5. Asteroid Mining</h3>
-          <ul>
-            <li>Approach asteroids in Belt Asteroid Field or Crystal Mining Field (<kbd>&lt; 450 m</kbd>) and hold <kbd>Space</kbd> to fire your mining laser.</li>
-            <li>Extracted <strong>Raw Ore</strong> fills your hold; sell it at Belt Refinery or nearby stations for profit.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>🌌 6. Exploration &amp; Universea AI</h3>
-          <ul>
-            <li>Approach stars, planets, and anomalies, press <kbd>T</kbd> to scan, and deliver data to a <strong>Research Station</strong> for a +50% First Explorer bonus.</li>
-            <li>Scanning and delivering an <strong>Unknown Frontier Warp Signature</strong> in frontier systems (such as <em>Dark Belt</em>) triggers <strong>Universea AI</strong> to design a brand-new star system.</li>
-            <li>Once approved by the Galactic Council, the new system opens to all pilots with <strong>your name</strong> recorded as First Discoverer!</li>
-          </ul>
-        </article>
-      `;
-    } else {
-      el.innerHTML = `
-        <article class="guide-card">
-          <h3>🎮 1. Uçuş &amp; Kokpit Kontrolleri</h3>
-          <ul>
-            <li><kbd>W</kbd> / <kbd>S</kbd>: İleri / geri itki — <kbd>Shift</kbd> ile Turbo hızlanma</li>
-            <li><kbd>A</kbd> / <kbd>D</kbd>: Yanal kayma (strafe) — <kbd>Q</kbd> / <kbd>E</kbd>: Yuvarlanma (roll)</li>
-            <li><strong>Fare hareketi</strong> (veya yön tuşları): Gemiyi yönlendirir</li>
-            <li><kbd>V</kbd>: Kokpit / 3. Şahıs Dış Kamera geçişi (dış kamerada fareyle 360° incele)</li>
-            <li><kbd>M</kbd>: Seyrüsefer, Galaksi Haritası, Ticaret, Tersane &amp; Görev ekranı</li>
-            <li><kbd>F</kbd>: İstasyon menzilindeyken yanaşma — <kbd>T</kbd>: Gök cismi tarama — <kbd>Boşluk</kbd>: Maden lazeri</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>🧭 2. Otopilot &amp; Warp Yolculuğu</h3>
-          <ul>
-            <li><kbd>M</kbd> ekranından sistem içi bir istasyona, gezegene veya başka bir yıldız sistemine rota seçip <strong>Otopilot</strong> başlatabilirsin.</li>
-            <li>Yeterli yakıt yoksa sistem sana rota öncesinde <strong>Düşük Yakıt Uyarısı</strong> verir; yakıt uçuşta biterse otopilot otomatik durur.</li>
-            <li>Yakıtın tamamen biterse kırmızı <strong>Acil İkmal Servisi</strong> butonuyla (borçlanarak da olsa) deponu doldurup yoluna devam edebilirsin.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>💰 3. Ticaret &amp; Görev Panosu</h3>
-          <ul>
-            <li>İstasyonlara yanaşıp <strong>Ticaret</strong> sekmesinden düşük fiyatlı emtia alıp talep gören istasyonlarda kârla satabilirsin.</li>
-            <li><strong>Görevler</strong> sekmesindeki kurye ve nakliye sözleşmeleri daima başka bir istasyona teslimat gerektirir; hedef limana yanaştığında görevin otomatik teslim edilir ve <strong>GPL (Latinum)</strong> hesabına yatar.</li>
-            <li>Görev panosu azaldığında yapay zeka yönetici <strong>Universea</strong> galaksinin durumuna göre yeni görevler üretir.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>🚀 4. Tersane &amp; Gemi Hangarı (Park Kuralı)</h3>
-          <ul>
-            <li>4 farklı gemi sınıfı vardır: <strong>Mekik</strong> (hızlı kurye), <strong>Yük Gemisi</strong> (72t dev ambar), <strong>Madenci</strong> (güçlü lazer) ve <strong>Keşif Gemisi</strong> (20 LY warp menzili &amp; hızlı tarama).</li>
-            <li>Yeni bir gemiyi yalnızca <strong>tersaneli istasyonlardan</strong> satın alabilirsin; eski gemin o istasyonun hangarına park edilir.</li>
-            <li>Sahip olduğun bir gemiyi <strong>park ettiğin istasyona yanaşarak</strong> ücretsiz (<kbd>0 GPL</kbd>) <strong>Gemiyi Kullan</strong> butonuyla tekrar teslim alabilirsin.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>⛏️ 5. Asteroit Madenciliği</h3>
-          <ul>
-            <li>Kuşak Kemeri veya Kristal Maden Sahası'ndaki asteroitlere yaklaş (<kbd>&lt; 450 m</kbd>) ve <kbd>Boşluk</kbd> tuşuyla maden lazerini çalıştır.</li>
-            <li>Çıkardığın <strong>Ham Cevher</strong> ambarına eklenir; Kuşak Rafinerisi veya diğer limanlarda yüksek kârla satabilirsin.</li>
-          </ul>
-        </article>
-        <article class="guide-card">
-          <h3>🌌 6. Keşif &amp; Universea AI Evreni</h3>
-          <ul>
-            <li>Yıldızlara, gezegenlere ve anomalilere yaklaşıp <kbd>T</kbd> ile tara; verileri <strong>Sınır Araştırma İstasyonu</strong> gibi araştırma merkezlerine teslim ederek ilk kaşif bonusu (+%50 GPL) kazan!</li>
-            <li>Uç sistemlerdeki (ör. <em>Karanlık Kuşak</em>) <strong>Bilinmeyen Sınır Warp İzi</strong> anomalisini tarayıp teslim ettiğinde <strong>Universea AI</strong> yepyeni bir yıldız sistemi tasarlar.</li>
-            <li>Galaktik Konsey onayladığında yeni sistem tüm oyunculara açılır, haritaya eklenir ve <strong>ilk keşfeden pilotun adı</strong> tarihe yazılır!</li>
-          </ul>
-        </article>
-      `;
+    if (!el) return;
+    if (!guideData) {
+      el.innerHTML = `<div class="card muted">${isEn() ? "Loading guide..." : "Rehber yükleniyor..."}</div>`;
+      if (!guideLoading) {
+        guideLoading = true;
+        fetch("/guide.json")
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            guideData = d;
+            renderGuide();
+          })
+          .catch(() => {
+            el.innerHTML = `<div class="card muted">${isEn() ? "Could not load guide." : "Rehber yüklenemedi."}</div>`;
+          })
+          .finally(() => {
+            guideLoading = false;
+          });
+      }
+      return;
     }
+    const en = isEn();
+    const sections = Array.isArray(guideData.sections) ? guideData.sections : [];
+    el.innerHTML = sections
+      .map((sec) => {
+        const title = en ? sec.title_en || sec.title_tr : sec.title_tr || sec.title_en;
+        const intro = en ? sec.intro_en || sec.intro_tr : sec.intro_tr || sec.intro_en;
+        const itemsHtml = (sec.items || [])
+          .map(
+            (it) =>
+              `<li><kbd>${esc(it.key || "")}</kbd> ${esc(en ? it.en || it.tr : it.tr || it.en)}</li>`
+          )
+          .join("");
+        return `
+          <article class="guide-card">
+            <h3>${esc(sec.icon || "")} ${esc(title || "")}</h3>
+            ${intro ? `<p style="color:var(--muted);margin-bottom:4px;">${esc(intro)}</p>` : ""}
+            <ul>${itemsHtml}</ul>
+          </article>
+        `;
+      })
+      .join("");
   }
 
   function renderAnnouncements() {

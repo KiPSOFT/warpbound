@@ -3,6 +3,7 @@ pub const SAVE: &str = "yorunge_anon_save";
 pub const TOKEN: &str = "yorunge_token";
 pub const PILOT: &str = "yorunge_pilot";
 pub const EMAIL: &str = "yorunge_email";
+pub const HIDE_GUIDE: &str = "warpbound_hide_guide";
 #[cfg(target_arch = "wasm32")]
 fn key(k: &str) -> String {
     // Keep local guest progress but never send a local test session to production.

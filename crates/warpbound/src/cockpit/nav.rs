@@ -115,6 +115,9 @@ impl Interface {
                     if button(ui, tr(en, "Kokpite Dön", "Back"), "Esc", WHITE).clicked() {
                         close = true;
                     }
+                    if button(ui, tr(en, "Nasıl Oynanır", "How to Play"), "", GOLD).clicked() {
+                        self.guide_open = true;
+                    }
                     if docked && button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
                         command = Some(json!({"cmd":"undock"}));
                     }

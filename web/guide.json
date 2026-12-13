@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "title_tr": "WARPBOUND — PİLOT EL KİTABI & NASIL OYNANIR",
+  "title_en": "WARPBOUND — PILOT HANDBOOK & HOW TO PLAY",
+  "subtitle_tr": "Yaşayan galakside hayatta kalma, keşif, ticaret ve çatışma rehberi",
+  "subtitle_en": "Survival, exploration, trading, and combat guide for a living galaxy",
+  "sections": [
+    {
+      "id": "controls",
+      "icon": "🎮",
+      "accent": "cyan",
+      "title_tr": "Kontroller & Tuş Takımı",
+      "title_en": "Controls & Keybindings",
+      "intro_tr": "Gemini klavye + fare ile veya mobil/dokunmatik ekranda sürükleme ve alt dokunmatik ped ile yönetebilirsin.",
+      "intro_en": "Fly with keyboard + mouse, or drag-to-steer and use the on-screen touch flight pad on mobile devices.",
+      "items": [
+        { "key": "W / S / ↑ / ↓", "tr": "İleri / geri itki (hızlanma ve fren)", "en": "Forward / reverse thrust" },
+        { "key": "A / D / ← / →", "tr": "Yana kayma (strafe) manevrası", "en": "Lateral strafe thrusters" },
+        { "key": "Q / E", "tr": "Gemi yuvarlanma (roll) dönüşü", "en": "Ship roll left / right" },
+        { "key": "Fare / Dokun", "tr": "Yönlendirme (sürükle veya kokpit merkezinden uzaklaştır)", "en": "Steer pitch & yaw (drag or aim from center)" },
+        { "key": "Shift", "tr": "İmpuls Boost (serbest uçuş) / Otopilot Turbo 2.2x (otopilotta)", "en": "Impulse Boost (free flight) / Autopilot Turbo 2.2x" },
+        { "key": "M", "tr": "Seyrüsefer Merkezi (Haritalar, Görev, Ticaret, Tersane, Keşif, İkmal)", "en": "Navigation Center (Maps, Missions, Trade, Shipyard, Exploration, Services)" },
+        { "key": "V", "tr": "Kokpit / 3. Şahıs Dış Kamera geçişi", "en": "Toggle Cockpit / 3rd-Person External Camera" },
+        { "key": "F", "tr": "Yakındaki istasyona yanaşma (Dock)", "en": "Dock at nearby station" },
+        { "key": "T", "tr": "Menzildeki gezegen, yıldız veya Warp İzi anomalisini tara", "en": "Scan planet, star, or Warp Signature anomaly in range" },
+        { "key": "Boşluk", "tr": "Asteroit maden lazeri (veya kilitli Kragor'a ateş)", "en": "Asteroid mining laser (or fire at locked Kragor)" },
+        { "key": "X", "tr": "Savaş lazerini (Fazer) ateşle (basılı tutarak seri atış)", "en": "Fire combat phaser laser (hold for rapid fire)" },
+        { "key": "R / Shift+R", "tr": "Kragor hedefini değiştir / Otomatik hedef kilidini aç-kapat", "en": "Cycle Kragor target / Toggle Auto-Target Lock" },
+        { "key": "U / J", "tr": "Tüm sesi kapat-aç / Yalnızca arka plan müziğini kapat-aç", "en": "Mute all audio / Toggle background music" },
+        { "key": "Esc", "tr": "Açık pencereyi kapat", "en": "Close active overlay window" }
+      ]
+    },
+    {
+      "id": "discovery",
+      "icon": "🔭",
+      "accent": "purple",
+      "title_tr": "Yeni Yıldız Sistemi Nasıl Açılır?",
+      "title_en": "How to Unlock a New Star System",
+      "intro_tr": "Galaksi sabit değildir! Oyuncular sınır anomalilerini çözüp teslim ettiğinde Universea AI yepyeni yıldız sistemleri ve istasyonlar oluşturur.",
+      "intro_en": "The galaxy expands dynamically! When pilots decode and deliver frontier warp anomalies, Universea AI generates brand-new star systems and stations.",
+      "items": [
+        { "key": "1. Adım", "tr": "Yıldız Haritasından açık olan en uç sisteme (ör. Sınır veya son keşfedilen sistem) warp yap.", "en": "Warp to the current frontier star system from the Star Map." },
+        { "key": "2. Adım", "tr": "O sistemdeki gök cisimlerinin %75'ini yaklaşıp [T] tuşuyla tara — bu işlem şifreli Sınır Warp İzi sinyalini çözer.", "en": "Scan 75% of celestial bodies in that system with [T] to decode the encrypted Frontier Warp Signature." },
+        { "key": "3. Adım", "tr": "Kilidi açılan Sınır Warp İzi anomalisine uç ve [T] ile tara.", "en": "Fly to the unlocked Frontier Warp Signature anomaly and scan it with [T]." },
+        { "key": "4. Adım", "tr": "Sınır Araştırma İstasyonu'na yanaş ve Keşif sekmesinden 'Veriyi Teslim Et' de. Universea AI yeni sistemi açar ve adını İlk Keşfeden olarak kaydeder!", "en": "Dock at Frontier Research Station and click 'Deliver Data' in Exploration. Universea AI creates the new system and records you as First Discoverer!" }
+      ]
+    },
+    {
+      "id": "ships",
+      "icon": "🚀",
+      "accent": "gold",
+      "title_tr": "4 Gemi Sınıfı & Tersane Yükseltmeleri",
+      "title_en": "4 Ship Classes & Shipyard Upgrades",
+      "intro_tr": "Tersaneli istasyonlarda (Merkez Limanı, Kuşak Rafinerisi, Sınır Araştırma) yeni gemiler alabilir ve 4 farklı sistemi Seviye 4'e kadar yükseltebilirsin.",
+      "intro_en": "At stations with shipyards, purchase specialized ships and upgrade 4 core subsystems up to Level 4.",
+      "items": [
+        { "key": "Kırlangıç M-1", "tr": "Mekik (Başlangıç · Ücretsiz) — Hızlı ve çevik kurye gemisi. 12t ambar, 100 yakıt, 100 gövde.", "en": "Shuttle (Starter · Free) — Agile courier vessel. 12t cargo, 100 fuel, 100 hull." },
+        { "key": "Kazıcı D-3", "tr": "Madenci (8.500 GPL) — Endüstriyel maden lazeri (3.6x verim), 46t ambar, 180 gövde.", "en": "Miner (8,500 GPL) — Heavy mining laser (3.6x yield), 46t cargo, 180 hull." },
+        { "key": "Kervan Y-4", "tr": "Yük Gemisi (14.000 GPL) — Dev 72t ambar ve 220 zırhlı gövde ile büyük ticaret sözleşmeleri.", "en": "Freighter (14,000 GPL) — Massive 72t cargo hold and 220 armored hull for bulk contracts." },
+        { "key": "Ufuk K-7", "tr": "Keşif Gemisi (22.000 GPL) — 20 IY uzun warp menzili, 220 yakıt ve ultra hızlı spektrum tarayıcı.", "en": "Explorer (22,000 GPL) — 20 LY long-range warp core, 220 fuel, and rapid deep-space scanner." },
+        { "key": "Yükseltmeler", "tr": "Ambar, Yakıt Deposu, Warp Motoru ve Fazer/Lazer Silahı (Sv.0 → Sv.4). Aldığın gemiler satın aldığın istasyona park edilir ve orada ücretsiz değiştirilir.", "en": "Cargo, Fuel Tank, Warp Drive, and Phaser/Combat Laser (Lv.0 → Lv.4). Owned ships stay parked at their station and can be swapped freely there." }
+      ]
+    },
+    {
+      "id": "enemies",
+      "icon": "⚔️",
+      "accent": "red",
+      "title_tr": "Düşmanlar: Kragor Akıncıları & Savaş",
+      "title_en": "Enemies: Kragor Raiders & Combat",
+      "intro_tr": "Kragor'lar yırtıcı kanatlı savaş gemileriyle dış sektörlere akın düzenleyen düşman bir ırktır. Merkez Sistemi yeni pilotlar için güvenlidir.",
+      "intro_en": "Kragor Raiders are hostile bird-of-prey warships patrolling outer sectors. The Core System remains safe for new pilots.",
+      "items": [
+        { "key": "Canlı Akınlar", "tr": "Aktif pilot varken Universea AI her 5 dakikada bir Kragor filolarının hangi sistemlerde olacağına ve nereye kayacağına karar verir.", "en": "Whenever pilots are online, Universea AI updates Kragor fleet locations and movements every 5 minutes." },
+        { "key": "Oto-Kilit [R]", "tr": "Menzile girdiğinde otomatik hedef kilidi en yakın Kragor'u kırmızı çerçeve + can barı ile kilitler. [R] hedef değiştirir, [Shift+R] oto-kilidi açar/kapatır.", "en": "Auto-Target Lock locks onto the nearest Kragor with a red reticle & HP bar. Press [R] to cycle targets, [Shift+R] to toggle auto-lock." },
+        { "key": "Lazer [X]", "tr": "[X] (veya ekrandaki Ateş Et butonu) ile kilitli düşmana ikiz fazer ateşle. Hareket hâlindeyken düşmanın yeşil bozucu ateşinden kısmen kaçınabilirsin.", "en": "Fire twin phasers with [X] (or HUD Fire button). High speed & strafing helps evade incoming green disruptor fire." },
+        { "key": "Av Ödülü", "tr": "Yok ettiğin her Kragor gemisi sınıfına göre 350–650 GPL anında av ödülü kazandırır. Tersanede Lazer Silahını yükselterek hasar ve menzilini artır!", "en": "Destroying a Kragor raider pays an instant 350–650 GPL bounty. Upgrade your Phaser Laser at any shipyard for more damage and range!" }
+      ]
+    },
+    {
+      "id": "survival",
+      "icon": "⛽",
+      "accent": "red",
+      "title_tr": "Yakıt, Gövde Hasarı & Acil İkmal",
+      "title_en": "Fuel, Hull Damage & Emergency Rescue",
+      "intro_tr": "Uzayda yakıtsız kalmak veya gövdenin parçalanması oyunu kilitlemez — ancak maliyeti vardır.",
+      "intro_en": "Running out of fuel or losing your hull never soft-locks your ship, though rescue comes at a cost.",
+      "items": [
+        { "key": "Yakıt Biterse", "tr": "Yakıtın bittiğinde ekranın ortasında büyük kırmızı 'Acil İkmal' kartı açılır. Çağırırsan %25 yakıt yüklenir (kredin yoksa borç olarak eksiye yazılır).", "en": "When fuel hits 0, a centered red Emergency Refuel card appears. Calling it restores 25% fuel (billed to credits or debt)." },
+        { "key": "Hasar Kaynakları", "tr": "Asteroit/gezegen/istasyon çarpmaları, yıldız radyasyonu, Universea sektör tehlikeleri (iyon fırtınaları) ve Kragor ateşi gövdeni düşürür; ekran yanlardan kırmızı yanar.", "en": "Collisions, star radiation, Universea sector hazards (ion storms), and Kragor fire reduce hull and flash crimson edges on screen." },
+        { "key": "Gövde %0", "tr": "Gövden %0'a inerse acil kurtarma çekicisi seni en yakın istasyona çeker (çekici ücreti alınır). İkmal sekmesinden yakıt alıp gövdeni tamir ettirebilirsin.", "en": "At 0% hull, an emergency tow rescues you to the nearest station for a fee. Refuel and repair your hull in the Services tab." }
+      ]
+    },
+    {
+      "id": "universea",
+      "icon": "🌌",
+      "accent": "gold",
+      "title_tr": "Universea AI, Ticaret & Çok Oyunculu",
+      "title_en": "Universea AI, Trading & Multiplayer",
+      "intro_tr": "Tüm oyuncular aynı ortak evrende oynar; istasyon stokları, görevler, olaylar ve keşifler gerçek zamanlı paylaşılır.",
+      "intro_en": "All pilots share one persistent galaxy with live station markets, contracts, events, and discoveries.",
+      "items": [
+        { "key": "Olay & Fiyatlar", "tr": "Universea AI ekonomiyi izler; iyon fırtınaları, kıtlıklar, fiyat çarpanları ve otonom görevler üreterek üst şeritten duyurur.", "en": "Universea AI monitors the economy, launching ion storms, shortages, dynamic price multipliers, and autonomous missions shown on the top HUD banner." },
+        { "key": "Hesap & Misafir", "tr": "Misafir olarak hemen oynayabilirsin; kayıt olduğunda tüm misafir ilerlemen (kredi, gemi, keşif) otomatik olarak yeni hesabına aktarılır.", "en": "Play immediately as a guest; when you register, your local guest progress (credits, ship, discoveries) automatically transfers to your account." },
+        { "key": "Çok Oyunculu", "tr": "Aynı yıldız sistemindeki diğer pilotlar 3D uzayda zümrüt elmas işaretiyle ve kokpit radarında görünür; İletişim sekmesinden istasyon sohbeti ve özel mesaj atabilirsin.", "en": "Other pilots in your system appear in 3D space with emerald diamond markers and on radar; use Comms for station chat and direct messages." }
+      ]
+    }
+  ]
+}
