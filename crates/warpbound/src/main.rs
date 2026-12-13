@@ -313,11 +313,18 @@ impl ApplicationHandler for App {
             WindowEvent::Occluded(hidden) => {
                 if hidden {
                     self.audio.silence();
+                } else if (Instant::now() - self.last).as_secs_f64() > 2.5 {
+                    r.cockpit.on_resume();
                 }
                 self.hidden = hidden;
                 self.last = Instant::now();
                 if !hidden {
                     r.window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(true) => {
+                if (Instant::now() - self.last).as_secs_f64() > 2.5 {
+                    r.cockpit.on_resume();
                 }
             }
             WindowEvent::Resized(_) => r.resize(),
@@ -373,7 +380,11 @@ impl ApplicationHandler for App {
                     return;
                 }
                 let now = Instant::now();
-                self.acc += (now - self.last).as_secs_f64().min(0.1);
+                let elapsed = (now - self.last).as_secs_f64();
+                if elapsed > 2.5 {
+                    r.cockpit.on_resume();
+                }
+                self.acc += elapsed.min(0.1);
                 self.last = now;
                 if r.cockpit.menu() {
                     self.keys.clear();

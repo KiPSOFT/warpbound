@@ -309,22 +309,38 @@ pub fn targets(p: &Painter, r: Rect, s: &Simulation, eye: Vec3, cam: Basis, deck
 }
 pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool) {
     let a = &s.pilot;
-    let flash = a.damage_flash.clamp(0., 1.) as f32;
-    if flash > 0.02 {
-        radial(
-            p,
-            r.center(),
-            r.size() * 0.71,
-            &[
-                (0.48, Color32::TRANSPARENT),
-                (
-                    1.,
-                    Color32::from_rgb(255, 32, 32).gamma_multiply(flash * 0.58),
-                ),
-            ],
-        );
-    }
     let critical = a.hull / a.ship.max_hull() <= 0.30;
+    let pulse = if critical {
+        0.22 + 0.14 * ((s.time_sec as f32 * 4.5).sin() * 0.5 + 0.5)
+    } else {
+        0.
+    };
+    let flash = (a.damage_flash.clamp(0., 1.) as f32).max(pulse);
+    if flash > 0.02 {
+        // Vivid 4-edge crimson damage vignette along left, right, top & bottom screen sides!
+        let edge_col = Color32::from_rgb(255, 22, 28).gamma_multiply((flash * 0.82).min(0.85));
+        let clear = Color32::TRANSPARENT;
+        let sx = (r.width() * 0.14).clamp(48., 190.);
+        let sy = (r.height() * 0.14).clamp(40., 140.);
+        let band = |a0: Pos2, a1: Pos2, b0: Pos2, b1: Pos2| {
+            let mut m = Mesh::default();
+            m.colored_vertex(a0, edge_col);
+            m.colored_vertex(a1, edge_col);
+            m.colored_vertex(b0, clear);
+            m.colored_vertex(b1, clear);
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(1, 3, 2);
+            p.add(Shape::mesh(m));
+        };
+        // Left edge
+        band(r.left_top(), r.left_bottom(), pos2(r.left() + sx, r.top()), pos2(r.left() + sx, r.bottom()));
+        // Right edge
+        band(r.right_top(), r.right_bottom(), pos2(r.right() - sx, r.top()), pos2(r.right() - sx, r.bottom()));
+        // Top edge
+        band(r.left_top(), r.right_top(), pos2(r.left(), r.top() + sy), pos2(r.right(), r.top() + sy));
+        // Bottom edge
+        band(r.left_bottom(), r.right_bottom(), pos2(r.left(), r.bottom() - sy), pos2(r.right(), r.bottom() - sy));
+    }
     if !critical && a.hazard_warning.is_none() {
         return;
     }

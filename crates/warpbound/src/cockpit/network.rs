@@ -126,6 +126,15 @@ impl Network {
     pub fn online(&self) -> bool {
         self.backup.is_some()
     }
+    pub fn force_resync(&mut self) {
+        self.next = 0.;
+        if self.online() && !self.token.is_empty() {
+            self.pending = Some((
+                "sync",
+                request("sync", json!({"token":self.token,"initial":true})),
+            ));
+        }
+    }
     pub fn sending(&self) -> bool {
         self.pending
             .as_ref()

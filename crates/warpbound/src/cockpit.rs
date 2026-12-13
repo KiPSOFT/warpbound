@@ -75,6 +75,9 @@ struct Interface {
     last_hull: Option<f64>,
     hit_until: f64,
     hit: String,
+    last_global_notice_id: i64,
+    uni_banner: String,
+    uni_banner_until: f64,
 }
 impl Cockpit {
     pub fn new(window: &Window, d: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -104,6 +107,9 @@ impl Cockpit {
     }
     pub fn save(&mut self, s: &Simulation) {
         self.ui.net.save(s);
+    }
+    pub fn on_resume(&mut self) {
+        self.ui.net.force_resync();
     }
     pub fn music(&self) -> bool {
         !self.ui.music_off
@@ -279,6 +285,9 @@ impl Interface {
             last_hull: None,
             hit_until: 0.,
             hit: String::new(),
+            last_global_notice_id: 0,
+            uni_banner: String::new(),
+            uni_banner_until: 0.,
         }
     }
 
@@ -431,7 +440,65 @@ impl Interface {
             self.account(ctx, s);
             return;
         }
-        effects::damage(&painter, rect, s, en);
+        let fg_damage = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("damage-vignette")));
+        effects::damage(&fg_damage, rect, s, en);
+        // Track new Universea global notices & show live Universea event / announcement banner
+        if let Some(arr) = self.net.data["global_notices"].as_array() {
+            if let Some(last) = arr.last() {
+                let nid = last["id"].as_i64().unwrap_or(0);
+                if nid > self.last_global_notice_id {
+                    let first_load = self.last_global_notice_id == 0;
+                    self.last_global_notice_id = nid;
+                    if !first_load {
+                        if let Some(txt) = last["text"].as_str() {
+                            self.uni_banner = txt.to_string();
+                            self.uni_banner_until = s.time_sec + 14.0;
+                        }
+                    }
+                }
+            }
+        }
+        if !self.menu {
+            let banner_text = if s.time_sec < self.uni_banner_until && !self.uni_banner.is_empty() {
+                Some((CYAN, self.uni_banner.clone()))
+            } else if let Some(ev) = self.net.data["active_event"].as_object() {
+                let title = ev.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let summary = ev.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if !title.is_empty() {
+                    let msg = if summary.is_empty() {
+                        format!("🌌 UNIVERSEA: {title}")
+                    } else {
+                        format!("🌌 UNIVERSEA · {title}: {summary}")
+                    };
+                    Some((GOLD, msg))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some((col, msg)) = banner_text {
+                Area::new("universea-event-banner".into())
+                    .order(Order::Foreground)
+                    .interactable(false)
+                    .anchor(Align2::CENTER_TOP, [0., 52.])
+                    .show(ctx, |ui| {
+                        Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(12, 18, 32, 224))
+                            .stroke(Stroke::new(1_f32, col.gamma_multiply(0.75)))
+                            .corner_radius(10.)
+                            .inner_margin(Margin::symmetric(14, 7))
+                            .show(ui, |ui| {
+                                ui.set_max_width((rect.width() - 48.).clamp(240., 760.));
+                                ui.add(
+                                    Label::new(RichText::new(msg).size(12.5).color(col))
+                                        .wrap()
+                                        .halign(Align::Center),
+                                );
+                            });
+                    });
+            }
+        }
         if s.time_sec < self.hit_until {
             let at = if pilot.hazard_warning.is_some() || pilot.hull <= pilot.ship.max_hull() * 0.3
             {
@@ -465,6 +532,70 @@ impl Interface {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
         let mut camera = false;
+        if !self.menu && !docked && pilot.fuel <= 0.5 {
+            self.mouse_blocked = true;
+            Area::new("fuel-alert-card".into())
+                .order(Order::Foreground)
+                .anchor(Align2::CENTER_CENTER, [0., -24.])
+                .show(ctx, |ui| {
+                    Frame::NONE
+                        .fill(Color32::from_rgba_unmultiplied(54, 12, 18, 242))
+                        .stroke(Stroke::new(2_f32, RED))
+                        .corner_radius(14.)
+                        .inner_margin(Margin::symmetric(24, 18))
+                        .shadow(Shadow {
+                            offset: [0, 12],
+                            blur: 36,
+                            spread: 4,
+                            color: Color32::from_black_alpha(200),
+                        })
+                        .show(ui, |ui| {
+                            ui.set_max_width((rect.width() - 48.).clamp(260., 440.));
+                            ui.vertical_centered(|ui| {
+                                ui.spacing_mut().item_spacing.y = 10.;
+                                ui.label(
+                                    RichText::new(tr(
+                                        en,
+                                        "⚠ ACİL DURUM: YAKIT TÜKENDİ!",
+                                        "⚠ EMERGENCY: OUT OF FUEL!",
+                                    ))
+                                    .size(19.)
+                                    .strong()
+                                    .color(RED),
+                                );
+                                ui.label(
+                                    RichText::new(tr(
+                                        en,
+                                        "Geminiz yakıtsız kaldı. Acil ikmal servisi çağırarak %25 yakıt yükleyebilirsiniz.",
+                                        "Your ship is out of fuel. Call emergency refueling to receive 25% fuel.",
+                                    ))
+                                    .size(13.5)
+                                    .color(WHITE),
+                                );
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new(tr(
+                                                en,
+                                                "⚡ Acil İkmal Servisi Çağır",
+                                                "⚡ Call Emergency Refuel",
+                                            ))
+                                            .strong()
+                                            .size(15.)
+                                            .color(WHITE),
+                                        )
+                                        .min_size(vec2(260., 44.))
+                                        .fill(Color32::from_rgb(165, 32, 42))
+                                        .stroke(Stroke::new(1.5_f32, RED)),
+                                    )
+                                    .clicked()
+                                {
+                                    command = Some(json!({"cmd":"emergency_refuel"}));
+                                }
+                            });
+                        });
+                });
+        }
         if !self.menu {
             if rect.width() > 800. {
                 Area::new("telemetry".into())

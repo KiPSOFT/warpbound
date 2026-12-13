@@ -722,7 +722,7 @@ export default {
       const pass = String(body.password || "").trim();
       if (/^guest-/i.test(name) || name.length < 2 || name.length > 24) return jsonResp({ ok: false, error: "İsim 2-24 karakter olmalıdır." }, 400);
       if (!email.includes("@") || !email.includes(".") || email.length < 5) return jsonResp({ ok: false, error: "Geçerli bir e-posta adresi girin." }, 400);
-      if (pass.length < 4) return jsonResp({ ok: false, error: "Şifre en az 4 karakter olmalıdır." }, 400);
+      if (pass.length < 6) return jsonResp({ ok: false, error: "Şifre en az 6 karakter olmalıdır." }, 400);
 
       const exName = await db.prepare("SELECT pilot_name FROM pilots WHERE pilot_name = ?1").bind(name).first();
       if (exName) return jsonResp({ ok: false, error: "Bu pilot ismi zaten kullanılıyor." }, 409);

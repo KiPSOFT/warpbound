@@ -141,7 +141,7 @@ impl Interface {
                             .password(true)
                             .char_limit(64)
                             .desired_width(f32::INFINITY)
-                            .hint_text(tr(en, "En az 4 karakter", "At least 4 characters")),
+                            .hint_text(tr(en, "En az 6 karakter", "At least 6 characters")),
                     );
                     if !n.login {
                         let message=tr(en,
@@ -150,7 +150,7 @@ impl Interface {
                         ui.colored_label(DIM, message);
                     }
                     let ready = !n.busy()
-                        && n.password.len() >= 4
+                        && n.password.len() >= 6
                         && !n.email.trim().is_empty()
                         && (n.login || n.name.trim().len() >= 2);
                     let submit = if n.login {

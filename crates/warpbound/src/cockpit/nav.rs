@@ -14,23 +14,14 @@ impl Interface {
         let mut command = None;
         let mut close = false;
         let screen = ctx.screen_rect();
-        let size = (screen.size() - vec2(64., 78.))
-            .min(vec2(
-                1002.,
-                match self.tab {
-                    2 => 746.,
-                    3 if s.pilot.docked_station_id.is_none() => 320.,
-                    5 => 810.,
-                    6 => 320.,
-                    7 => 650.,
-                    _ => 545.,
-                },
-            ))
-            .max(vec2(240., 160.));
+        // Consistent full-modal size across all tabs (matching classic Seyrüsefer modal layout)
+        let size = (screen.size() - vec2(48., 56.))
+            .min(vec2(1100., 760.))
+            .max(vec2(280., 220.));
         ctx.layer_painter(LayerId::background()).rect_filled(
             screen,
             0.,
-            Color32::from_black_alpha(180),
+            Color32::from_black_alpha(192),
         );
         let docked = s.pilot.docked_station_id.is_some();
         let window = egui::Window::new("Warpbound")
@@ -41,22 +32,23 @@ impl Interface {
             .resizable(false)
             .frame(
                 Frame::window(&ctx.style())
-                    .fill(Color32::from_rgb(12, 16, 25))
-                    .inner_margin(18)
-                    .stroke(Stroke::new(1_f32, Color32::from_rgb(74, 96, 125))),
+                    .fill(Color32::from_rgba_unmultiplied(8, 13, 24, 248))
+                    .corner_radius(14.)
+                    .inner_margin(Margin::symmetric(22, 16))
+                    .stroke(Stroke::new(1_f32, Color32::from_rgb(46, 70, 98))),
             );
         window.show(ctx, |ui| {
             ui.set_min_size(size);
             let top = ui.cursor().top();
             ui.horizontal_wrapped(|ui| {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.spacing_mut().item_spacing.y = 3.;
                     ui.label(
-                        RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION"))
-                            .size(17.)
-                            .extra_letter_spacing(2.)
+                        RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
+                            .size(18.)
+                            .extra_letter_spacing(2.2)
                             .strong()
-                            .color(GOLD),
+                            .color(CYAN),
                     );
                     ui.colored_label(
                         DIM,
@@ -78,10 +70,10 @@ impl Interface {
                     );
                 });
                 let mut actions = |ui: &mut Ui| {
-                    if button(ui, tr(en, "Kokpite Dön", "Back"), "Esc", WHITE).clicked() {
+                    if button(ui, tr(en, "Kokpite Dön", "Back to Cockpit"), "Esc", WHITE).clicked() {
                         close = true;
                     }
-                    if docked && button(ui, tr(en, "Ayrıl", "Undock"), "", CYAN).clicked() {
+                    if docked && button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
                         command = Some(json!({"cmd":"undock"}));
                     }
                 };
@@ -91,48 +83,68 @@ impl Interface {
                     actions(ui);
                 }
             });
+            ui.add_space(4.);
             ui.separator();
+            ui.add_space(2.);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.;
-                ui.spacing_mut().button_padding = vec2(11., 8.);
+                ui.spacing_mut().item_spacing.x = 6.;
+                ui.spacing_mut().button_padding = vec2(12., 7.);
                 for (i, (t, e)) in [
-                    ("Sistem Haritası", "System"),
-                    ("Yıldız Haritası", "Stars"),
+                    ("Sistem Haritası", "System Map"),
+                    ("Yıldız Haritası", "Star Map"),
                     ("Görevler", "Missions"),
                     ("Ticaret", "Trade"),
                     ("Tersane", "Shipyard"),
                     ("Keşif", "Exploration"),
                     ("İkmal", "Services"),
-                    ("İletişim & Evren", "Comms"),
+                    ("İletişim & Evren", "Comms & Galaxy"),
                 ]
                 .into_iter()
                 .enumerate()
                 {
                     let title = tr(en, t, e);
                     let selected = self.tab == i;
-                    let resp = if selected {
-                        button(ui, title, "", GOLD)
-                    } else {
-                        ui.add(
-                            Button::new(
-                                RichText::new(title).color(Color32::from_rgb(168, 189, 213)),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE),
+                    let resp = ui.add(
+                        Button::new(
+                            RichText::new(title)
+                                .size(13.5)
+                                .strong()
+                                .color(if selected { GOLD } else { Color32::from_rgb(168, 189, 213) }),
                         )
-                    };
+                        .fill(if selected {
+                            Color32::from_rgba_unmultiplied(64, 42, 16, 220)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(if selected {
+                            Stroke::new(1.2_f32, GOLD)
+                        } else {
+                            Stroke::new(1_f32, Color32::TRANSPARENT)
+                        })
+                        .corner_radius(7.),
+                    );
                     if resp.hovered() && !selected {
                         ui.painter()
-                            .rect_filled(resp.rect, 6., CYAN.gamma_multiply(0.1));
+                            .rect_filled(resp.rect, 7., CYAN.gamma_multiply(0.12));
                     }
                     if resp.clicked() {
                         self.tab = i;
                     }
                 }
             });
+            ui.add_space(2.);
             ui.separator();
-            if self.until > s.time_sec {
-                ui.colored_label(GOLD, &self.toast);
+            if self.until > s.time_sec && !self.toast.is_empty() {
+                Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(18, 36, 52, 220))
+                    .stroke(Stroke::new(1_f32, GOLD.gamma_multiply(0.75)))
+                    .corner_radius(8.)
+                    .inner_margin(Margin::symmetric(12, 7))
+                    .show(ui, |ui| {
+                        ui.set_width((ui.available_width()).max(1.));
+                        ui.colored_label(GOLD, &self.toast);
+                    });
+                ui.add_space(4.);
             }
             let height = (size.y - (ui.cursor().top() - top)).max(60.);
             let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
