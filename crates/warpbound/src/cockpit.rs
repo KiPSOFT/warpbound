@@ -598,7 +598,7 @@ impl Interface {
         if !self.menu && !self.mouse_blocked && !ctx.is_pointer_over_area() {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
-        let mut camera = false;
+        let camera = false;
         self.touch_fwd = 0.;
         self.touch_strafe = 0.;
         self.touch_boost = false;
@@ -744,53 +744,14 @@ impl Interface {
                                     self.net.login = false;
                                     self.until = 0.;
                                 }
-                        if rect.width() > 1120.
-                            && button(
-                                ui,
-                                tr(en, "Müzik", "Music"),
-                                "J",
-                                if self.music_off || self.muted {
-                                    DIM
-                                } else {
-                                    GOLD
-                                },
-                            )
-                            .clicked()
-                        {
-                            self.music_off = !self.music_off;
-                        }
-                        if button(
-                                ui,
-                                if self.muted {
-                                    tr(en, "Sessiz", "Muted")
-                                } else {
-                                    tr(en, "Ses", "Sound")
-                                },
-                                if rect.width() > 760. { "U" } else { "" },
-                                if self.muted { DIM } else { CYAN },
-                            )
-                            .clicked()
-                        {
-                            self.muted = !self.muted;
-                        }
-                        if button(
-                                ui,
-                                tr(en, "Kamera", "Camera"),
-                                if rect.width() > 760. { "V" } else { "" },
-                                WHITE,
-                            )
-                            .clicked()
-                        {
-                            camera = true;
-                        }
-                        if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
-                            self.en = !en;
-                            storage::write(storage::LANG, Some(if self.en { "en" } else { "tr" }));
-                            self.refresh = 0.;
-                        }
-                        if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
-                            self.menu = !self.menu;
-                        }
+                                if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
+                                    self.en = !en;
+                                    storage::write(storage::LANG, Some(if self.en { "en" } else { "tr" }));
+                                    self.refresh = 0.;
+                                }
+                                if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
+                                    self.menu = !self.menu;
+                                }
                             });
                         });
                 });
