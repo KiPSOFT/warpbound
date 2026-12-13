@@ -202,6 +202,7 @@ pub struct Simulation {
     pub kragor_zones: Vec<(String, usize, f64, i64)>, // (system_id, count, hp, bounty) decided by Universea
     pub kragor_zones_from_server: bool,
     pub stars: Vec<StarPoint>,
+    pub completed_missions: Vec<(String, i64)>,
     pub time_sec: f64,
     pub input: FlightInput,
 }
@@ -220,6 +221,7 @@ impl Simulation {
             kragor_zones: Vec::new(),
             kragor_zones_from_server: false,
             stars: generate_starfield(),
+            completed_missions: Vec::new(),
             time_sec: 0.0,
             input: FlightInput::default(),
         }
@@ -1091,6 +1093,10 @@ impl Simulation {
         }
         self.pilot.remove_cargo(m.commodity, m.amount);
         self.pilot.credits += m.reward;
+        if self.completed_missions.len() >= 100 {
+            self.completed_missions.remove(0);
+        }
+        self.completed_missions.push((m.title.clone(), m.reward));
         self.pilot.active_missions.remove(idx);
 
         // Increase station stock

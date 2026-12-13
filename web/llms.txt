@@ -1,0 +1,9 @@
+# Warpbound
+
+> Warpbound is a Turkish and English first-person space flight simulator. Pilots trade at orbital stations, mine asteroids and explore star systems in a shared universe.
+
+## Resources
+
+- [Play Warpbound](https://warpbound.newkipsoftware.workers.dev/): The browser game requires JavaScript and WebAssembly.
+- [Pilot guide and galactic board](https://warpbound.newkipsoftware.workers.dev/pano): Flight controls, rankings and events.
+- [Source and documentation](https://github.com/KiPSOFT/warpbound): Rust simulation, browser client and local setup.

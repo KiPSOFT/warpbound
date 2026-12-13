@@ -14,10 +14,15 @@ jobs:
         with:
           persist-credentials: false
       - run: |
+          sudo apt-get update && sudo apt-get install -y libasound2-dev
           cargo test --locked
           rustup target add wasm32-unknown-unknown
-          cargo build --locked --release -p yorunge-wasm --target wasm32-unknown-unknown
-          for file in web/*.js cloudflare/worker.js; do node --input-type=module --check < "$file"; done
+          cargo build --locked --release -p warpbound --target wasm32-unknown-unknown
+          node --input-type=module --check < web/boot.js
+          node --check web/pano.js
+          node --input-type=module --check < cloudflare/worker.js
+          node --input-type=module --check < cloudflare/universea.js
+          node --input-type=module --check < cloudflare/admin-worker.js
   deploy:
     needs: verify
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -30,9 +35,10 @@ jobs:
           persist-credentials: false
       - run: |
           rustup target add wasm32-unknown-unknown
-          cargo build --locked --release -p yorunge-wasm --target wasm32-unknown-unknown
-          cp target/wasm32-unknown-unknown/release/yorunge_wasm.wasm web/yorunge.wasm
-          npm install --prefix "$RUNNER_TEMP/cli" wrangler@4.171.0
+          cargo build --locked --release -p warpbound --target wasm32-unknown-unknown
+          cargo install --locked wasm-bindgen-cli --version 0.2.130
+          wasm-bindgen --target web --out-dir web target/wasm32-unknown-unknown/release/warpbound.wasm
+          npm install --prefix "$RUNNER_TEMP/cli" wrangler@4.173.1
       - name: Deploy Worker and static assets
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

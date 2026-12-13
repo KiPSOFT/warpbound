@@ -1,8 +1,7 @@
 [workspace]
 members = [
     "crates/yorunge-core",
-    "crates/yorunge-wasm",
-    "crates/yorunge-server",
+    "crates/warpbound",
 ]
 resolver = "2"
 

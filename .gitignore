@@ -11,6 +11,8 @@ node_modules/
 *.pem
 *.key
 .DS_Store
-/web/yorunge.wasm
+/web/warpbound.js
+/web/warpbound_bg.wasm
+/web/warpbound*.d.ts
 *.bundle
 /flange.*

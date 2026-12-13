@@ -1,0 +1,266 @@
+{
+  "names": {
+    "merkez": "Core System",
+    "kusak": "Belt System",
+    "sinir": "Frontier System",
+    "karanlik_kusak": "Dark Belt",
+    "merkez_limani": "Core Harbor",
+    "yorunge_pazari": "Orbital Market",
+    "merkez_tersanesi": "Core Orbital Shipyard",
+    "kusak_rafinerisi": "Belt Refinery",
+    "maden_karakolu": "Mining Outpost",
+    "sinir_arastirma": "Frontier Research Station",
+    "derin_platform": "Deep Mining Platform",
+    "merkez_gunesi": "Core Sun",
+    "kavruk_1": "Scorched I",
+    "anayurt": "Homeworld",
+    "kaya": "Crater Moon",
+    "merkez_kemeri": "Core Asteroid Belt",
+    "altin_dev": "Golden Ring",
+    "kizil_cuce": "Red Dwarf",
+    "volkan_1": "Ember Core",
+    "demirtasi": "Ironstone",
+    "kusak_kemeri": "Belt Asteroid Field",
+    "firtina_devi": "Crimson Storm",
+    "sinir_yildizi": "Frontier Star A",
+    "sinir_yildizi_b": "Frontier Star B",
+    "asit_dunya": "Sulfur Veil",
+    "mavi_dev": "Blue Giant",
+    "sinir_kemeri": "Frontier Debris Belt",
+    "buzul": "Glacier World",
+    "sinir_anomali": "Dark Belt Warp Signature",
+    "solgun_yildiz": "Pale Star",
+    "alaca_dunya": "Twilight World",
+    "kristal_kemeri": "Crystal Mining Field",
+    "metan_dunya": "Dark Titan",
+    "karanlik_anomali": "Unknown Frontier Warp Signature",
+    "cevher": "Raw Ore",
+    "metal": "Refined Metal",
+    "gida": "Food Supplies",
+    "teknoloji": "Tech Module",
+    "yakit_hucresi": "Fuel Cell",
+    "tibbi": "Medical Supplies"
+  },
+  "ships": {
+    "mekik": {
+      "name": "Swift M-1 (Shuttle)",
+      "role": "Courier & Rapid Delivery",
+      "desc": "Agile starter shuttle. Ideal for small courier runs and fast inter-station deliveries."
+    },
+    "yuk_gemisi": {
+      "name": "Caravan Y-4 (Freighter)",
+      "role": "Heavy Freight & Trade",
+      "desc": "High-capacity heavy freighter built for large contracts and bulk station trading."
+    },
+    "madenci": {
+      "name": "Driller D-3 (Mining Rig)",
+      "role": "Asteroid Mining",
+      "desc": "Industrial mining laser and reinforced ore bay for high-yield belt extraction."
+    },
+    "kesif": {
+      "name": "Horizon K-7 (Explorer)",
+      "role": "Deep Space Exploration & Scanning",
+      "desc": "Long-range warp core and advanced spectrum scanner to chart distant worlds and hidden corridors."
+    }
+  },
+  "messages": {
+    "Geçersiz JSON": "Invalid JSON.",
+    "İsim 2-24 karakter olmalıdır.": "Name must be 2–24 characters.",
+    "Geçerli bir e-posta adresi girin.": "Enter a valid email address.",
+    "Şifre en az 4 karakter olmalıdır.": "Password must be at least 4 characters.",
+    "Bu pilot ismi zaten kullanılıyor.": "This pilot name is already taken.",
+    "Bu e-posta adresi zaten kayıtlı.": "This email address is already registered.",
+    "E-posta ve şifre gerekli.": "Email and password are required.",
+    "Bu e-posta ile kayıtlı hesap bulunamadı.": "No account found with this email.",
+    "Şifre hatalı.": "Incorrect password.",
+    "Pilot bulunamadı.": "Pilot not found.",
+    "Pilot hesabı bulunamadı.": "Pilot account not found.",
+    "Sistem bulunamadı.": "System not found.",
+    "Yanaşma menzilinde istasyon yok.": "No station within docking range.",
+    "İstasyondan ayrılındı.": "Undocked from station.",
+    "Rota başlatılamadı.": "Could not start autopilot route.",
+    "Otopilot iptal edildi.": "Autopilot cancelled.",
+    "İstasyona yanaşın.": "Dock at a station first.",
+    "İstasyon bulunamadı.": "Station not found.",
+    "Yakıt deposu zaten dolu.": "Fuel tank is already full.",
+    "Yetersiz kredi.": "Insufficient credits.",
+    "Görev bulunamadı.": "Mission not found.",
+    "Ambar kapasitesi yetersiz.": "Insufficient cargo capacity.",
+    "Geçersiz mal.": "Invalid commodity.",
+    "Ambarda yeterli yer yok.": "Not enough cargo space.",
+    "Pazar yok.": "No market available.",
+    "Mal bulunamadı.": "Commodity not found.",
+    "İstasyon stoğu yetersiz.": "Insufficient station stock.",
+    "Ambarda bu maldan yok.": "You don't have this commodity in cargo.",
+    "Tersaneli istasyona yanaşın.": "Dock at a station with a Shipyard.",
+    "Bu istasyonda tersane yok.": "This station does not have a Shipyard.",
+    "Yükseltme yapılamıyor.": "Upgrade unavailable or already maxed.",
+    "Geçersiz gemi.": "Invalid ship.",
+    "Taranabilir cisim bulunamadı.": "No scannable body found.",
+    "Cisim bulunduğunuz yıldız sisteminde değil.": "Body is not in your current star system.",
+    "Bu cisim zaten tarandı.": "This body has already been scanned.",
+    "Araştırma istasyonuna yanaşın.": "Dock at a Research Station.",
+    "Keşif verileri yalnızca Araştırma İstasyonlarına teslim edilebilir.": "Exploration data can only be delivered to Research Stations.",
+    "Hedef istasyona yanaşın.": "Dock at the target station.",
+    "Yanlış istasyondasınız.": "You are at the wrong station.",
+    "Yetersiz yük.": "Insufficient cargo for delivery.",
+    "Yanıt çözümlenemedi.": "Could not parse response.",
+    "Kokpit sistemleri hazır. Seyrüsefer için [M] tuşuna basın.": "Cockpit systems online. Press [M] for Navigation.",
+    "İlk kurye görevi hazır: 4t Tıbbi Malzeme -> Yörünge Pazarı (560 Kr). Ok tuşlarıyla uçun veya M ile rota seçin.": "Starter courier mission ready: 4t Medical Supplies -> Orbital Market (560 Cr). Fly with arrow keys or press M to plot a route.",
+    "Bir görevin süresi doldu.": "A mission has expired.",
+    "Deflektör kalkanı asteroit çarpışmasını savuşturdu!": "Deflector shields absorbed asteroid impact!",
+    "Ambar dolu! Cevheri satmak için rafineriye dönün.": "Cargo hold full! Return to a refinery to sell ore.",
+    "Otopilot iptal edildi. Manuel uçuş aktif.": "Autopilot cancelled. Manual flight active.",
+    "Görevi teslim etmek için hedef istasyona yanaşın.": "Dock at the target station to deliver this mission.",
+    "Aktif görev bulunamadı.": "Active mission not found.",
+    "Ticaret için bir istasyona yanaşmalısınız.": "You must dock at a station to trade.",
+    "Miktar 0 olamaz.": "Amount cannot be 0.",
+    "Maden kazmak için istasyondan ayrılın.": "Undock from the station to mine asteroids."
+  },
+  "replacements": [
+    [
+      "Sınır Araştırma İstasyonu",
+      "Frontier Research Station"
+    ],
+    [
+      "Derin Maden Platformu",
+      "Deep Mining Platform"
+    ],
+    [
+      "Karanlık Kuşak Warp İzi",
+      "Dark Belt Warp Signature"
+    ],
+    [
+      "Kristal Maden Sahası",
+      "Crystal Mining Field"
+    ],
+    [
+      "Merkez Sistemi",
+      "Core System"
+    ],
+    [
+      "Kuşak Sistemi",
+      "Belt System"
+    ],
+    [
+      "Sınır Sistemi",
+      "Frontier System"
+    ],
+    [
+      "Karanlık Kuşak",
+      "Dark Belt"
+    ],
+    [
+      "Merkez Limanı",
+      "Core Harbor"
+    ],
+    [
+      "Yörünge Pazarı",
+      "Orbital Market"
+    ],
+    [
+      "Kuşak Rafinerisi",
+      "Belt Refinery"
+    ],
+    [
+      "Maden Karakolu",
+      "Mining Outpost"
+    ],
+    [
+      "Merkez Güneşi",
+      "Core Sun"
+    ],
+    [
+      "Kaya Uydusu",
+      "Crater Moon"
+    ],
+    [
+      "Kızıl Cüce",
+      "Red Dwarf"
+    ],
+    [
+      "Kuşak Kemeri",
+      "Belt Asteroid Field"
+    ],
+    [
+      "Sınır Yıldızı",
+      "Frontier Star"
+    ],
+    [
+      "Mavi Dev",
+      "Blue Giant"
+    ],
+    [
+      "Solgun Yıldız",
+      "Pale Star"
+    ],
+    [
+      "Anayurt",
+      "Homeworld"
+    ],
+    [
+      "Demirtaşı",
+      "Ironstone"
+    ],
+    [
+      "Buzul",
+      "Glacier World"
+    ],
+    [
+      "Ham Cevher",
+      "Raw Ore"
+    ],
+    [
+      "İşlenmiş Metal",
+      "Refined Metal"
+    ],
+    [
+      "Gıda Erzakı",
+      "Food Supplies"
+    ],
+    [
+      "Teknoloji Modülü",
+      "Tech Module"
+    ],
+    [
+      "Yakıt Hücresi",
+      "Fuel Cell"
+    ],
+    [
+      "Tıbbi Malzeme",
+      "Medical Supplies"
+    ],
+    [
+      "Kırlangıç M-1 (Mekik)",
+      "Swift M-1 (Shuttle)"
+    ],
+    [
+      "Kervan Y-4 (Yük Gemisi)",
+      "Caravan Y-4 (Freighter)"
+    ],
+    [
+      "Kazıcı D-3 (Madenci Gemisi)",
+      "Driller D-3 (Mining Rig)"
+    ],
+    [
+      "Ufuk K-7 (Keşif Gemisi)",
+      "Horizon K-7 (Explorer)"
+    ],
+    [
+      "Kırlangıç M-1",
+      "Swift M-1"
+    ],
+    [
+      "Kervan Y-4",
+      "Caravan Y-4"
+    ],
+    [
+      "Kazıcı D-3",
+      "Driller D-3"
+    ],
+    [
+      "Ufuk K-7",
+      "Horizon K-7"
+    ]
+  ]
+}

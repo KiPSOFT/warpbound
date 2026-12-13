@@ -1,8 +1,8 @@
-# YÖRÜNGE — Uzay Simülasyonu
+# WARPBOUND — Uzay Simülasyonu
 
 [English](README.md)
 
-**Yörünge**, Rust + WebAssembly çekirdeği üzerinde çalışan, pilot koltuğundan birinci şahıs kokpitle oynanan özgün bir uzay simülasyonudur.
+**Warpbound**, Rust + WebAssembly çekirdeği üzerinde çalışan, pilot koltuğundan birinci şahıs kokpitle oynanan özgün bir uzay simülasyonudur.
 
 ## Özellikler
 

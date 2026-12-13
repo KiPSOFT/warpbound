@@ -1,0 +1,1150 @@
+use super::*;
+use controls::sized_button;
+const BORDER: Color32 = Color32::from_rgb(38, 46, 57);
+const BG: Color32 = Color32::from_rgb(11, 15, 22);
+const TILE: Color32 = Color32::from_rgb(15, 21, 31);
+pub(super) fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    Frame::new()
+        .inner_margin(14)
+        .corner_radius(8)
+        .fill(BG)
+        .stroke(Stroke::new(1_f32, BORDER))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 9.;
+            body(ui);
+        });
+}
+fn pair(ui: &mut Ui, mut body: impl FnMut(&mut Ui, usize)) {
+    if ui.available_width() < 790. {
+        body(ui, 0);
+        body(ui, 1);
+        return;
+    }
+    let width = ui.available_width() - 18.;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.;
+        for (i, f) in [0.535, 0.465].into_iter().enumerate() {
+            ui.allocate_ui_with_layout(vec2(width * f, 0.), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width * f);
+                ui.spacing_mut().item_spacing.x = 8.;
+                body(ui, i);
+            });
+        }
+    });
+}
+pub(super) fn title(ui: &mut Ui, t: &str) {
+    ui.label(
+        RichText::new(t)
+            .strong()
+            .size(13.)
+            .extra_letter_spacing(1.15)
+            .color(CYAN),
+    );
+}
+fn meta(ui: &mut Ui, t: impl ToString) {
+    ui.label(RichText::new(t.to_string()).color(DIM).size(12.));
+}
+fn heading(ui: &mut Ui, t: &str, value: String) {
+    ui.horizontal_wrapped(|ui| {
+        title(ui, t);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(value).monospace().color(GOLD));
+        });
+    });
+}
+fn list(ui: &mut Ui, id: &str, h: f32, body: impl FnOnce(&mut Ui)) {
+    ScrollArea::vertical()
+        .id_salt(id)
+        .min_scrolled_height(h)
+        .max_height(h)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width() - 10.).max(120.));
+            body(ui);
+        });
+}
+pub(super) fn row(
+    ui: &mut Ui,
+    right: f32,
+    info: impl FnOnce(&mut Ui),
+    actions: impl FnOnce(&mut Ui),
+) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(10, 8))
+        .fill(TILE)
+        .corner_radius(6)
+        .stroke(Stroke::new(1_f32, BORDER))
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = vec2(8., 3.);
+            if width < right + 148. {
+                info(ui);
+                ui.add_space(5.);
+                ui.horizontal_wrapped(actions);
+            } else {
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(width - right - 8., 0.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(width - right - 8.);
+                            ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+                            info(ui);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        vec2(right, 26.),
+                        Layout::left_to_right(Align::Center),
+                        actions,
+                    );
+                });
+            }
+        });
+}
+fn station(d: &Value) -> Option<&Value> {
+    rows(&d["systems"])
+        .iter()
+        .flat_map(|sys| rows(&sys["stations"]))
+        .find(|st| st["id"] == d["docked_station_id"])
+}
+fn act(ui: &mut Ui, t: &str, color: Color32, w: f32, enabled: bool) -> bool {
+    sized_button(ui, t, "", color, w, enabled).clicked()
+}
+pub(in crate::cockpit) fn money(n: i64) -> String {
+    let mut result = String::new();
+    for (i, ch) in n.unsigned_abs().to_string().chars().rev().enumerate() {
+        if i > 0 && i % 3 == 0 {
+            result.insert(0, '.');
+        }
+        result.insert(0, ch);
+    }
+    if n < 0 {
+        result.insert(0, '-');
+    }
+    format!("{result} GPL")
+}
+pub(super) fn trade(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option<Value> {
+    let mut cmd = None;
+    card(ui, |ui| {
+        heading(
+            ui,
+            tr(en, "AMBAR DURUMU", "CARGO HOLD"),
+            format!("{} / {} t", d["cargo_used"], d["cargo_cap"]),
+        );
+        if rows(&d["cargo"]).is_empty() {
+            meta(ui, tr(en, "Ambar boş.", "Cargo hold empty."));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for v in rows(&d["cargo"]) {
+                Frame::new()
+                    .corner_radius(5)
+                    .inner_margin(5)
+                    .fill(TILE)
+                    .show(ui, |ui| {
+                        ui.label(format!("{}  ·  {} t", name(v), v["amount"]));
+                    });
+            }
+        });
+    });
+    card(ui, |ui| {
+        let st = station(d);
+        heading(
+            ui,
+            tr(en, "İSTASYON PAZARI", "STATION MARKET"),
+            st.map(name)
+                .unwrap_or(tr(en, "Yanaşma gerekli", "Docking required"))
+                .into(),
+        );
+        if st.is_none() {
+            meta(
+                ui,
+                tr(
+                    en,
+                    "Ticaret yapmak için bir istasyona yanaşın.",
+                    "Dock at a station to trade.",
+                ),
+            );
+            return;
+        }
+        for item in rows(&d["market"]) {
+            let owned = item["owned"].as_u64().unwrap_or(0);
+            let buy = item["buy_price"].as_i64().unwrap_or(0);
+            let sell = item["sell_price"].as_i64().unwrap_or(0);
+            row(
+                ui,
+                354.,
+                |ui| {
+                    ui.strong(name(item));
+                    meta(
+                        ui,
+                        format!(
+                            "{} {} t  ·  {} {} t",
+                            tr(en, "Stok", "Stock"),
+                            item["stock"],
+                            tr(en, "Sizde", "Owned"),
+                            owned
+                        ),
+                    );
+                    meta(
+                        ui,
+                        format!(
+                            "{} {}  ·  {} {}",
+                            tr(en, "Alış", "Buy"),
+                            money(buy),
+                            tr(en, "Satış", "Sell"),
+                            money(sell)
+                        ),
+                    );
+                },
+                |ui| {
+                    for (is_buy, amount, label, width, color) in [
+                        (true, 1, tr(en, "+1 Al", "+1 Buy"), 70., WHITE),
+                        (true, 5, tr(en, "+5 Al", "+5 Buy"), 70., WHITE),
+                        (false, 1, tr(en, "-1 Sat", "-1 Sell"), 70., CYAN),
+                        (false, owned, tr(en, "Hepsini Sat", "Sell All"), 106., GOLD),
+                    ] {
+                        let enabled = if is_buy {
+                            amount <= s.pilot.cargo_free() as u64
+                                && item["stock"].as_f64().unwrap_or(0.) >= amount as f64
+                                && s.pilot.credits >= buy * amount as i64
+                        } else {
+                            owned > 0
+                        };
+                        if act(ui, label, color, width, enabled) {
+                            cmd = Some(
+                                json!({"cmd":if is_buy{"buy_commodity"}else{"sell_commodity"},"commodity":item["id"],"amount":amount}),
+                            );
+                        }
+                    }
+                },
+            );
+        }
+    });
+    cmd
+}
+pub(super) fn missions(
+    ui: &mut Ui,
+    d: &Value,
+    en: bool,
+    history: &[(String, i64)],
+) -> Option<Value> {
+    let mut cmd = None;
+    pair(ui, |ui, side| {
+        card(ui, |ui| {
+            let active = side == 0;
+            title(
+                ui,
+                if active {
+                    tr(en, "AKTİF GÖREVLERİNİZ", "ACTIVE MISSIONS")
+                } else {
+                    tr(
+                        en,
+                        "İSTASYON GÖREV PANOSU (STOK İHTİYAÇLARI)",
+                        "STATION BOARD (STOCK NEEDS)",
+                    )
+                },
+            );
+            let key = if active {
+                "active_missions"
+            } else {
+                "board_missions"
+            };
+            list(ui, key, 324., |ui| {
+                let mut empty = true;
+                for m in rows(&d[key]) {
+                    let here = d["docked_station_id"] == m["target_station_id"];
+                    if !active && here {
+                        continue;
+                    }
+                    empty = false;
+                    let have = rows(&d["cargo"])
+                        .iter()
+                        .find(|v| v["id"] == m["commodity"])
+                        .and_then(|v| v["amount"].as_u64())
+                        .unwrap_or(0);
+                    let needed = m["amount"].as_u64().unwrap_or(0);
+                    let courier = m["kind"] == "kurye";
+                    row(
+                        ui,
+                        90.,
+                        |ui| {
+                            let badge = if courier {
+                                tr(en, "KURYE", "COURIER")
+                            } else {
+                                tr(en, "NAKLİYE", "FREIGHT")
+                            };
+                            let mut job = egui::text::LayoutJob::default();
+                            let tint = if courier { CYAN } else { GOLD };
+                            job.append(
+                                &format!(" {badge} "),
+                                0.,
+                                TextFormat {
+                                    font_id: FontId::monospace(11.),
+                                    color: tint,
+                                    background: tint.gamma_multiply(0.16),
+                                    ..Default::default()
+                                },
+                            );
+                            job.append(
+                                m["title"].as_str().unwrap_or(""),
+                                6.,
+                                TextFormat {
+                                    font_id: FontId::proportional(13.),
+                                    color: WHITE,
+                                    ..Default::default()
+                                },
+                            );
+                            ui.label(job);
+                            let qty = if active {
+                                format!("{have}/{needed}")
+                            } else {
+                                needed.to_string()
+                            };
+                            let source = if active {
+                                ""
+                            } else if m["cargo_provided"] == true {
+                                tr(en, " (Yük verilir)", " (Provided)")
+                            } else {
+                                tr(en, " (Tedarik/Maden)", " (Source/Mine)")
+                            };
+                            meta(
+                                ui,
+                                format!(
+                                    "{} {} · {} t {}{} · {:.0} s · {}",
+                                    tr(en, "Hedef", "Target"),
+                                    m["target_station_name"].as_str().unwrap_or(""),
+                                    qty,
+                                    m["commodity_name"].as_str().unwrap_or(""),
+                                    source,
+                                    m["time_remaining"].as_f64().unwrap_or(0.),
+                                    money(m["reward"].as_i64().unwrap_or_default())
+                                ),
+                            );
+                        },
+                        |ui| {
+                            if !active {
+                                if act(ui, tr(en, "Görevi Al", "Accept"), GOLD, 90., true) {
+                                    cmd = Some(json!({"cmd":"accept_mission","id":m["id"]}));
+                                }
+                            } else if here {
+                                if act(
+                                    ui,
+                                    if have >= needed {
+                                        tr(en, "Teslim Et", "Deliver")
+                                    } else {
+                                        tr(en, "Eksik Yük", "Short")
+                                    },
+                                    CYAN,
+                                    90.,
+                                    have >= needed,
+                                ) {
+                                    cmd = Some(json!({"cmd":"deliver_mission","id":m["id"]}));
+                                }
+                            } else if act(ui, tr(en, "Otopilot", "Autopilot"), GOLD, 90., true) {
+                                cmd = Some(
+                                    json!({"cmd":"start_autopilot","system_id":m["target_system_id"],"station_id":m["target_station_id"]}),
+                                );
+                            }
+                        },
+                    );
+                }
+                if empty {
+                    meta(
+                        ui,
+                        if active {
+                            tr(
+                                en,
+                                "Aktif göreviniz yok. İstasyon görev panosundan iş alabilirsiniz.",
+                                "No active missions. Pick one from the station board.",
+                            )
+                        } else {
+                            tr(en, "Şu anda uygun görev yok.", "No missions available.")
+                        },
+                    );
+                }
+            });
+        })
+    });
+    card(ui, |ui| {
+        title(ui, tr(en, "TAMAMLANAN GÖREVLER", "COMPLETED MISSIONS"));
+        if history.is_empty() {
+            meta(
+                ui,
+                tr(
+                    en,
+                    "Henüz tamamlanan görev yok.",
+                    "No missions completed yet.",
+                ),
+            );
+        } else {
+            list(ui, "completed", 150., |ui| {
+                for (label, reward) in history.iter().rev() {
+                    heading(
+                        ui,
+                        &if en {
+                            english::message(label)
+                        } else {
+                            label.clone()
+                        },
+                        format!("+{}", money(*reward)),
+                    );
+                }
+            });
+        }
+    });
+    cmd
+}
+pub(super) fn shipyard(
+    ui: &mut Ui,
+    s: &Simulation,
+    d: &Value,
+    en: bool,
+    ships: &std::collections::HashMap<&'static str, TextureHandle>,
+) -> Option<Value> {
+    let mut cmd = None;
+    let yard = station(d).is_some_and(|v| v["has_shipyard"] == true);
+    pair(ui, |ui, side| {
+        card(ui, |ui| {
+            if side == 0 {
+                title(ui, tr(en, "GEMİ YÜKSELTMELERİ", "SHIP UPGRADES"));
+                let u = &d["upgrades"];
+                for (kind, label, detail) in [
+                    (
+                        "cargo",
+                        tr(en, "Ambar Genişletme", "Cargo expansion"),
+                        format!("{} t", d["cargo_cap"]),
+                    ),
+                    (
+                        "fuel",
+                        tr(en, "Yakıt Tankı", "Fuel tank"),
+                        format!("{:.0}", s.pilot.ship.max_fuel()),
+                    ),
+                    (
+                        "warp",
+                        tr(en, "Warp Çekirdeği", "Warp core"),
+                        format!("{:.1} LY", s.pilot.ship.warp_range()),
+                    ),
+                    (
+                        "weapon",
+                        tr(en, "Fazer / Lazer Silahı", "Phaser / Combat laser"),
+                        format!(
+                            "{} {} · {:.1} km",
+                            tr(en, "Hasar", "Damage"),
+                            u["weapon_damage"],
+                            s.pilot.ship.weapon_range() / 1000.
+                        ),
+                    ),
+                ] {
+                    let level = u[format!("{kind}_level")].as_u64().unwrap_or_default();
+                    let cost = u[format!("{kind}_cost")]
+                        .as_i64()
+                        .filter(|_| level < u["max_level"].as_u64().unwrap_or(4));
+                    row(
+                        ui,
+                        88.,
+                        |ui| {
+                            ui.strong(format!("{label}  ({level}/{})", u["max_level"]));
+                            meta(
+                                ui,
+                                format!(
+                                    "{}  ·  {}",
+                                    detail,
+                                    cost.map(money).unwrap_or_else(|| tr(
+                                        en,
+                                        "MAKSİMUM",
+                                        "MAXIMUM"
+                                    )
+                                    .into())
+                                ),
+                            );
+                        },
+                        |ui| {
+                            if act(
+                                ui,
+                                if cost.is_some() {
+                                    tr(en, "Yükselt", "Upgrade")
+                                } else {
+                                    tr(en, "Maksimum", "Maxed")
+                                },
+                                GOLD,
+                                88.,
+                                yard && cost.is_some_and(|v| v <= s.pilot.credits),
+                            ) {
+                                cmd = Some(json!({"cmd":"buy_upgrade","kind":kind}));
+                            }
+                        },
+                    );
+                }
+                if !yard {
+                    meta(
+                        ui,
+                        tr(
+                            en,
+                            "Yükseltme için tersanesi olan bir istasyona yanaşın.",
+                            "Dock at a shipyard to upgrade.",
+                        ),
+                    );
+                }
+            } else {
+                title(
+                    ui,
+                    tr(en, "TERSANE GEMİLERİ (4 SINIF)", "SHIPYARD (4 CLASSES)"),
+                );
+                list(ui, "fleet", 324., |ui| {
+                    for v in rows(&d["ships_catalog"]) {
+                        let id = v["id"].as_str().unwrap_or("");
+                        let active = v["active"] == true;
+                        let owned = v["owned"] == true;
+                        let parked = v["parked_station_id"].as_str().unwrap_or("merkez_limani");
+                        let here = d["docked_station_id"] == parked;
+                        let price = v["price"].as_i64().unwrap_or_default();
+                        row(
+                            ui,
+                            102.,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    if let Some(img) = ships.get(id) {
+                                        Frame::new()
+                                            .fill(BG)
+                                            .corner_radius(7)
+                                            .stroke(Stroke::new(1_f32, EDGE))
+                                            .show(ui, |ui| {
+                                                ui.image((img.id(), vec2(62., 62.)));
+                                            });
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.strong(name(v));
+                                        meta(ui, v["role"].as_str().unwrap_or(""));
+                                        meta(
+                                            ui,
+                                            format!(
+                                                "{} t · {} {} · {} LY",
+                                                v["cargo"],
+                                                v["fuel"],
+                                                tr(en, "yakıt", "fuel"),
+                                                v["warp"]
+                                            ),
+                                        );
+                                        meta(
+                                            ui,
+                                            format!(
+                                                "{} {}× · {} {}×",
+                                                tr(en, "Maden", "Mining"),
+                                                v["mining"],
+                                                tr(en, "Tarama", "Scan"),
+                                                v["scan"]
+                                            ),
+                                        );
+                                        if owned && !active {
+                                            ui.colored_label(
+                                                GOLD,
+                                                english::name(
+                                                    en,
+                                                    parked,
+                                                    v["parked_station_name"]
+                                                        .as_str()
+                                                        .unwrap_or("Merkez Limanı"),
+                                                ),
+                                            );
+                                        }
+                                        meta(ui, v["desc"].as_str().unwrap_or(""));
+                                    });
+                                });
+                            },
+                            |ui| {
+                                let label = if active {
+                                    tr(en, "Aktif Gemi", "Active")
+                                } else if owned && here {
+                                    tr(en, "Gemiyi Kullan", "Use ship")
+                                } else if owned {
+                                    tr(en, "Parkta", "Parked")
+                                } else if yard {
+                                    tr(en, "Satın Al", "Buy")
+                                } else {
+                                    tr(en, "Tersane Gerekli", "Dock at yard")
+                                };
+                                ui.vertical_centered(|ui| {
+                                    if !owned && !active {
+                                        ui.colored_label(GOLD, money(price));
+                                    }
+                                    if act(
+                                        ui,
+                                        label,
+                                        if owned { CYAN } else { GOLD },
+                                        102.,
+                                        !active
+                                            && if owned {
+                                                here
+                                            } else {
+                                                yard && price <= s.pilot.credits
+                                            },
+                                    ) {
+                                        cmd = Some(json!({"cmd":"buy_ship","ship_id":id}));
+                                    }
+                                });
+                            },
+                        );
+                    }
+                });
+            }
+        })
+    });
+    cmd
+}
+pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option<Value> {
+    let mut cmd = None;
+    let a = &s.pilot;
+    let st = station(d);
+    pair(ui, |ui, side| {
+        card(ui, |ui| {
+            let fuel = side == 0;
+            let (now, max) = if fuel {
+                (a.fuel, a.ship.max_fuel())
+            } else {
+                (a.hull, a.ship.max_hull())
+            };
+            let missing = (max - now).max(0.);
+            let rate = if fuel {
+                st.and_then(|v| v["fuel_price"].as_f64()).unwrap_or(2.2)
+            } else {
+                4.
+            };
+            let cost = if missing < 0.5 {
+                0
+            } else {
+                (missing * rate).ceil() as i64
+            };
+            title(
+                ui,
+                if fuel {
+                    tr(en, "YAKIT İKMALİ", "REFUEL")
+                } else {
+                    tr(en, "GÖVDE TAMİRİ", "HULL REPAIR")
+                },
+            );
+            let status = if st.is_none() {
+                if fuel {
+                    tr(
+                        en,
+                        "Yakıt ikmali yapmak için bir istasyona yanaşın.",
+                        "Dock at a station to refuel.",
+                    )
+                } else {
+                    tr(
+                        en,
+                        "Gövde tamiri için herhangi bir istasyona yanaşın.",
+                        "Dock at any station for repairs.",
+                    )
+                }
+                .into()
+            } else if missing < 0.5 {
+                if fuel {
+                    tr(en, "Yakıt deponuz tamamen dolu.", "Fuel tank full.")
+                } else {
+                    tr(en, "Gövdeniz sağlam.", "Hull intact.")
+                }
+                .into()
+            } else if fuel {
+                format!(
+                    "{} · {:.2} GPL/{} · {}",
+                    name(st.unwrap()),
+                    rate,
+                    tr(en, "birim", "unit"),
+                    money(cost)
+                )
+            } else if a.credits < cost {
+                tr(
+                    en,
+                    "Tamir için yeterli Latinum yok.",
+                    "Insufficient Latinum for repair.",
+                )
+                .into()
+            } else {
+                format!(
+                    "{missing:.0} {} · 4 GPL/{}",
+                    tr(en, "hasar", "damage"),
+                    tr(en, "birim", "unit")
+                )
+            };
+            ui.label(status);
+            ui.columns(2, |cols| {
+                for (i, col) in cols.iter_mut().enumerate() {
+                    Frame::new()
+                        .inner_margin(10)
+                        .corner_radius(5)
+                        .fill(TILE)
+                        .show(col, |ui| {
+                            ui.set_width(ui.available_width());
+                            let (label, value) = if i == 0 {
+                                (
+                                    if fuel {
+                                        tr(en, "Mevcut Yakıt", "Fuel")
+                                    } else {
+                                        tr(en, "Gövde Bütünlüğü", "Hull integrity")
+                                    },
+                                    format!("{now:.0} / {max:.0}"),
+                                )
+                            } else if fuel {
+                                ("Latinum (GPL)", money(a.credits))
+                            } else {
+                                (tr(en, "Tamir Maliyeti", "Repair cost"), money(cost))
+                            };
+                            meta(ui, label);
+                            ui.label(
+                                RichText::new(value)
+                                    .monospace()
+                                    .strong()
+                                    .size(16.)
+                                    .color(GOLD),
+                            );
+                        });
+                }
+            });
+            if act(
+                ui,
+                if fuel {
+                    tr(en, "Depoyu Doldur", "Fill tank")
+                } else {
+                    tr(en, "Gövdeyi Tamir Et", "Repair hull")
+                },
+                if fuel { GOLD } else { CYAN },
+                130.,
+                st.is_some() && missing >= 0.5 && (fuel || cost <= a.credits),
+            ) {
+                cmd = Some(json!({"cmd":if fuel{"refuel"}else{"repair_hull"}}));
+            }
+            if fuel
+                && st.is_none()
+                && now <= 0.
+                && button(
+                    ui,
+                    &format!(
+                        "{} · {}",
+                        tr(en, "Acil ikmal", "Emergency fuel"),
+                        money(cost)
+                    ),
+                    "",
+                    RED,
+                )
+                .clicked()
+            {
+                cmd = Some(json!({"cmd":"emergency_refuel"}));
+            }
+        })
+    });
+    cmd
+}
+
+pub(super) fn explore(
+    ui: &mut Ui,
+    s: &Simulation,
+    d: &Value,
+    en: bool,
+    close: &mut bool,
+) -> Option<Value> {
+    let mut cmd = None;
+    let ex = &d["exploration"];
+    let pending = rows(&ex["pending_data"]);
+    let research = station(d).is_some_and(|st| st["has_research"] == true);
+    let deliver = json!({"cmd":"deliver_discoveries"});
+    pair(ui, |ui, i| {
+        card(ui, |ui| {
+            let (key, t, detail, color) = if i == 0 {
+                (
+                    "personal",
+                    tr(en, "KİŞİSEL KEŞİF", "PERSONAL EXPLORATION"),
+                    tr(
+                        en,
+                        "Ziyaret edilen sistem · Taranan cisim · Rota",
+                        "Systems visited · Scans · Routes",
+                    ),
+                    GOLD,
+                )
+            } else {
+                (
+                    "shared",
+                    tr(en, "ORTAK EVREN KEŞFİ", "SHARED EXPLORATION"),
+                    tr(
+                        en,
+                        "Araştırma istasyonlarına teslim edilen",
+                        "Delivered to research stations",
+                    ),
+                    CYAN,
+                )
+            };
+            let pct = ex[format!("{key}_pct")].as_f64().unwrap_or_default();
+            title(ui, t);
+            ui.horizontal_wrapped(|ui| {
+                meta(ui, detail);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} / {} ({pct:.1}%)",
+                            ex[format!("{key}_done")],
+                            ex[format!("{key}_total")]
+                        ))
+                        .monospace()
+                        .color(color),
+                    );
+                });
+            });
+            ui.add(
+                ProgressBar::new(pct as f32 / 100.)
+                    .desired_height(6.)
+                    .fill(color),
+            );
+        })
+    });
+    ui.label(format!(
+        "{} {}/{} · {}",
+        tr(en, "Açık Sistemler", "Unlocked systems"),
+        ex["unlocked_systems"],
+        ex["total_systems"],
+        tr(
+            en,
+            "Yeni sistemler açıldıkça keşif toplamı artar.",
+            "New systems increase exploration totals."
+        )
+    ));
+    let systems = rows(&d["systems"]);
+    let frontier = systems.iter().rev().find(|v| {
+        v["unlocked"] == true
+            && rows(&v["bodies"])
+                .iter()
+                .any(|b| b["id"].as_str().is_some_and(|id| id.ends_with("_anomali")))
+    });
+    if let Some(sys) = frontier {
+        let first = sys["id"] == "sinir";
+        let scanned = &s.pilot.exploration.scanned_bodies;
+        let scan_sys = if first {
+            systems
+                .iter()
+                .find(|v| v["id"] == d["system_id"])
+                .unwrap_or(sys)
+        } else {
+            sys
+        };
+        let ordinary: Vec<_> = rows(&scan_sys["bodies"])
+            .iter()
+            .filter(|b| !b["id"].as_str().unwrap_or_default().ends_with("_anomali"))
+            .collect();
+        let seen = |b: &Value| scanned.contains(b["id"].as_str().unwrap_or_default());
+        let have = if first {
+            scanned
+                .iter()
+                .filter(|id| !id.ends_with("_anomali"))
+                .count()
+        } else {
+            ordinary.iter().filter(|b| seen(b)).count()
+        };
+        let need = if first {
+            2
+        } else {
+            ((ordinary.len() * 3).div_ceil(4))
+                .max(3)
+                .min(ordinary.len())
+        };
+        let next = ordinary.iter().filter(|b| !seen(b)).min_by(|a, b| {
+            a["dist_m"]
+                .as_f64()
+                .partial_cmp(&b["dist_m"].as_f64())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let anomaly = rows(&sys["bodies"])
+            .iter()
+            .find(|b| b["id"].as_str().unwrap_or_default().ends_with("_anomali"))?;
+        let visited =
+            sys["id"] == d["system_id"] || rows(&ex["visited_systems"]).contains(&sys["id"]);
+        let delivered = seen(anomaly)
+            && !pending.iter().any(|p| {
+                p["body_id"] == anomaly["id"]
+                    || p["id"] == format!("body:{}", anomaly["id"].as_str().unwrap_or_default())
+                    || (first && p["lane_id"] == "sinir_karanlik")
+            });
+        let mut steps=[
+(have>=need,format!("{} ({}/{need})",tr(en,"Gök cisimlerini [T] ile tara","Scan bodies with [T]"),have.min(need)),tr(en,"Şifreli warp izinin koordinatlarını açar.","Reveals the encrypted warp signature."),next.map(|b|json!({"cmd":"start_autopilot","system_id":scan_sys["id"],"body_id":b["id"]}))),
+(visited,format!("{} · {}",tr(en,"Sisteme ulaş","Reach system"),name(sys)),if first{tr(en,"Merkez → Kuşak → Sınır","Center → Belt → Frontier")}else{tr(en,"En uç yıldız sistemine geç.","Travel to the frontier.")},Some(if first{json!({"cmd":"start_autopilot","system_id":"sinir","station_id":"sinir_arastirma"})}else{json!({"cmd":"start_autopilot","system_id":sys["id"]})})),
+(seen(anomaly),format!("{} · {}",name(anomaly),tr(en,"[T] ile tara","Scan with [T]")),if have>=need{tr(en,"Sinyal çözüldü.","Signal decoded.")}else{tr(en,"Önce gök cismi taramalarını tamamla.","Complete the body scans first.")},(have>=need).then(||json!({"cmd":"start_autopilot","system_id":sys["id"],"body_id":anomaly["id"]}))),
+(delivered,tr(en,"Veriyi Sınır Araştırma İstasyonu'na teslim et","Deliver data to Frontier Research").into(),if first{tr(en,"Karanlık Kuşak rotasını açar.","Unlocks the Dark Belt route.")}else{tr(en,"Yeni sistem üretimi için sunucu bağlantısı gerekir.","New system generation requires a server.")},seen(anomaly).then(||if research{deliver.clone()}else{json!({"cmd":"start_autopilot","system_id":"sinir","station_id":"sinir_arastirma"})}))
+];
+        if !first {
+            steps.swap(0, 1);
+        }
+        card(ui, |ui| {
+            heading(
+                ui,
+                &format!(
+                    "{} · {}",
+                    tr(en, "YENİ YILDIZ SİSTEMİ KEŞFİ", "NEW SYSTEM DISCOVERY"),
+                    if first {
+                        tr(en, "KARANLIK KUŞAK", "DARK BELT")
+                    } else {
+                        name(sys)
+                    }
+                ),
+                format!("{}/4", steps.iter().filter(|v| v.0).count()),
+            );
+            for (i, (done, t, detail, action)) in steps.into_iter().enumerate() {
+                row(
+                    ui,
+                    92.,
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} {}. {t}",
+                                if done { "☑" } else { "☐" },
+                                i + 1
+                            ))
+                            .strong()
+                            .size(13.),
+                        );
+                        meta(ui, detail);
+                    },
+                    |ui| {
+                        if done {
+                            ui.colored_label(CYAN, tr(en, "Tamam", "Done"));
+                        } else if let Some(a) = action {
+                            let scan = !ex["can_scan_id"].is_null()
+                                && a["body_id"] == ex["can_scan_id"]
+                                && station(d).is_none();
+                            if act(
+                                ui,
+                                if scan {
+                                    tr(en, "Tara", "Scan")
+                                } else if a == deliver {
+                                    tr(en, "Teslim Et", "Deliver")
+                                } else {
+                                    tr(en, "Otopilot", "Autopilot")
+                                },
+                                GOLD,
+                                92.,
+                                a != deliver || !pending.is_empty(),
+                            ) {
+                                *close = a != deliver;
+                                cmd = Some(if scan { json!({"cmd":"start_scan"}) } else { a });
+                            }
+                        } else {
+                            meta(ui, tr(en, "Kilitli", "Locked"));
+                        }
+                    },
+                );
+            }
+        });
+    }
+    pair(ui, |ui, i| {
+        card(ui, |ui| {
+            let data = if i == 0 {
+                ui.horizontal_wrapped(|ui| {
+                    title(ui, tr(en, "GEMİDEKİ TARAMA VERİLERİ", "ONBOARD SCANS"));
+                    if act(
+                        ui,
+                        if research {
+                            tr(en, "Teslim Et", "Deliver")
+                        } else {
+                            tr(
+                                en,
+                                "Sınır Araştırma'ya Yanaşın",
+                                "Dock at Frontier Research",
+                            )
+                        },
+                        GOLD,
+                        160.,
+                        research && !pending.is_empty(),
+                    ) {
+                        cmd = Some(deliver.clone());
+                    }
+                });
+                pending
+            } else {
+                title(
+                    ui,
+                    tr(
+                        en,
+                        "ORTAK KEŞİF KAYITLARI (İLK KEŞFEDENLER)",
+                        "FIRST DISCOVERIES",
+                    ),
+                );
+                rows(&ex["shared_records"])
+            };
+            list(ui, if i == 0 { "pending" } else { "shared" }, 185., |ui| {
+                if data.is_empty() {
+                    meta(
+                        ui,
+                        if i == 0 {
+                            tr(
+                                en,
+                                "Bekleyen veri yok. Gök cisimlerine yaklaşıp [T] ile tarayın.",
+                                "No data. Approach a body and scan with [T].",
+                            )
+                        } else {
+                            tr(en, "Henüz kayıt yok.", "No records yet.")
+                        },
+                    );
+                }
+                for v in data {
+                    row(
+                        ui,
+                        0.,
+                        |ui| {
+                            ui.strong(name(v));
+                            meta(
+                                ui,
+                                if i == 0 {
+                                    money(v["reward"].as_i64().unwrap_or_default())
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        tr(en, "İlk keşfeden", "First discoverer"),
+                                        v["first_discoverer"].as_str().unwrap_or("—")
+                                    )
+                                },
+                            );
+                        },
+                        |_| {},
+                    );
+                }
+            });
+        })
+    });
+    cmd
+}
+pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) -> Option<Value> {
+    let mut command = None;
+    let online = n.online();
+    card(ui, |ui| {
+        title(
+            ui,
+            tr(
+                en,
+                "PİLOT HESABI & ORTAK EVREN",
+                "PILOT ACCOUNT & SHARED UNIVERSE",
+            ),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if online {
+                ui.colored_label(CYAN, format!("{} · {}", n.name, n.email));
+            } else {
+                meta(
+                    ui,
+                    tr(
+                        en,
+                        "Misafir uçuşu · İlerleme bu cihazda kayıtlı",
+                        "Guest flight · Progress saved on this device",
+                    ),
+                );
+            }
+            if act(
+                ui,
+                if online {
+                    tr(en, "Hesabım", "Account")
+                } else {
+                    tr(en, "Giriş / Kayıt", "Sign in / Register")
+                },
+                GOLD,
+                130.,
+                true,
+            ) {
+                command = Some(json!({"cmd":"account"}));
+            }
+            if act(ui, tr(en, "Pano", "Board"), WHITE, 72., true) {
+                account::board();
+            }
+            if online && act(ui, tr(en, "Çıkış Yap", "Log out"), RED, 88., true) {
+                command = Some(json!({"cmd":"logout"}));
+            }
+        });
+    });
+    pair(ui, |ui, i| {
+        card(ui, |ui| {
+            let port = i == 0;
+            let key = if port {
+                "station_chat"
+            } else {
+                "direct_messages"
+            };
+            title(
+                ui,
+                if port {
+                    tr(
+                        en,
+                        "LİMAN KANALI & YANAŞMIŞ PİLOTLAR",
+                        "PORT CHANNEL & DOCKED PILOTS",
+                    )
+                } else {
+                    tr(en, "RADAR ÖZEL MESAJ", "RADAR DIRECT MESSAGE")
+                },
+            );
+            let can = n.can_chat() && (!port || !d["docked_station_id"].is_null());
+            if !can {
+                meta(
+                    ui,
+                    if !n.can_chat() {
+                        tr(en, "Sunucu bağlantısı bekleniyor.", "Waiting for server.")
+                    } else {
+                        tr(en, "Kanal için istasyona yanaşın.", "Dock to chat.")
+                    },
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for v in rows(
+                        &n.data[if port {
+                            "docked_pilots"
+                        } else {
+                            "remote_players"
+                        }],
+                    ) {
+                        let who = v["pilot_name"]
+                            .as_str()
+                            .or_else(|| v.as_str())
+                            .unwrap_or_default();
+                        if port {
+                            meta(ui, who);
+                        } else if v["in_sensor_range"] == true && ui.small_button(who).clicked() {
+                            n.target = who.into();
+                        }
+                    }
+                });
+            }
+            ScrollArea::vertical()
+                .id_salt(key)
+                .stick_to_bottom(true)
+                .min_scrolled_height(156.)
+                .max_height(156.)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for v in rows(&n.data[key]) {
+                        let sender = if port {
+                            v["pilot_name"].as_str().unwrap_or_default().to_owned()
+                        } else {
+                            format!(
+                                "{} → {}",
+                                v["from"].as_str().unwrap_or_default(),
+                                v["to"].as_str().unwrap_or_default()
+                            )
+                        };
+                        ui.colored_label(GOLD, sender);
+                        ui.label(v["text"].as_str().unwrap_or_default());
+                    }
+                });
+            ui.add_enabled_ui(can,|ui|{ui.horizontal_wrapped(|ui|{
+if !port{ui.add(TextEdit::singleline(&mut n.target).desired_width(91.).hint_text(tr(en,"Hedef pilot","Pilot")));}
+ui.add(TextEdit::singleline(&mut n.messages[i]).char_limit(240).desired_width((ui.available_width()-116.).max(72.)).hint_text(tr(en,"Mesaj yaz…","Message…")));
+let msg=n.messages[i].trim();
+if act(ui,tr(en,"Gönder","Send"),if port{GOLD}else{CYAN},64.,!msg.is_empty()&&(port||!n.target.trim().is_empty())&&!n.sending()){
+command=Some(json!({"cmd":if port{"station"}else{"direct"},"text":msg,"target_pilot":n.target.trim()}));
+}
+});});
+        })
+    });
+    card(ui, |ui| {
+        title(ui, tr(en, "PİLOT BAKİYESİ", "PILOT BALANCE"));
+        heading(
+            ui,
+            d["pilot_name"].as_str().unwrap_or("Pilot"),
+            money(d["credits"].as_i64().unwrap_or_default()),
+        );
+    });
+    command
+}

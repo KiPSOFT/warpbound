@@ -1,0 +1,27 @@
+name: Native preview
+on:
+  push:
+    branches: [main]
+    paths: ['crates/warpbound/**', 'crates/yorunge-core/**', 'Cargo.*', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo build --locked --release -p warpbound
+      - uses: actions/upload-artifact@v4
+        with:
+          name: warpbound-preview-${{ matrix.os }}
+          path: target/release/warpbound${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error

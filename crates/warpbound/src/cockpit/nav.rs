@@ -1,0 +1,578 @@
+use super::*;
+pub(super) mod services;
+use controls::EDGE;
+fn rows(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+fn name(v: &Value) -> &str {
+    v["name"].as_str().unwrap_or("—")
+}
+impl Interface {
+    pub(super) fn navigation(&mut self, ctx: &Context, s: &Simulation) -> Option<Value> {
+        let en = self.en;
+        let d = &self.snapshot;
+        let mut command = None;
+        let mut close = false;
+        let screen = ctx.screen_rect();
+        let size = (screen.size() - vec2(64., 78.))
+            .min(vec2(
+                1002.,
+                match self.tab {
+                    2 => 746.,
+                    3 if s.pilot.docked_station_id.is_none() => 320.,
+                    5 => 810.,
+                    6 => 320.,
+                    7 => 650.,
+                    _ => 545.,
+                },
+            ))
+            .max(vec2(240., 160.));
+        ctx.layer_painter(LayerId::background()).rect_filled(
+            screen,
+            0.,
+            Color32::from_black_alpha(180),
+        );
+        let docked = s.pilot.docked_station_id.is_some();
+        let window = egui::Window::new("Warpbound")
+            .id("nav".into())
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(size)
+            .title_bar(false)
+            .resizable(false)
+            .frame(
+                Frame::window(&ctx.style())
+                    .fill(Color32::from_rgb(12, 16, 25))
+                    .inner_margin(18)
+                    .stroke(Stroke::new(1_f32, Color32::from_rgb(74, 96, 125))),
+            );
+        window.show(ctx, |ui| {
+            ui.set_min_size(size);
+            let top = ui.cursor().top();
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.label(
+                        RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION"))
+                            .size(17.)
+                            .extra_letter_spacing(2.)
+                            .strong()
+                            .color(GOLD),
+                    );
+                    ui.colored_label(
+                        DIM,
+                        format!(
+                            "{} · {} · {} {:.0}/{:.0} · {} {:.1} {}",
+                            d["system_name"].as_str().unwrap_or(""),
+                            if docked {
+                                tr(en, "LİMANDA", "DOCKED")
+                            } else {
+                                tr(en, "SERBEST UÇUŞ", "FREE FLIGHT")
+                            },
+                            tr(en, "Yakıt", "Fuel"),
+                            s.pilot.fuel,
+                            d["max_fuel"].as_f64().unwrap_or_default(),
+                            tr(en, "Warp Menzili", "Warp Range"),
+                            d["warp_range"].as_f64().unwrap_or_default(),
+                            tr(en, "IY", "LY")
+                        ),
+                    );
+                });
+                let mut actions = |ui: &mut Ui| {
+                    if button(ui, tr(en, "Kokpite Dön", "Back"), "Esc", WHITE).clicked() {
+                        close = true;
+                    }
+                    if docked && button(ui, tr(en, "Ayrıl", "Undock"), "", CYAN).clicked() {
+                        command = Some(json!({"cmd":"undock"}));
+                    }
+                };
+                if size.x > 530. {
+                    ui.with_layout(Layout::right_to_left(Align::Center), &mut actions);
+                } else {
+                    actions(ui);
+                }
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.;
+                ui.spacing_mut().button_padding = vec2(11., 8.);
+                for (i, (t, e)) in [
+                    ("Sistem Haritası", "System"),
+                    ("Yıldız Haritası", "Stars"),
+                    ("Görevler", "Missions"),
+                    ("Ticaret", "Trade"),
+                    ("Tersane", "Shipyard"),
+                    ("Keşif", "Exploration"),
+                    ("İkmal", "Services"),
+                    ("İletişim & Evren", "Comms"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let title = tr(en, t, e);
+                    let selected = self.tab == i;
+                    let resp = if selected {
+                        button(ui, title, "", GOLD)
+                    } else {
+                        ui.add(
+                            Button::new(
+                                RichText::new(title).color(Color32::from_rgb(168, 189, 213)),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE),
+                        )
+                    };
+                    if resp.hovered() && !selected {
+                        ui.painter()
+                            .rect_filled(resp.rect, 6., CYAN.gamma_multiply(0.1));
+                    }
+                    if resp.clicked() {
+                        self.tab = i;
+                    }
+                }
+            });
+            ui.separator();
+            if self.until > s.time_sec {
+                ui.colored_label(GOLD, &self.toast);
+            }
+            let height = (size.y - (ui.cursor().top() - top)).max(60.);
+            let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
+            let mut list = |ui: &mut Ui| {
+                let scroll = ScrollArea::vertical()
+                    .id_salt(self.tab)
+                    .auto_shrink([false, false])
+                    .max_height(height);
+                scroll.show(ui, |ui| {
+                    ui.set_width((ui.available_width() - 13.).max(150.));
+                    ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    if let Some(cmd) = tab_contents(
+                        ui,
+                        s,
+                        d,
+                        self.tab,
+                        en,
+                        &self.ships,
+                        &mut close,
+                        split,
+                        &mut self.net,
+                    ) {
+                        command = Some(cmd);
+                    }
+                });
+            };
+            if split {
+                ui.horizontal_top(|ui| {
+                    let width = (size.x * 0.51).round();
+                    ui.allocate_ui_with_layout(
+                        vec2(width, height),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            chart(ui, d, self.tab == 1, vec2(width, height), en);
+                        },
+                    );
+                    ui.add_space(6.);
+                    ui.vertical(&mut list);
+                });
+            } else {
+                list(ui);
+            }
+        });
+        if close {
+            self.menu = false;
+        }
+        command
+    }
+}
+fn tab_contents(
+    ui: &mut Ui,
+    s: &Simulation,
+    d: &Value,
+    tab: usize,
+    en: bool,
+    ships: &std::collections::HashMap<&'static str, TextureHandle>,
+    close: &mut bool,
+    split: bool,
+    net: &mut network::Network,
+) -> Option<Value> {
+    let mut command = None;
+    match tab {
+        0 | 1 => {
+            let Some(sys) = rows(&d["systems"])
+                .iter()
+                .find(|v| v["id"] == d["system_id"])
+            else {
+                return None;
+            };
+            let stars = tab == 1;
+            let mut objects = vec![];
+            if stars {
+                for v in rows(&d["systems"]) {
+                    objects.push((v, "system"));
+                }
+            } else {
+                for key in ["stations", "bodies"] {
+                    for v in rows(&sys[key]) {
+                        objects.push((v, key));
+                    }
+                }
+            }
+            if !split {
+                chart(ui, d, stars, vec2(ui.available_width(), 230.), en);
+            }
+            services::card(ui, |ui| {
+                services::title(
+                    ui,
+                    if stars {
+                        tr(en, "YILDIZ SİSTEMLERİ", "STAR SYSTEMS")
+                    } else {
+                        tr(en, "SİSTEM HEDEFLERİ", "SYSTEM TARGETS")
+                    },
+                );
+                for (v, kind) in objects {
+                    if stars && v["id"] == d["system_id"] {
+                        continue;
+                    }
+                    let selected = v["id"] == d["target_id"];
+                    services::row(
+                        ui,
+                        if stars { 98. } else { 149. },
+                        |ui| {
+                            ui.label(RichText::new(name(v)).size(13.).strong().color(if stars {
+                                object_color(v)
+                            } else if selected {
+                                GOLD
+                            } else {
+                                WHITE
+                            }));
+                            let detail = if stars {
+                                format!(
+                                    "{:.1} {} {}",
+                                    v["distance_ly"].as_f64().unwrap_or_default(),
+                                    tr(en, "IY", "LY"),
+                                    if v["distance_ly"].as_f64() > d["warp_range"].as_f64() {
+                                        tr(en, "· Menzil Dışı", "· Out of range")
+                                    } else {
+                                        ""
+                                    }
+                                )
+                            } else {
+                                format!(
+                                    "{:.2} km  {}",
+                                    v["dist_m"].as_f64().unwrap_or_default() / 1000.,
+                                    if en {
+                                        ""
+                                    } else {
+                                        v["desc"].as_str().unwrap_or("")
+                                    }
+                                )
+                            };
+                            ui.label(RichText::new(detail).size(12.).color(DIM));
+                        },
+                        |ui| {
+                            if !stars
+                                && controls::sized_button(
+                                    ui,
+                                    if selected {
+                                        tr(en, "Seçili", "Selected")
+                                    } else {
+                                        tr(en, "Kilitle", "Lock")
+                                    },
+                                    "",
+                                    WHITE,
+                                    61.,
+                                    true,
+                                )
+                                .clicked()
+                            {
+                                command = Some(json!({"cmd":"select_target","id":v["id"]}));
+                            }
+                            if stars && v["unlocked"] != true {
+                                ui.colored_label(RED, tr(en, "Kilitli", "Locked"));
+                                return;
+                            }
+                            let mut route =
+                                json!({"cmd":"start_autopilot","system_id":d["system_id"]});
+                            if stars {
+                                route["system_id"] = v["id"].clone();
+                            } else {
+                                route[if kind == "stations" {
+                                    "station_id"
+                                } else {
+                                    "body_id"
+                                }] = v["id"].clone();
+                            }
+                            let preview = yorunge_core::flight::preview_route(
+                                &s.universe,
+                                &s.pilot.system_id,
+                                s.pilot.pos,
+                                &s.pilot.ship,
+                                s.pilot.fuel,
+                                route["system_id"].as_str().unwrap_or_default(),
+                                route["station_id"].as_str(),
+                                route["body_id"].as_str(),
+                            );
+
+                            let hint = if let Some(err) = preview.error {
+                                if en {
+                                    english::message(&err)
+                                } else {
+                                    err
+                                }
+                            } else {
+                                format!(
+                                    "{:.0} s · {:.1} {}",
+                                    preview.estimated_sec,
+                                    preview.fuel_cost,
+                                    tr(en, "yakıt", "fuel")
+                                )
+                            };
+                            if controls::sized_button(
+                                ui,
+                                if stars {
+                                    tr(en, "Warp Rotası", "Warp Route")
+                                } else {
+                                    tr(en, "Otopilot", "Autopilot")
+                                },
+                                "",
+                                GOLD,
+                                if stars { 98. } else { 78. },
+                                preview.can_start,
+                            )
+                            .on_hover_text(&hint)
+                            .on_disabled_hover_text(hint)
+                            .clicked()
+                            {
+                                command = Some(route);
+                            }
+                        },
+                    );
+                }
+            });
+        }
+        2 => {
+            let history: Vec<_> = rows(&net.data["completed_missions"])
+                .iter()
+                .rev()
+                .map(|v| {
+                    (
+                        format!(
+                            "{} · {}",
+                            v["pilot_name"].as_str().unwrap_or_default(),
+                            v["title"].as_str().unwrap_or_default()
+                        ),
+                        v["reward"].as_i64().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            command = services::missions(
+                ui,
+                d,
+                en,
+                if net.online() {
+                    &history
+                } else {
+                    &s.completed_missions
+                },
+            );
+        }
+        3 => command = services::trade(ui, s, d, en),
+        4 => command = services::shipyard(ui, s, d, en, ships),
+        5 => command = services::explore(ui, s, d, en, close),
+        6 => command = services::refuel(ui, s, d, en),
+        _ => command = services::comms(ui, d, en, net),
+    }
+    command
+}
+
+fn object_color(v: &Value) -> Color32 {
+    v["sun_color"]
+        .as_str()
+        .or(v["color"].as_str())
+        .and_then(|c| Color32::from_hex(c).ok())
+        .unwrap_or(DIM)
+}
+fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
+    let Some(sys) = rows(&d["systems"])
+        .iter()
+        .find(|v| v["id"] == d["system_id"])
+    else {
+        return;
+    };
+
+    let mut objects = vec![];
+    if stars {
+        for v in rows(&d["systems"]) {
+            objects.push((v, "system"));
+        }
+    } else {
+        for key in ["stations", "bodies"] {
+            for v in rows(&sys[key]) {
+                objects.push((v, key));
+            }
+        }
+    }
+    let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, 8., Color32::from_rgb(9, 13, 18));
+    p.rect_stroke(r, 8., Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+    if !stars {
+        let grid = Stroke::new(1_f32, CYAN.gamma_multiply(0.075));
+        for i in 1..(r.width() / 42.).ceil() as i32 {
+            p.vline(r.left() + 42. * i as f32, r.y_range(), grid);
+        }
+        for i in 1..(r.height() / 42.).ceil() as i32 {
+            p.hline(r.x_range(), r.top() + 42. * i as f32, grid);
+        }
+    }
+    let r = r.shrink2(vec2(10., 22.));
+    let coords = |v: &Value| {
+        let (x, y) = if stars {
+            ("map_x", "map_y")
+        } else {
+            ("x", "z")
+        };
+        vec2(
+            v[x].as_f64().unwrap_or_default() as f32,
+            -v[y].as_f64().unwrap_or_default() as f32,
+        )
+    };
+    let ship = vec2(
+        d["pos"][0].as_f64().unwrap_or_default() as f32,
+        -d["pos"][2].as_f64().unwrap_or_default() as f32,
+    );
+    let mut bounds = Rect::NOTHING;
+    for (v, _) in &objects {
+        bounds.extend_with(coords(v).to_pos2());
+    }
+    if !stars {
+        bounds.extend_with(ship.to_pos2());
+    }
+    let scale =
+        0.78 * (r.width() / bounds.width().max(1.)).min(r.height() / bounds.height().max(1.));
+    let project = |a: Vec2| r.center() + (a - bounds.center().to_vec2()) * scale;
+    let point = |v: &Value| project(coords(v));
+    let mut labels = vec![];
+    if !stars {
+        let at = project(ship);
+        p.circle_filled(at, 5., CYAN);
+        let label = p.text(
+            at + vec2(0., 10.),
+            Align2::CENTER_TOP,
+            tr(en, "GEMİNİZ", "YOUR SHIP"),
+            FontId::proportional(12.),
+            CYAN,
+        );
+        labels.push(label.expand(3.));
+    }
+    if stars {
+        p.circle_stroke(
+            point(sys),
+            scale * d["warp_range"].as_f64().unwrap_or_default() as f32,
+            Stroke::new(1.5_f32, CYAN.gamma_multiply(0.28)),
+        );
+        for lane in rows(&d["warp_lanes"]) {
+            let at = |key: &str| {
+                objects
+                    .iter()
+                    .find(|(v, _)| v["id"] == lane[key])
+                    .map(|(v, _)| point(v))
+            };
+            if let (Some(a), Some(b)) = (at("from"), at("to")) {
+                let mid = a.lerp(b, 0.5) + vec2(0., -12.);
+                let dist = lane["distance_ly"].as_f64().unwrap_or_default();
+                let by = lane["discovered_by"]
+                    .as_str()
+                    .map(|pilot| format!(" · {pilot}"))
+                    .unwrap_or_default();
+                let label = p.text(
+                    mid,
+                    Align2::CENTER_CENTER,
+                    format!("{dist:.1} {}{by}", tr(en, "IY", "LY")),
+                    FontId::monospace(11.),
+                    DIM,
+                );
+                labels.push(label.expand(2.));
+                p.line_segment(
+                    [a, b],
+                    Stroke::new(
+                        1_f32,
+                        if lane["discovered"] == true {
+                            CYAN
+                        } else {
+                            DIM
+                        },
+                    ),
+                );
+            }
+        }
+    }
+
+    for (v, kind) in &objects {
+        let at = point(v);
+        let color = if *kind == "stations" {
+            GOLD
+        } else {
+            object_color(v)
+        };
+        if v["id"] == d["target_id"] || v["id"] == d["system_id"] {
+            p.circle_stroke(at, 10., Stroke::new(1_f32, GOLD));
+        }
+        if *kind == "stations" {
+            let x = vec2(7., 0.);
+            let y = x.rot90();
+            p.add(Shape::convex_polygon(
+                vec![at + x, at + y, at - x, at - y],
+                GOLD.gamma_multiply(0.32),
+                Stroke::new(1.6_f32, GOLD),
+            ));
+        } else {
+            p.circle_filled(at, if stars { 7. } else { 5. }, color);
+        }
+        let galley = p.layout_no_wrap(name(v).to_owned(), FontId::monospace(11.), color);
+        let size = galley.size();
+        for y in [-16., 16., -32., 32., -48., 48., -64., 64.] {
+            let mut label = at + vec2(0., y);
+            label.x = label.x.clamp(
+                r.left() + size.x.min(r.width()) / 2.,
+                r.right() - size.x.min(r.width()) / 2.,
+            );
+            let bounds = Rect::from_center_size(label, size);
+            if r.contains_rect(bounds)
+                && !objects
+                    .iter()
+                    .any(|(v, _)| bounds.expand(6.).contains(point(v)))
+                && !labels.iter().any(|b| b.intersects(bounds))
+            {
+                p.galley(bounds.min, galley, color);
+                labels.push(bounds.expand(2.));
+                break;
+            }
+        }
+    }
+
+    p.text(
+        r.left_top(),
+        Align2::LEFT_BOTTOM,
+        if stars {
+            tr(en, "YILDIZ SİSTEMLERİ", "STAR SYSTEMS")
+        } else {
+            d["system_name"].as_str().unwrap_or_default()
+        },
+        FontId::monospace(12.),
+        CYAN,
+    );
+    p.text(
+        r.left_bottom(),
+        Align2::LEFT_TOP,
+        if stars {
+            tr(en, "Yıldızlar arası rotalar", "Interstellar routes")
+        } else {
+            tr(
+                en,
+                "İstasyonlar ve gök cisimleri",
+                "Stations and celestial bodies",
+            )
+        },
+        FontId::proportional(11.),
+        DIM,
+    );
+}

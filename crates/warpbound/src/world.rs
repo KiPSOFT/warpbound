@@ -1,0 +1,748 @@
+use std::collections::HashMap;
+use wgpu::{util::DeviceExt, *};
+use yorunge_core::{
+    math::Vec3,
+    universe::{BodyKind, StationKind},
+    Simulation,
+};
+const SLOT: u64 = 256;
+const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+struct Mesh {
+    vertices: Buffer,
+    indices: Buffer,
+    count: u32,
+}
+impl Mesh {
+    fn new(d: &Device, bytes: &[u8]) -> Self {
+        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let (v, i) = bytes[4..].split_at(n * 40);
+        let upload = |contents, usage| {
+            d.create_buffer_init(&util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage,
+            })
+        };
+        Self {
+            vertices: upload(v, BufferUsages::VERTEX),
+            indices: upload(i, BufferUsages::INDEX),
+            count: (i.len() / 2) as u32,
+        }
+    }
+}
+pub struct World {
+    pub orbit: Option<crate::orbit::Orbit>,
+    meshes: HashMap<&'static str, Mesh>,
+    pipelines: [RenderPipeline; 4],
+    layout: BindGroupLayout,
+    texture: TextureView,
+    sampler: Sampler,
+    buffer: Buffer,
+    bindings: BindGroup,
+    depth: TextureView,
+    commands: Vec<(usize, &'static str)>,
+    bytes: Vec<u8>,
+}
+fn depth(d: &Device, c: &SurfaceConfiguration) -> TextureView {
+    d.create_texture(&TextureDescriptor {
+        label: Some("World depth"),
+        size: Extent3d {
+            width: c.width,
+            height: c.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: DEPTH,
+        usage: TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    })
+    .create_view(&Default::default())
+}
+fn bindings(
+    d: &Device,
+    layout: &BindGroupLayout,
+    texture: &TextureView,
+    sampler: &Sampler,
+    count: u64,
+) -> (Buffer, BindGroup) {
+    let buffer = d.create_buffer(&BufferDescriptor {
+        label: Some("Object transforms"),
+        size: count * SLOT,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = d.create_bind_group(&BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: BufferSize::new(SLOT),
+                }),
+            },
+            BindGroupEntry {
+                binding: 1,
+                resource: BindingResource::TextureView(texture),
+            },
+            BindGroupEntry {
+                binding: 2,
+                resource: BindingResource::Sampler(sampler),
+            },
+        ],
+    });
+    (buffer, group)
+}
+impl World {
+    pub fn new(d: &Device, q: &Queue, c: &SurfaceConfiguration) -> Self {
+        macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")))),)*])}}
+        let meshes = models!(
+            "sphere",
+            "ring",
+            "hub",
+            "refinery",
+            "mining",
+            "outpost",
+            "research",
+            "shipyard",
+            "mekik",
+            "yuk_gemisi",
+            "kesif",
+            "madenci",
+            "kragor",
+            "rock0",
+            "rock1",
+            "rock2"
+        );
+        let mut img =
+            image::load_from_memory(include_bytes!("../../../web/assets/ship-hull-tex.jpg"))
+                .unwrap()
+                .to_rgba8();
+        // Match the web hull's trilinear filtering on distant ships and ports.
+        let (width, height) = img.dimensions();
+        let levels = width.max(height).ilog2() + 1;
+        let mut pixels = Vec::with_capacity(img.len() * 4 / 3 + 4);
+        pixels.extend_from_slice(&img);
+        for level in 1..levels {
+            img =
+                image::imageops::thumbnail(&img, (width >> level).max(1), (height >> level).max(1));
+            pixels.extend_from_slice(&img);
+        }
+        let texture = d
+            .create_texture_with_data(
+                q,
+                &TextureDescriptor {
+                    label: Some("Hull"),
+                    size: Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba8Unorm,
+                    mip_level_count: levels,
+                    sample_count: 1,
+                    usage: TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                util::TextureDataOrder::LayerMajor,
+                &pixels,
+            )
+            .create_view(&Default::default());
+        let sampler = d.create_sampler(&SamplerDescriptor {
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
+            min_filter: FilterMode::Linear,
+            mipmap_filter: FilterMode::Linear,
+            mag_filter: FilterMode::Linear,
+            ..Default::default()
+        });
+        let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[
+                BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: ShaderStages::VERTEX_FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: BufferSize::new(SLOT),
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let (buffer, bindings) = bindings(d, &layout, &texture, &sampler, 64);
+        let pipeline_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[&layout],
+            push_constant_ranges: &[],
+        });
+        let pipeline = |name: &str, vs: &'static str, fs: &'static str| {
+            let shader = |shader: &'static str, stage| {
+                d.create_shader_module(ShaderModuleDescriptor {
+                    label: Some(name),
+                    source: ShaderSource::Glsl {
+                        shader: shader.into(),
+                        stage,
+                        defines: Default::default(),
+                    },
+                })
+            };
+            let ring = name == "RING";
+            d.create_render_pipeline(&RenderPipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                vertex: VertexState {
+                    module: &shader(vs, naga::ShaderStage::Vertex),
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    buffers: &[VertexBufferLayout {
+                        array_stride: 40,
+                        step_mode: VertexStepMode::Vertex,
+                        attributes: &vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x4],
+                    }],
+                },
+                fragment: Some(FragmentState {
+                    module: &shader(fs, naga::ShaderStage::Fragment),
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(ColorTargetState {
+                        format: c.format.add_srgb_suffix(),
+                        blend: ring.then_some(BlendState::ALPHA_BLENDING),
+                        write_mask: ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: !ring,
+                    depth_compare: CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        macro_rules! program {
+            ($name:literal) => {
+                pipeline(
+                    $name,
+                    include_str!(concat!("../assets/", $name, ".VS")),
+                    include_str!(concat!("../assets/", $name, ".FS")),
+                )
+            };
+        }
+        let pipelines = [
+            program!("PLANET"),
+            program!("STATION"),
+            program!("SHIP"),
+            program!("RING"),
+        ];
+        Self {
+            orbit: None,
+            meshes,
+            pipelines,
+            layout,
+            texture,
+            sampler,
+            buffer,
+            bindings,
+            depth: depth(d, c),
+            commands: vec![],
+            bytes: vec![],
+        }
+    }
+    pub fn resize(&mut self, d: &Device, c: &SurfaceConfiguration) {
+        self.depth = depth(d, c);
+    }
+    pub fn draw(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        encoder: &mut CommandEncoder,
+        view: &TextureView,
+        sim: &Simulation,
+        aspect: f64,
+    ) {
+        self.prepare(sim, aspect);
+        if self.buffer.size() < self.bytes.len() as u64 {
+            (self.buffer, self.bindings) = bindings(
+                d,
+                &self.layout,
+                &self.texture,
+                &self.sampler,
+                self.commands.len().next_power_of_two() as u64,
+            );
+        }
+        q.write_buffer(&self.buffer, 0, &self.bytes);
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            label: Some("World"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.),
+                    store: StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        let mut current = None;
+        for (i, &(p, id)) in self.commands.iter().enumerate() {
+            if current != Some(p) {
+                pass.set_pipeline(&self.pipelines[p]);
+                current = Some(p);
+            }
+            let m = &self.meshes[id];
+            pass.set_bind_group(0, &self.bindings, &[(i as u64 * SLOT) as u32]);
+            pass.set_vertex_buffer(0, m.vertices.slice(..));
+            pass.set_index_buffer(m.indices.slice(..), IndexFormat::Uint16);
+            pass.draw_indexed(0..m.count, 0, 0..1);
+        }
+    }
+    fn prepare(&mut self, sim: &Simulation, aspect: f64) {
+        self.bytes.clear();
+        self.commands.clear();
+        let pilot = &sim.pilot;
+        let Some(sys) = sim
+            .universe
+            .systems
+            .iter()
+            .find(|s| s.id == pilot.system_id)
+        else {
+            return;
+        };
+        let (eye, cam) = self
+            .orbit
+            .as_ref()
+            .map_or((pilot.pos, pilot.basis), |o| o.camera(pilot));
+        let time = sim.time_sec;
+        let star = sys.bodies.iter().find(|b| b.kind == BodyKind::Star);
+        let zero = Vec3::ZERO;
+        let x = Vec3::new(1., 0., 0.);
+        let y = Vec3::new(0., 1., 0.);
+        let z = Vec3::new(0., 0., 1.);
+        let identity = [x, y, z];
+        // Column-major projection with WebGL's focal length and wgpu's [0,1] depth.
+        let far = 280000.;
+        let near = 2.5;
+        let k = far / (far - near);
+        let mut add = |pipeline,
+                       id: &'static str,
+                       pos: Vec3,
+                       radius: f64,
+                       spin: f64,
+                       kind: f64,
+                       light: Vec3,
+                       tint: Vec3,
+                       axes: [Vec3; 3]| {
+            let rel = pos.sub(eye);
+            if rel.dot(cam.forward) + radius * 3. < near {
+                return;
+            }
+            self.commands.push((pipeline, id));
+            let start = self.bytes.len();
+            let row = |v: Vec3, w| [v.x, v.y, v.z, w];
+            for block in [
+                [1.66 / aspect, 0., 0., 0.],
+                [0., 1.66, 0., 0.],
+                [0., 0., k, 1.],
+                [0., 0., -near * k, 0.],
+                row(cam.right, time),
+                row(cam.up, spin),
+                row(cam.forward, kind),
+                row(rel, radius),
+                row(light, 0.),
+                row(tint, 0.),
+                row(axes[0], 0.),
+                row(axes[1], 0.),
+                row(axes[2], 0.),
+            ] {
+                for f in block {
+                    self.bytes.extend_from_slice(&(f as f32).to_le_bytes());
+                }
+            }
+            self.bytes.resize(start + SLOT as usize, 0);
+        };
+        for b in &sys.bodies {
+            if !matches!(b.kind, BodyKind::Planet | BodyKind::Moon | BodyKind::Star) {
+                continue;
+            }
+            let sun = b.kind == BodyKind::Star;
+            let kind = if sun {
+                20
+            } else {
+                include_str!("../assets/types.txt")
+                    .lines()
+                    .position(|t| t == b.planet_type)
+                    .unwrap_or(19)
+            };
+            let light = star
+                .filter(|_| !sun)
+                .map_or(sys.sun_dir, |s| s.pos.sub(b.pos).norm());
+            let rgb = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(0xffdca8);
+            let channel = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
+            add(
+                0,
+                "sphere",
+                b.pos,
+                b.radius,
+                time * if sun { 0.02 } else { 0.045 },
+                kind as f64,
+                light,
+                Vec3::new(channel(16), channel(8), channel(0)),
+                identity,
+            );
+        }
+        for st in &sys.stations {
+            use StationKind::*;
+            let (name, rate) = match st.kind {
+                TradeHub => ("hub", 0.1),
+                Research => ("research", 0.1),
+                Outpost => ("outpost", 0.1),
+                MiningPost => ("mining", 0.04),
+                Refinery => ("refinery", 0.1),
+                Shipyard => ("shipyard", 0.),
+            };
+            add(
+                1,
+                name,
+                st.pos,
+                st.radius * 1.18,
+                time * rate,
+                0.,
+                sys.sun_dir,
+                zero,
+                identity,
+            );
+        }
+        if let Some(orbit) = &self.orbit {
+            let id = pilot.ship.spec().id;
+            let scale = match id {
+                "yuk_gemisi" => 16.,
+                "kesif" => 15.5,
+                "madenci" => 14.5,
+                _ => 12.5,
+            };
+            let b = pilot.basis;
+            let (s, c) = orbit.bank.sin_cos();
+            let right = b.right.scale(c).add(b.up.scale(s));
+            let up = b.up.scale(c).sub(b.right.scale(s));
+            let pos = pilot.pos.add(up.scale((time * 2.2).sin() * 0.28));
+            add(
+                2,
+                id,
+                pos,
+                scale,
+                0.,
+                0.,
+                sys.sun_dir,
+                zero,
+                [right, up, b.forward],
+            );
+        }
+        let mut ship = |id, pos, scale, dir: Vec3| {
+            let f = if dir.len() < 0.001 {
+                z.scale(-1.)
+            } else {
+                dir.norm()
+            };
+            let r = if f.y.abs() > 0.95 { x } else { y }.cross(f).norm();
+            add(
+                2,
+                id,
+                pos,
+                scale,
+                0.,
+                0.,
+                sys.sun_dir,
+                zero,
+                [r, f.cross(r), f],
+            );
+        };
+        for n in sim.economy.npcs.iter().filter(|n| n.system_id == sys.id) {
+            ship("yuk_gemisi", n.pos, 20., n.target_pos.sub(n.pos));
+        }
+        for r in sim
+            .raiders
+            .iter()
+            .filter(|r| r.system_id == sys.id && r.respawn_timer <= 0.)
+        {
+            ship("kragor", r.pos, 26., r.dir);
+        }
+        for p in sim
+            .remote_players
+            .iter()
+            .filter(|p| p.system_id == sys.id && p.docked_station_id.is_none())
+        {
+            let name = p.ship_name.to_lowercase();
+            let (id, scale) = if ["kervan", "caravan", "yük", "yuk", "freighter"]
+                .iter()
+                .any(|s| name.contains(s))
+            {
+                ("yuk_gemisi", 20.)
+            } else if ["kazıcı", "driller", "madenci", "mining"]
+                .iter()
+                .any(|s| name.contains(s))
+            {
+                ("madenci", 17.5)
+            } else if ["ufuk", "horizon", "keşif", "kesif", "explorer"]
+                .iter()
+                .any(|s| name.contains(s))
+            {
+                ("kesif", 19.)
+            } else {
+                ("mekik", 16.)
+            };
+            ship(id, p.pos, scale, z);
+        }
+        for (i, a) in sys
+            .asteroids
+            .iter()
+            .filter(|a| a.pos.dist(pilot.pos) <= 15000.)
+            .enumerate()
+        {
+            let (s, c) = (a.rot_phase + time * 0.14).sin_cos();
+            let (st, ct) = (((i % 5) as f64 - 2.) * 0.28).sin_cos();
+            add(
+                2,
+                ["rock0", "rock1", "rock2"][i % 3],
+                a.pos,
+                a.radius,
+                0.,
+                0.,
+                sys.sun_dir,
+                zero,
+                [
+                    Vec3::new(c, 0., -s),
+                    Vec3::new(s * st, ct, c * st),
+                    Vec3::new(s * ct, -st, c * ct),
+                ],
+            );
+        }
+        for b in sys.bodies.iter().filter(|b| b.has_rings) {
+            let tint = if b.id == "mavi_dev" {
+                Vec3::new(0.68, 0.84, 0.98)
+            } else {
+                Vec3::new(0.86, 0.90, 0.94)
+            };
+            add(
+                3,
+                "ring",
+                b.pos,
+                b.radius,
+                0.,
+                0.,
+                sys.sun_dir,
+                tint,
+                identity,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yorunge_core::math::Basis;
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn render_world() {
+        let instance = Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+        let config = SurfaceConfiguration {
+            width: 1280,
+            height: 720,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            present_mode: PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: CompositeAlphaMode::Auto,
+            view_formats: vec![],
+        };
+        let mut world = World::new(&d, &q, &config);
+        let size = Extent3d {
+            width: 1280,
+            height: 720,
+            depth_or_array_layers: 1,
+        };
+        let target = d.create_texture(&TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: config.format,
+            usage: config.usage,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let read = d.create_buffer(&BufferDescriptor {
+            label: None,
+            size: 1280 * 720 * 4,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut sim = Simulation::new();
+        let mut render = |sim: &Simulation, name: &str| {
+            world.orbit = (name == "external").then(Default::default);
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::BLACK),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            if name != "transit" {
+                world.draw(&d, &q, &mut enc, &view, sim, 1280. / 720.);
+            }
+            if matches!(
+                name,
+                "cockpit"
+                    | "navigation"
+                    | "missions"
+                    | "ships"
+                    | "trade"
+                    | "services"
+                    | "stars"
+                    | "account"
+                    | "comms"
+                    | "discovery"
+                    | "opening"
+                    | "entry"
+                    | "landing"
+                    | "hangar"
+                    | "unlocked"
+                    | "combat"
+                    | "transit"
+                    | "boost"
+                    | "offscreen"
+                    | "charging"
+                    | "arrival"
+            ) {
+                crate::cockpit::render_test(&d, &q, &mut enc, &view, name);
+            }
+            enc.copy_texture_to_buffer(
+                target.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(1280 * 4),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            q.submit([enc.finish()]);
+            read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+            d.poll(Maintain::Wait);
+            let rgb: Vec<u8> = read
+                .slice(..)
+                .get_mapped_range()
+                .chunks_exact(4)
+                .flat_map(|p| p[..3].iter().copied())
+                .collect();
+            read.unmap();
+            assert!(rgb.iter().filter(|&&v| v > 15).count() > 1000, "{name}");
+            if let Ok(dir) = std::env::var("WARPBOUND_FRAMES") {
+                let mut ppm = b"P6\n1280 720\n255\n".to_vec();
+                ppm.extend_from_slice(&rgb);
+                std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), ppm)
+                    .unwrap();
+            }
+            rgb
+        };
+        render(&sim, "hub");
+        render(&sim, "cockpit");
+        render(&sim, "navigation");
+        for n in [
+            "missions",
+            "ships",
+            "trade",
+            "services",
+            "stars",
+            "account",
+            "comms",
+            "discovery",
+            "opening",
+            "entry",
+            "landing",
+            "hangar",
+            "unlocked",
+        ] {
+            render(&sim, n);
+        }
+        for name in [
+            "combat",
+            "transit",
+            "boost",
+            "offscreen",
+            "charging",
+            "arrival",
+        ] {
+            render(&sim, name);
+        }
+        render(&sim, "external");
+        for system in sim.universe.systems.clone() {
+            sim.pilot.system_id = system.id.clone();
+            for body in system
+                .bodies
+                .iter()
+                .filter(|b| matches!(b.kind, BodyKind::Planet | BodyKind::Star | BodyKind::Moon))
+            {
+                sim.pilot.pos = body.pos.sub(Vec3::new(0., 0., body.radius * 5.));
+                sim.pilot.basis = Basis::identity();
+                render(&sim, &body.id);
+            }
+        }
+        // A station behind an opaque star must not change any pixels.
+        let sys = &mut sim.universe.systems[0];
+        sim.pilot.system_id = sys.id.clone();
+        sys.bodies.truncate(1);
+        sys.stations.truncate(1);
+        sys.stations[0].pos = sys.bodies[0].pos.add(Vec3::new(0., 0., 10000.));
+        sim.pilot.pos = sys.bodies[0].pos.sub(Vec3::new(0., 0., 18000.));
+        let hidden = render(&sim, "occluded");
+        sim.universe.systems[0].stations.clear();
+        assert!(hidden == render(&sim, "clear"));
+    }
+}

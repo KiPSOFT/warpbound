@@ -1,0 +1,517 @@
+use super::*;
+use std::f32::consts::PI;
+use yorunge_core::{math::Vec3, universe::BodyKind};
+
+fn line(p: &Painter, a: Pos2, b: Pos2, width: f32, c: Color32) {
+    p.line_segment([a, b], Stroke::new(width, c));
+}
+fn glow(p: &Painter, at: Pos2, r: f32, color: Color32) {
+    for i in 1..=15 {
+        p.circle_filled(at, r * i as f32 / 15., color.gamma_multiply(0.025));
+    }
+}
+fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, label: &str, number: String, color: Color32) {
+    p.circle_filled(c, 46. * k, Color32::BLACK);
+    p.circle_stroke(c, 44. * k, Stroke::new(2. * k, DIM.gamma_multiply(0.55)));
+    p.circle_stroke(c, 32. * k, Stroke::new(k, color.gamma_multiply(0.45)));
+    for i in 0..22 {
+        let f = i as f32 / 22.;
+        let dir = Vec2::angled(PI * (0.78 + 1.44 * f));
+        let tint = if f < ratio {
+            color
+        } else {
+            color.gamma_multiply(0.15)
+        };
+        line(p, c + dir * 35. * k, c + dir * 41. * k, 5. * k, tint);
+    }
+    text(p, c - vec2(0., 3. * k), number, 20. * k, WHITE);
+    text(p, c + vec2(0., 16. * k), label, 10. * k, color);
+}
+fn bezel(p: &Painter, r: Rect, k: f32) {
+    p.rect_filled(r, 8., Color32::from_rgb(32, 41, 53));
+    p.rect_stroke(
+        r,
+        8.,
+        Stroke::new(1_f32, DIM.gamma_multiply(0.6)),
+        StrokeKind::Inside,
+    );
+    p.rect_filled(r.shrink(4. * k), 6., Color32::BLACK);
+    let inner = r.shrink(9. * k);
+    p.rect_filled(inner, 4., DARK);
+    for i in 1..15 {
+        let x = inner.left() + inner.width() * i as f32 / 15.;
+        line(
+            p,
+            pos2(x, inner.top()),
+            pos2(x, inner.bottom()),
+            1.,
+            CYAN.gamma_multiply(0.05),
+        );
+    }
+    for i in 0..6 {
+        let x = r.center().x + (i as f32 - 2.5) * 32. * k;
+        p.rect_filled(
+            Rect::from_center_size(pos2(x, r.bottom() - 5. * k), vec2(23., 6.) * k),
+            2.,
+            Color32::from_rgb(53, 64, 77),
+        );
+    }
+}
+impl Interface {
+    pub(super) fn paint(
+        &mut self,
+        p: &Painter,
+        r: Rect,
+        s: &Simulation,
+        orbit: Option<&Orbit>,
+        hover: (f64, f64),
+    ) -> f32 {
+        let a = &s.pilot;
+        let (eye, cam) = orbit.map_or((a.pos, a.basis), |o| o.camera(a));
+        let center = r.center();
+        let screen = |pos: Vec3| {
+            let v = cam.world_to_local(pos.sub(eye));
+            (v.z > 2.5)
+                .then(|| center + vec2(v.x as f32, -v.y as f32) * (r.height() * 0.83 / v.z as f32))
+        };
+        let Some(sys) = s.universe.system(&a.system_id) else {
+            return 0.;
+        };
+        let k = (r.width() / 1048.).min(r.height() / 680.).clamp(0.32, 1.);
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+        let target = a.target_id.as_deref().unwrap_or("");
+        let mark = |id: &str, name: &str, pos: Vec3| {
+            let selected = a.target_id.as_deref() == Some(id);
+
+            let Some(at) = screen(pos) else { return };
+            if !r.contains(at) {
+                return;
+            }
+            let dist = pos.dist(eye);
+            if !selected && dist > 16000. {
+                return;
+            }
+            let ray = pos.sub(eye).norm();
+            if sys.bodies.iter().any(|b| {
+                let d = b.pos.sub(eye).dot(ray);
+                b.id != id && d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+            }) {
+                return;
+            }
+            let color = if selected {
+                GOLD
+            } else {
+                CYAN.gamma_multiply(0.8)
+            };
+            for x in [-1., 1.] {
+                for y in [-1., 1.] {
+                    let corner = at + vec2(x, y) * 16.;
+                    line(p, corner, corner - vec2(x * 7., 0.), 1.5, color);
+                    line(p, corner, corner - vec2(0., y * 7.), 1.5, color);
+                }
+            }
+            text(
+                p,
+                at + vec2(0., 29.),
+                format!(
+                    "{} · {:.2} km",
+                    english::name(self.en, id, name),
+                    dist / 1000.
+                ),
+                12.,
+                color,
+            );
+        };
+        let transit = a.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit;
+        if !transit && !self.docked {
+            for st in &sys.stations {
+                mark(&st.id, &st.name, st.pos);
+            }
+            for b in &sys.bodies {
+                if b.kind == BodyKind::Star {
+                    if let Some(at) = screen(b.pos) {
+                        let radius = (r.height() * 0.83 * b.radius as f32 / b.pos.dist(eye) as f32
+                            * 1.65)
+                            .min(r.height() * 0.44);
+                        glow(p, at, radius, GOLD);
+                    }
+                }
+                if a.target_id.as_deref() == Some(&b.id) {
+                    mark(&b.id, &b.name, b.pos);
+                }
+            }
+            effects::targets(
+                p,
+                r,
+                s,
+                eye,
+                cam,
+                if orbit.is_some() { 0. } else { 172. * k },
+            );
+        }
+        let boost = (s.input.boost && s.input.thrust_fwd > 0.)
+            || a.autopilot.as_ref().is_some_and(|ap| ap.turbo);
+        let warp = a.warp_intensity as f32;
+        if let Some(start) = self.entry {
+            let t = ((p.ctx().input(|i| i.time) - start) / approach::DURATION).clamp(0., 1.) as f32;
+            approach::draw(p, r, self.hangar.id(), self.metal.id(), t);
+        } else if self.docked {
+            p.image(self.hangar.id(), r, uv, WHITE);
+        } else {
+            effects::warp(p, r, s, boost, self.en);
+        }
+        if orbit.is_some() {
+            return 0.;
+        }
+        self.sway += (vec2(-hover.0 as f32 * 10., hover.1 as f32 * 7.) - self.sway) * 0.09;
+        p.image(
+            self.canopy.id(),
+            r.expand(16.).translate(self.sway),
+            uv,
+            Color32::WHITE,
+        );
+        let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 172. * k), r.max);
+        p.image(
+            self.metal.id(),
+            bar,
+            Rect::from_min_max(pos2(0., 0.38), pos2(1., 0.62)),
+            Color32::from_gray(110),
+        );
+        line(p, bar.left_top(), bar.right_top(), 2., DIM);
+        let base = bar.center();
+        let pos = |x, y| base + vec2(x, y) * k;
+        let label = |x, y, t: String, size, c| text(p, pos(x, y), t, size * k, c);
+        let cyan = if boost { GOLD } else { CYAN };
+        for x in [-318., 318., 0.] {
+            bezel(
+                p,
+                Rect::from_center_size(
+                    pos(x, 0.),
+                    vec2(if x == 0. { 236. } else { 380. }, 154.) * k,
+                ),
+                k,
+            );
+        }
+        let speed = a.vel.len();
+        let spec = a.ship.spec();
+        let fuel = (a.fuel / a.ship.max_fuel()) as f32;
+        let name = sys
+            .stations
+            .iter()
+            .find(|st| st.id == target)
+            .map(|st| st.name.as_str())
+            .or_else(|| {
+                sys.bodies
+                    .iter()
+                    .find(|b| b.id == target)
+                    .map(|b| b.name.as_str())
+            })
+            .unwrap_or("—");
+        label(
+            -418.,
+            -55.,
+            tr(self.en, "İMPULS VE KÖPRÜ KONTROLÜ", "IMPULSE & FLIGHT").into(),
+            10.,
+            CYAN,
+        );
+        label(
+            -230.,
+            -55.,
+            english::name(self.en, target, name).into(),
+            10.,
+            GOLD,
+        );
+        dial(
+            p,
+            pos(-434., 9.),
+            k,
+            (speed / spec.max_speed) as f32,
+            "m/s",
+            format!("{speed:.0}"),
+            cyan,
+        );
+        let throttle = s.input.thrust_fwd;
+        for i in 0..13 {
+            let on = (i as f64 / 13.) < throttle.abs();
+            p.rect_filled(
+                Rect::from_center_size(pos(-333., 34. - 5. * i as f32), vec2(36., 3.) * k),
+                1.,
+                if on { cyan } else { DIM.gamma_multiply(0.25) },
+            );
+        }
+        label(-333., 47., format!("{:+.0}%", throttle * 100.), 10., WHITE);
+        let horizon = pos(-220., 9.);
+        p.circle_filled(horizon, 43. * k, Color32::from_rgb(13, 47, 70));
+        let roll = (a.basis.right.y.atan2(a.basis.up.y)) as f32;
+        let right = Vec2::angled(roll);
+        let down = vec2(-right.y, right.x);
+        let pitch = a.basis.pitch_deg() as f32;
+        let mut ground = vec![];
+        let d = (pitch / 55.).clamp(-0.999, 0.999).asin();
+        for i in 0..=40 {
+            let t = d + (PI - 2. * d) * i as f32 / 40.;
+            ground.push(horizon + (right * t.cos() + down * t.sin()) * 43. * k);
+        }
+        p.add(Shape::convex_polygon(
+            ground,
+            Color32::from_rgb(86, 53, 36),
+            Stroke::new(k, DIM),
+        ));
+        for i in -2..=2 {
+            let c = horizon + down * i as f32 * 9. * k;
+            line(p, c - right * 10. * k, c + right * 10. * k, k, WHITE);
+        }
+        for sign in [-1., 1.] {
+            line(
+                p,
+                horizon + vec2(sign * 16., 0.) * k,
+                horizon + vec2(sign * 5., 0.) * k,
+                2. * k,
+                GOLD,
+            );
+            line(
+                p,
+                horizon + vec2(sign * 5., 0.) * k,
+                horizon + vec2(0., 4.) * k,
+                2. * k,
+                GOLD,
+            );
+        }
+        label(
+            -220.,
+            -28.,
+            format!("{:03.0}°", a.basis.heading_deg()),
+            11.,
+            CYAN,
+        );
+        label(-220., 46., format!("{pitch:+.0}°"), 11., WHITE);
+        let lamps = [
+            ("FLY", !self.docked && a.autopilot.is_none()),
+            ("AUTO", a.autopilot.is_some()),
+            ("WARP", warp > 0.),
+            ("BST", boost),
+            ("MINE", a.mining_active),
+            ("SCAN", a.scan_active),
+            (
+                "DOCK",
+                self.docked || self.snapshot["can_dock_station"].is_string(),
+            ),
+            ("FUEL", true), // Web annunciator stays lit.
+        ];
+        for (i, (name, on)) in lamps.into_iter().enumerate() {
+            let x = ((i % 4) as f32 - 1.5) * 54.;
+            let y = -56. + (i / 4) as f32 * 21.;
+            let tile = Rect::from_center_size(pos(x, y), vec2(51., 17.) * k);
+            if on {
+                for i in 1..=8 {
+                    p.rect_filled(
+                        tile.expand(i as f32 * k),
+                        4.,
+                        Color32::from_rgba_unmultiplied(255, 34, 34, 13),
+                    );
+                }
+            }
+            p.rect(
+                tile,
+                2.,
+                if on {
+                    Color32::from_rgb(209, 31, 39)
+                } else {
+                    Color32::from_rgb(28, 19, 23)
+                },
+                Stroke::new(
+                    k,
+                    if on {
+                        Color32::from_rgb(255, 181, 163)
+                    } else {
+                        Color32::from_rgb(64, 39, 44)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            label(
+                x,
+                y,
+                name.into(),
+                10.,
+                if on {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(113, 73, 78)
+                },
+            );
+        }
+        let radar = pos(0., 14.);
+        for f in [0.35, 0.68, 1.] {
+            p.add(Shape::ellipse_stroke(
+                radar,
+                vec2(94., 30.) * k * f,
+                Stroke::new(1_f32, GOLD.gamma_multiply(0.45)),
+            ));
+        }
+        for x in [-55., 55.] {
+            line(p, radar, pos(x, -16.), 1., CYAN.gamma_multiply(0.5));
+        }
+        let blip = |point: Vec3, c| {
+            let v = a.basis.world_to_local(point.sub(a.pos));
+            if v.len() > 15000. {
+                return;
+            }
+            let base = radar + vec2(v.x as f32 * 90., -v.z as f32 * 29.) * (k / 15000.);
+            let end = base - vec2(0., v.y as f32 * 28. * k / 15000.);
+            line(p, base, end, 1., c);
+            p.circle_filled(end, 2.6 * k, c);
+        };
+        for st in &sys.stations {
+            blip(st.pos, GOLD);
+        }
+        for b in &sys.bodies {
+            blip(b.pos, DIM);
+        }
+        for n in &s.economy.npcs {
+            if n.system_id == sys.id {
+                blip(n.pos, CYAN);
+            }
+        }
+        for n in &s.raiders {
+            if n.system_id == sys.id && n.respawn_timer <= 0. {
+                blip(n.pos, RED);
+            }
+        }
+        p.circle_filled(radar, 2. * k, WHITE);
+        label(
+            0.,
+            55.,
+            tr(
+                self.en,
+                "ALT-UZAY SENSÖR DİZİSİ · 15 KM",
+                "SUBSPACE ARRAY · 15 KM",
+            )
+            .into(),
+            10.,
+            GOLD,
+        );
+        let left = |x, y, t: &str, c| {
+            p.text(
+                pos(x, y),
+                Align2::LEFT_CENTER,
+                t,
+                FontId::monospace(10. * k),
+                c,
+            );
+        };
+        let right = |x, y, t: &str, c| {
+            p.text(
+                pos(x, y),
+                Align2::RIGHT_CENTER,
+                t,
+                FontId::monospace(10. * k),
+                c,
+            );
+        };
+        let ship = english::name(self.en, spec.id, spec.name);
+        let short = ship.split(" (").next().unwrap_or(&ship);
+        let credits = nav::services::money(a.credits);
+        let cargo = format!("{}/{}t", a.cargo_used(), a.ship.cargo_capacity());
+        let range = format!("{:.1} {}", a.ship.warp_range(), tr(self.en, "IY", "LY"));
+        left(146., -54., short, CYAN);
+        right(
+            411.,
+            -54.,
+            &format!(
+                "{:.0}% · {} · {}",
+                100. * a.hull / a.ship.max_hull(),
+                cargo,
+                range
+            ),
+            WHITE,
+        );
+        right(490., -54., &credits, GOLD);
+        line(
+            p,
+            pos(145., -43.),
+            pos(491., -43.),
+            k,
+            CYAN.gamma_multiply(0.3),
+        );
+        dial(
+            p,
+            pos(202., 11.),
+            k,
+            fuel,
+            "",
+            format!("{:.0}%", fuel * 100.),
+            if fuel < 0.22 { RED } else { GOLD },
+        );
+        label(
+            202.,
+            22.,
+            format!("{:.0}/{:.0}", a.fuel, a.ship.max_fuel()),
+            9.,
+            GOLD,
+        );
+        label(202., 36., tr(self.en, "YAKIT", "FUEL").into(), 9., GOLD);
+        left(
+            271.,
+            -29.,
+            tr(self.en, "AMBAR MATRİSİ", "CARGO MATRIX"),
+            DIM,
+        );
+        right(490., -29., &cargo, CYAN);
+        for i in 0..12 {
+            let lit = i * a.ship.cargo_capacity() < 12 * a.cargo_used();
+            p.rect_filled(
+                Rect::from_center_size(pos(279. + i as f32 * 18.5, -15.), vec2(15., 11.) * k),
+                1.,
+                if lit {
+                    GOLD
+                } else {
+                    Color32::from_rgb(19, 48, 68)
+                },
+            );
+        }
+        left(271., 0., tr(self.en, "WARP ÇEKİRDEĞİ", "WARP CORE"), DIM);
+        right(490., 0., &range, CYAN);
+        for y in [18., 49.] {
+            p.rect(
+                Rect::from_center_size(pos(381., y), vec2(220., 21.) * k),
+                1.,
+                Color32::from_rgb(4, 14, 23),
+                Stroke::new(
+                    k,
+                    if y > 40. {
+                        GOLD.gamma_multiply(0.35)
+                    } else {
+                        CYAN.gamma_multiply(0.3)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+        }
+        let trace = (0..216)
+            .map(|i| {
+                let x = i as f32;
+                pos(
+                    273. + x,
+                    18. + (x * 0.078 + s.time_sec as f32 * 4.).sin()
+                        * (3. + warp * 5.)
+                        * (0.65 + 0.35 * (x * 0.024).sin()),
+                )
+            })
+            .collect();
+        p.add(Shape::line(
+            trace,
+            Stroke::new(1.5 * k, Color32::from_rgb(76, 183, 235)),
+        ));
+        p.circle_filled(pos(280., 49.), 3. * k, Color32::LIGHT_GREEN);
+        left(290., 49., "LATINUM", DIM);
+        p.text(
+            pos(484., 49.),
+            Align2::RIGHT_CENTER,
+            credits,
+            FontId::monospace(13. * k),
+            GOLD,
+        );
+        172. * k
+    }
+}

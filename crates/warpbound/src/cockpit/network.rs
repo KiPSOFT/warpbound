@@ -1,0 +1,505 @@
+use super::*;
+use std::{
+    collections::VecDeque,
+    sync::mpsc::{self, Receiver},
+    time::Duration,
+};
+use yorunge_core::economy::Commodity;
+
+pub const LIVE: &str = "https://warpbound.newkipsoftware.workers.dev";
+
+pub fn server() -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(url) = std::env::var("WARPBOUND_SERVER") {
+        return url.trim_end_matches('/').to_owned();
+    }
+    LIVE.into()
+}
+
+type Reply = Result<Value, String>;
+fn request(path: &'static str, body: Value) -> Receiver<Reply> {
+    let (tx, rx) = mpsc::channel();
+    let timeout = Duration::from_secs(10);
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(move || {
+        let base = server();
+        let result = reqwest::blocking::Client::builder()
+            .timeout(timeout)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .and_then(|c| {
+                let response = c.post(format!("{base}/api/{path}")).json(&body).send()?;
+                if response.status() == 401 && path == "sync" {
+                    return Ok(json!({"ok":false,"_unauthorized":true,"error":"Oturum geçersiz"}));
+                }
+                response.json()
+            });
+        let _ = tx.send(result.map_err(|_| "Sunucuya erişilemiyor".into()));
+    });
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        let base = server();
+        let result = async {
+            let response = reqwest::Client::new()
+                .post(format!("{base}/api/{path}"))
+                .timeout(timeout)
+                .json(&body)
+                .send()
+                .await?;
+            if response.status() == 401 && path == "sync" {
+                return Ok(json!({"ok":false,"_unauthorized":true,"error":"Oturum geçersiz"}));
+            }
+            response.json::<Value>().await
+        }
+        .await;
+        let _ = tx.send(result.map_err(|_| "Sunucuya erişilemiyor".into()));
+    });
+    rx
+}
+#[derive(Default)]
+pub(super) struct Network {
+    pub email: String,
+    pub password: String,
+    pub name: String,
+    pub target: String,
+    pub messages: [String; 2],
+    pub data: Value,
+    token: String,
+    pub auth: bool,
+    pub login: bool,
+    pub persistent: bool,
+    pub initialized: bool,
+    pub storage_error: bool,
+    pub connected: bool,
+    guest: Option<(String, String)>,
+    save_at: f64,
+
+    backup: Option<Box<Simulation>>,
+    pending: Option<(&'static str, Receiver<Reply>)>,
+    queue: VecDeque<(&'static str, Value)>,
+    next: f64,
+    ore: u32,
+    scan: Option<String>,
+}
+impl Network {
+    pub fn boot(&mut self, s: &mut Simulation) {
+        if !self.persistent || self.initialized {
+            return;
+        }
+        self.initialized = true;
+        self.guest = storage::guest();
+        if let Some(raw) = storage::read(storage::SAVE) {
+            if !serde_json::from_str(&raw).is_ok_and(|v| storage::restore(s, &v)) {
+                self.storage_error = true;
+            }
+        }
+        if let Some(token) = storage::read(storage::TOKEN).filter(|s| !s.is_empty()) {
+            self.token = token;
+            self.email = storage::read(storage::EMAIL).unwrap_or_default();
+            self.pending = Some((
+                "resume",
+                request("sync", json!({"token":self.token,"initial":true})),
+            ));
+        }
+    }
+    pub fn save(&mut self, s: &Simulation) {
+        if !self.initialized
+            || self.online()
+            || self.storage_error
+            || self.pending.as_ref().is_some_and(|(p, _)| *p == "resume")
+        {
+            return;
+        }
+        self.save_at = s.time_sec + 1.5;
+        self.storage_error = !storage::snapshot(s)
+            .is_some_and(|v| storage::write(storage::SAVE, Some(&v.to_string())));
+    }
+    pub fn can_chat(&self) -> bool {
+        self.online() || self.data["remote_players"].is_array()
+    }
+    pub fn online(&self) -> bool {
+        self.backup.is_some()
+    }
+    pub fn sending(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(path, _)| path.starts_with("chat/"))
+            || !self.queue.is_empty()
+    }
+    pub fn busy(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|(p, _)| *p != "guest_sync")
+            || !self.queue.is_empty()
+    }
+    pub fn route(&mut self, s: &mut Simulation, mut cmd: Value) -> bool {
+        let path = match cmd["cmd"].as_str().unwrap_or_default() {
+            "login" | "register" => {
+                if self.busy() || self.online() {
+                    return true;
+                }
+                let path = if cmd["cmd"] == "login" {
+                    "login"
+                } else {
+                    "register"
+                };
+                self.save(s);
+                let mut body = json!({"email":self.email.trim(),"password":std::mem::take(&mut self.password),"pilot_name":self.name.trim()});
+                if path == "register" {
+                    let Some(save) = storage::snapshot(s) else {
+                        return true;
+                    };
+                    body["guest_save"] = save;
+                }
+                self.pending = Some((path, request(path, body)));
+                return true;
+            }
+            "logout" => {
+                if let Some(local) = self.backup.take() {
+                    *s = *local;
+                }
+                if self.persistent {
+                    for k in [storage::TOKEN, storage::PILOT, storage::EMAIL] {
+                        storage::write(k, None);
+                    }
+                }
+                *self = Self {
+                    persistent: self.persistent,
+                    initialized: self.initialized,
+                    guest: self.guest.take(),
+                    storage_error: self.storage_error,
+                    ..Self::default()
+                };
+                return true;
+            }
+            "account" => {
+                self.auth = true;
+                self.login = false;
+                return true;
+            }
+            _ if !self.online() && !matches!(cmd["cmd"].as_str(), Some("station" | "direct")) => {
+                return false
+            }
+            "station" => "chat/station",
+            "direct" => "chat/direct",
+            "dock" => {
+                let p = s.pilot.pos;
+                cmd["pos"] = json!([p.x, p.y, p.z]);
+                "action"
+            }
+            "undock"
+            | "refuel"
+            | "repair_hull"
+            | "emergency_refuel"
+            | "start_autopilot"
+            | "cancel_autopilot"
+            | "toggle_autopilot_turbo"
+            | "accept_mission"
+            | "deliver_mission"
+            | "buy_commodity"
+            | "sell_commodity"
+            | "buy_upgrade"
+            | "buy_ship"
+            | "complete_scan"
+            | "deliver_discoveries"
+            | "mine_ore"
+            | "claim_bounty" => "action",
+            _ => return false,
+        };
+        self.queue.push_back((path, cmd));
+        true
+    }
+    pub fn tick(&mut self, s: &mut Simulation) -> Option<Reply> {
+        if !self.online() && self.initialized && s.time_sec >= self.save_at {
+            self.save(s);
+        }
+        if self.online() {
+            let ore = s.pilot.cargo_qty(Commodity::Cevher);
+            if ore > self.ore {
+                self.queue
+                    .push_back(("action", json!({"cmd":"mine_ore","amount":ore-self.ore})));
+            }
+            self.ore = ore;
+            if let Some(id) = self.scan.take() {
+                if !s.pilot.scan_active && s.pilot.exploration.scanned_bodies.contains(&id) {
+                    self.queue
+                        .push_back(("action", json!({"cmd":"complete_scan","body_id":id})));
+                }
+            }
+            self.scan = s.pilot.scan_target_id.clone();
+            for (id, name, reward) in s.pilot.pending_bounties.drain(..) {
+                self.queue.push_back((
+                    "action",
+                    json!({"cmd":"claim_bounty","raider_id":id,"raider_name":name,"bounty":reward}),
+                ));
+            }
+        }
+        if let Some((path, rx)) = &self.pending {
+            let path = *path;
+            let reply = match rx.try_recv() {
+                Ok(v) => v,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(_) => Err("Bağlantı kesildi".into()),
+            };
+            self.pending = None;
+            self.next = s.time_sec + 1.5;
+            self.connected = reply.is_ok();
+            let mut data = match reply {
+                Ok(v) if v["ok"] == true => v,
+                Ok(v) => {
+                    let msg = v["error"].as_str().unwrap_or("İşlem başarısız");
+                    if matches!(path, "resume" | "sync")
+                        && (v["_unauthorized"] == true || msg.contains("Oturum geçersiz"))
+                    {
+                        self.route(s, json!({"cmd":"logout"}));
+                    }
+                    return Some(Err(msg.into()));
+                }
+                Err(e) => {
+                    self.next += 5.;
+                    if path == "guest_sync" {
+                        self.data = Value::Null;
+                        return None;
+                    }
+                    return Some(Err(e));
+                }
+            };
+            if path == "guest_sync" {
+                s.handle_command_json(
+                    &json!({"cmd":"sync_from_server","remote_players":data["remote_players"]})
+                        .to_string(),
+                );
+                self.data = data;
+                return None;
+            }
+            if path == "resume" {
+                data = json!({"sync":data,"token":self.token,"email":self.email});
+            }
+            if matches!(path, "login" | "register" | "resume") {
+                let token = data["token"].as_str().filter(|t| !t.is_empty())?;
+                if data["sync"]["ok"] != true {
+                    return Some(Err("Eksik oturum verisi".into()));
+                }
+                self.token = token.into();
+                self.backup = Some(Box::new(std::mem::replace(s, Simulation::new())));
+                self.auth = false;
+                self.email = data["email"].as_str().unwrap_or(&self.email).to_owned();
+                self.name = data["sync"]["pilot"]["pilot_name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into();
+                if self.persistent {
+                    let ok = storage::write(storage::TOKEN, Some(&self.token))
+                        && storage::write(storage::PILOT, Some(&self.name))
+                        && storage::write(storage::EMAIL, Some(&self.email));
+                    self.storage_error |= !ok;
+                    if path == "register"
+                        && data["migrated"] == true
+                        && ok
+                        && storage::write(storage::SAVE, None)
+                    {
+                        self.backup = Some(Box::new(Simulation::new()));
+                    }
+                }
+                self.next = 1.5;
+            }
+            let mut sync = if path == "sync" {
+                data.take()
+            } else {
+                data["sync"].take()
+            };
+            if sync["ok"] == true {
+                sync["cmd"] = json!("sync_from_server");
+                // Avoid rebuilding unchanged Universea systems and asteroid fields on every poll.
+                let mut update = sync.clone();
+                for field in ["dynamic_systems", "dynamic_stations"] {
+                    if self.data[field] == sync[field] {
+                        update.as_object_mut().unwrap().remove(field);
+                    }
+                }
+                s.handle_command_json(&update.to_string());
+                self.ore = s.pilot.cargo_qty(Commodity::Cevher);
+                self.data = sync;
+            }
+            if path.starts_with("chat/") {
+                self.next = 0.;
+                self.messages[(path == "chat/direct") as usize].clear();
+            }
+            return Some(Ok(data["message"].take()));
+        }
+        if !self.online() {
+            if let Some((id, secret)) = &self.guest {
+                if let Some((path, mut body)) = self.queue.pop_front() {
+                    body["guest_id"] = json!(id);
+                    body["guest_secret"] = json!(secret);
+                    self.pending = Some((path, request(path, body)));
+                } else if s.time_sec >= self.next {
+                    let p = &s.pilot;
+                    self.pending = Some((
+                        "guest_sync",
+                        request(
+                            "guest_sync",
+                            json!({"guest_id":id,"guest_secret":secret,"pos":[p.pos.x,p.pos.y,p.pos.z],"system_id":p.system_id,"ship_name":p.ship.spec().name,"docked_station_id":p.docked_station_id}),
+                        ),
+                    ));
+                }
+            }
+        } else {
+            let (path, mut body) = if let Some(job) = self.queue.pop_front() {
+                job
+            } else if s.time_sec >= self.next {
+                let p = &s.pilot;
+                (
+                    "sync",
+                    json!({"pos":[p.pos.x,p.pos.y,p.pos.z],"fuel":p.fuel,"hull":p.hull}),
+                )
+            } else {
+                return None;
+            };
+            body["token"] = json!(self.token);
+            self.pending = Some((path, request(path, body)));
+        }
+        None
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "requires a disposable local yorunge-server and WARPBOUND_SERVER"]
+fn local_session() {
+    let url = std::env::var("WARPBOUND_SERVER").unwrap();
+    assert!(url.starts_with("http://127.0.0.1:"));
+    fn wait(n: &mut Network, s: &mut Simulation) {
+        for _ in 0..500 {
+            if let Some(reply) = n.tick(s) {
+                reply.unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no server response");
+    }
+    let mut n = Network::default();
+    let mut s = Simulation::new();
+    let old = s.pilot.pilot_name.clone();
+    let name = format!("Preview{}", std::process::id());
+    s.pilot.credits = 321;
+    s.pilot.owned_ships.push("madenci".into());
+    s.pilot
+        .ship_locations
+        .insert("madenci".into(), "kusak_rafinerisi".into());
+    s.complete_scan("sinir_anomali").unwrap();
+    n.persistent = true;
+    n.boot(&mut s);
+    n.save(&s);
+    s = Simulation::new();
+    n = Network {
+        persistent: true,
+        ..Default::default()
+    };
+    n.boot(&mut s);
+    assert_eq!(s.pilot.credits, 321);
+    for action in ["register", "login"] {
+        n.name = name.clone();
+        n.email = format!("{name}@example.invalid");
+        n.password = "local-test-only".into();
+        n.route(&mut s, json!({"cmd":action}));
+        wait(&mut n, &mut s);
+        assert_eq!(s.pilot.pilot_name, name);
+        s.time_sec = 3.;
+        wait(&mut n, &mut s);
+        assert_eq!(s.pilot.credits, 321);
+        assert!(s.pilot.owned_ships.iter().any(|id| id == "madenci"));
+        assert_eq!(s.pilot.ship_locations["madenci"], "kusak_rafinerisi");
+        assert!(s
+            .pilot
+            .exploration
+            .pending_data
+            .iter()
+            .any(|v| v.id == "route:sinir_karanlik"));
+        if action == "register" {
+            let mut peer = Network::default();
+            let mut other = Simulation::new();
+            peer.name = format!("Peer{}", std::process::id());
+            peer.email = format!("{}@example.invalid", peer.name);
+            peer.password = "local-test-only".into();
+            peer.route(&mut other, json!({"cmd":"register"}));
+            wait(&mut peer, &mut other);
+            n.route(
+                &mut s,
+                json!({"cmd":"direct","target_pilot":peer.name,"text":"Yörünge testi"}),
+            );
+            wait(&mut n, &mut s);
+            other.time_sec = 4.;
+            wait(&mut peer, &mut other);
+            assert!(peer.data["direct_messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["text"] == "Yörünge testi"));
+            assert!(other.remote_players.iter().any(|v| v.pilot_name == name));
+            let mission = s
+                .economy
+                .board_missions
+                .iter()
+                .find(|m| !m.cargo_provided || m.amount <= s.pilot.cargo_free())
+                .unwrap()
+                .id
+                .clone();
+            n.route(&mut s, json!({"cmd":"accept_mission","id":mission}));
+            wait(&mut n, &mut s);
+            assert!(s.pilot.active_missions.iter().any(|m| m.id == mission));
+        }
+        if action == "register" {
+            assert!(storage::read(storage::SAVE).is_none());
+        }
+        n = Network {
+            persistent: true,
+            ..Default::default()
+        };
+        s = Simulation::new();
+        n.boot(&mut s);
+        wait(&mut n, &mut s);
+        assert!(n.online());
+        assert_eq!(s.pilot.pilot_name, name);
+        n.route(&mut s, json!({"cmd":"logout"}));
+        assert!(storage::read(storage::TOKEN).is_none());
+        assert_eq!(s.pilot.pilot_name, old);
+        if action == "register" {
+            assert_eq!(s.pilot.credits, Simulation::new().pilot.credits);
+            s.pilot.credits = 987;
+        } else {
+            assert_eq!(s.pilot.credits, 987);
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "read-only live service check"]
+fn live_universea() {
+    assert_eq!(server(), LIVE);
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .unwrap();
+    let get = |path: &str| {
+        client
+            .get(format!("{LIVE}/api/{path}"))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .unwrap()
+    };
+    let health = get("health");
+    assert_eq!(health["online"], true);
+    assert_eq!(health["universea"], true);
+    let board = get("pano");
+    assert_eq!(board["ok"], true);
+    assert_eq!(
+        board["stats"]["dynamic_systems_count"],
+        board["dynamic_systems"].as_array().unwrap().len()
+    );
+}

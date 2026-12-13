@@ -1,0 +1,991 @@
+mod account;
+mod approach;
+mod controls;
+mod deck;
+mod effects;
+mod network;
+mod storage;
+#[cfg(target_arch = "wasm32")]
+mod web_paste;
+use controls::button;
+mod english;
+mod nav;
+use crate::orbit::Orbit;
+use egui::*;
+use serde_json::{json, Value};
+use winit::{event::WindowEvent, keyboard::KeyCode, window::Window};
+use yorunge_core::Simulation;
+
+const CYAN: Color32 = Color32::from_rgb(92, 225, 230);
+const GOLD: Color32 = Color32::from_rgb(242, 166, 73);
+const DIM: Color32 = Color32::from_rgb(137, 166, 191);
+const RED: Color32 = Color32::from_rgb(255, 93, 112);
+const DARK: Color32 = Color32::from_rgb(6, 13, 24);
+const WHITE: Color32 = Color32::from_rgb(222, 239, 251);
+fn tr<'a>(en: bool, t: &'a str, e: &'a str) -> &'a str {
+    if en {
+        e
+    } else {
+        t
+    }
+}
+fn text(p: &Painter, at: Pos2, s: impl ToString, size: f32, color: Color32) {
+    p.text(
+        at,
+        Align2::CENTER_CENTER,
+        s.to_string(),
+        FontId::monospace(size),
+        color,
+    );
+}
+fn panel() -> Frame {
+    Frame::new()
+        .fill(Color32::from_black_alpha(220))
+        .inner_margin(7)
+        .corner_radius(7)
+        .stroke(Stroke::new(1_f32, Color32::from_rgb(56, 77, 104)))
+}
+pub struct Cockpit {
+    #[cfg(target_arch = "wasm32")]
+    paste: web_paste::WebPaste,
+    state: egui_winit::State,
+    renderer: egui_wgpu::Renderer,
+    ui: Interface,
+}
+struct Interface {
+    net: network::Network,
+    canopy: TextureHandle,
+    metal: TextureHandle,
+    hangar: TextureHandle,
+    sway: Vec2,
+    en: bool,
+    menu: bool,
+    muted: bool,
+    music_off: bool,
+    action_width: f32,
+    tab: usize,
+    ships: std::collections::HashMap<&'static str, TextureHandle>,
+    snapshot: Value,
+    refresh: f64,
+    toast: String,
+    until: f64,
+    docked: bool,
+    entry: Option<f64>,
+    mouse_blocked: bool,
+    last_hull: Option<f64>,
+    hit_until: f64,
+    hit: String,
+}
+impl Cockpit {
+    pub fn new(window: &Window, d: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        ui.net.persistent = true;
+        Self {
+            ui,
+            #[cfg(target_arch = "wasm32")]
+            paste: web_paste::WebPaste::install(&ctx),
+            state: egui_winit::State::new(
+                ctx,
+                ViewportId::ROOT,
+                window,
+                Some(window.scale_factor() as f32),
+                None,
+                None,
+            ),
+            renderer: egui_wgpu::Renderer::new(d, format, None, 1, false),
+        }
+    }
+    pub fn entry_phase(&self) -> u8 {
+        self.ui.entry.map_or(0, |start| {
+            let progress = (self.state.egui_ctx().input(|i| i.time) - start) / approach::DURATION;
+            (progress.clamp(0., 1.) * 255.) as u8
+        })
+    }
+    pub fn save(&mut self, s: &Simulation) {
+        self.ui.net.save(s);
+    }
+    pub fn music(&self) -> bool {
+        !self.ui.music_off
+    }
+    pub fn muted(&self) -> bool {
+        self.ui.muted
+    }
+    pub fn menu(&self) -> bool {
+        self.ui.menu || self.ui.net.auth || self.ui.entry.is_some()
+    }
+    pub fn event(&mut self, w: &Window, e: &WindowEvent) -> bool {
+        let response = self.state.on_window_event(w, e);
+        self.menu() || response.consumed || self.ui.mouse_blocked
+    }
+    pub fn key(&mut self, k: KeyCode, s: &mut Simulation, shift: bool) {
+        use KeyCode::*;
+        let ui = &mut self.ui;
+        if ui.net.auth {
+            if k == Escape {
+                ui.net.auth = false;
+                ui.net.password.clear();
+            }
+            return;
+        }
+        if ui.menu && self.state.egui_ctx().wants_keyboard_input() && k != Escape {
+            return;
+        }
+        if k == KeyJ {
+            ui.music_off = !ui.music_off;
+            return;
+        }
+        if k == KeyU {
+            ui.muted = !ui.muted;
+            return;
+        }
+        if ui.entry.is_some() {
+            if matches!(k, Escape | KeyM) {
+                ui.entry = None;
+                ui.menu = true;
+            }
+            return;
+        }
+        if k == KeyM || k == Escape {
+            ui.menu = !ui.menu;
+            ui.refresh = 0.;
+            return;
+        }
+        if ui.menu {
+            return;
+        }
+        let cmd = match k {
+            KeyF if s.pilot.docked_station_id.is_none() => "dock",
+            KeyT => "start_scan",
+            Space if ui.snapshot["can_mine"] == true || s.pilot.mining_active => "toggle_mining",
+            Space if ui.snapshot["combat"]["locked"]["in_range"] == true => "fire_weapon",
+            ShiftLeft | ShiftRight
+                if s.pilot.autopilot.as_ref().is_some_and(|ap| {
+                    matches!(
+                        ap.stage,
+                        yorunge_core::flight::AutopilotStage::Aligning
+                            | yorunge_core::flight::AutopilotStage::Cruising
+                    )
+                }) =>
+            {
+                "toggle_autopilot_turbo"
+            }
+            KeyR if shift => "toggle_auto_lock",
+            KeyR => "cycle_raider_target",
+            KeyX => "fire_weapon",
+            _ => return,
+        };
+        ui.command(s, json!({"cmd":cmd}));
+    }
+    pub fn frame(
+        &mut self,
+        w: &Window,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        s: &mut Simulation,
+        orbit: &mut Option<Orbit>,
+        hover: (f64, f64),
+    ) {
+        let input = self.state.take_egui_input(w);
+        let ctx = self.state.egui_ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        let input = self.paste.drain(&ctx, input);
+        let mut out = ctx.run(input, |ctx| self.ui.show(ctx, s, orbit, hover));
+        self.state
+            .handle_platform_output(w, std::mem::take(&mut out.platform_output));
+        paint_output(
+            &mut self.renderer,
+            &ctx,
+            out,
+            d,
+            q,
+            encoder,
+            view,
+            w.inner_size().into(),
+        );
+    }
+}
+impl Interface {
+    fn new(ctx: &Context) -> Self {
+        ctx.style_mut(controls::style);
+        let load = |name: &str, bytes: &[u8]| {
+            let img = image::load_from_memory(bytes).unwrap().to_rgba8();
+            ctx.load_texture(
+                name,
+                ColorImage::from_rgba_unmultiplied(
+                    [img.width() as usize, img.height() as usize],
+                    &img,
+                ),
+                TextureOptions::LINEAR,
+            )
+        };
+        Self {
+            net: Default::default(),
+            canopy: load("canopy", include_bytes!("../assets/canopy.png")),
+            metal: load(
+                "metal",
+                include_bytes!("../../../web/assets/cockpit-dash-tex.jpg"),
+            ),
+            hangar: load(
+                "hangar",
+                include_bytes!("../../../web/assets/station-hangar.jpg"),
+            ),
+            sway: Vec2::ZERO,
+            en: false,
+            menu: false,
+            muted: false,
+            music_off: false,
+            action_width: 0.,
+            tab: 0,
+            ships: std::collections::HashMap::from([
+                (
+                    "mekik",
+                    load(
+                        "mekik",
+                        include_bytes!("../../../web/assets/ship-mekik.png"),
+                    ),
+                ),
+                (
+                    "yuk_gemisi",
+                    load(
+                        "yuk_gemisi",
+                        include_bytes!("../../../web/assets/ship-yuk_gemisi.png"),
+                    ),
+                ),
+                (
+                    "madenci",
+                    load(
+                        "madenci",
+                        include_bytes!("../../../web/assets/ship-madenci.png"),
+                    ),
+                ),
+                (
+                    "kesif",
+                    load(
+                        "kesif",
+                        include_bytes!("../../../web/assets/ship-kesif.png"),
+                    ),
+                ),
+            ]),
+            snapshot: Value::Null,
+            refresh: 0.,
+            toast: String::new(),
+            until: 0.,
+            docked: false,
+            entry: None,
+            mouse_blocked: false,
+            last_hull: None,
+            hit_until: 0.,
+            hit: String::new(),
+        }
+    }
+
+    fn command(&mut self, s: &mut Simulation, cmd: Value) {
+        if self.net.route(s, cmd.clone()) {
+            self.refresh = 0.;
+            self.until = 0.;
+            return;
+        }
+        let res: Value =
+            serde_json::from_str(&s.handle_command_json(&cmd.to_string())).unwrap_or_default();
+        let ok = res["ok"] == true;
+        if ok {
+            self.net.save(s);
+        }
+        self.toast = res[if ok { "message" } else { "error" }]
+            .as_str()
+            .unwrap_or_default()
+            .into();
+        if self.en {
+            self.toast = english::message(&self.toast);
+        }
+        self.until = s.time_sec + 4.;
+        self.refresh = 0.;
+        if ok
+            && matches!(
+                cmd["cmd"].as_str(),
+                Some("start_autopilot" | "undock" | "select_target")
+            )
+        {
+            self.menu = false;
+        }
+    }
+    fn show(
+        &mut self,
+        ctx: &Context,
+        s: &mut Simulation,
+        orbit: &mut Option<Orbit>,
+        hover: (f64, f64),
+    ) {
+        let en = self.en;
+        if !self.net.initialized && self.net.persistent {
+            self.net.boot(s);
+            self.docked = s.pilot.docked_station_id.is_some();
+        }
+        let was_online = self.net.online();
+        if let Some(result) = self.net.tick(s) {
+            self.refresh = 0.;
+            let msg = match result {
+                Ok(v) => v.as_str().map(str::to_owned),
+                Err(e) => Some(e),
+            };
+            if let Some(msg) = msg {
+                self.toast = if en { english::message(&msg) } else { msg };
+                self.until = s.time_sec + 4.;
+            }
+        }
+        let rect = ctx.screen_rect();
+        let docked = s.pilot.docked_station_id.is_some();
+        let pilot = &s.pilot;
+        let loss = self.last_hull.replace(pilot.hull).unwrap_or(pilot.hull) - pilot.hull;
+        if pilot.damage_flash > 0. && (loss > 0. || docked && !self.docked) {
+            self.hit = pilot
+                .last_notice
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .to_owned();
+            if en {
+                self.hit = english::message(&self.hit);
+            }
+            self.hit_until = s.time_sec + 3.;
+        }
+        let now = ctx.input(|i| i.time);
+        if was_online != self.net.online() {
+            self.docked = docked;
+            self.entry = None;
+        }
+        if docked != self.docked {
+            self.docked = docked;
+            self.refresh = 0.;
+            self.entry = None;
+            if docked {
+                self.entry = Some(now);
+                self.menu = false;
+                self.tab = 2;
+                *orbit = None;
+            }
+        }
+        if self
+            .entry
+            .is_some_and(|start| now - start >= approach::DURATION)
+        {
+            self.entry = None;
+            self.menu = true;
+        }
+        if s.time_sec >= self.refresh {
+            self.snapshot = serde_json::from_str(&s.state_json()).unwrap_or_default();
+            if self.en {
+                english::translate(&mut self.snapshot);
+            }
+            self.refresh = s.time_sec + 0.2;
+        }
+        let pilot = &s.pilot;
+        let external = orbit.is_some();
+        let mut command = None;
+        let painter = ctx.layer_painter(LayerId::background());
+        let height = self.paint(&painter, rect, s, orbit.as_ref(), hover);
+        if let Some(start) = self.entry {
+            self.mouse_blocked = true;
+            let t = ((now - start) / approach::DURATION) as f32;
+            let station = pilot
+                .docked_station_id
+                .as_deref()
+                .and_then(|id| s.universe.find_station(id))
+                .map(|(_, st)| english::name(en, &st.id, &st.name))
+                .unwrap_or_default();
+            let stage = if t < 0.47 {
+                tr(en, "HANGAR AÇILIYOR", "BAY OPENING")
+            } else if t < 0.79 {
+                tr(en, "YANAŞILIYOR", "DOCKING")
+            } else {
+                tr(en, "BAĞLANTI KURULDU", "DOCKED")
+            };
+            let center = pos2(rect.center().x, rect.bottom() - height - 44.);
+            let width = (rect.width() - 20.).min(380.);
+            let box_r = Rect::from_center_size(center, vec2(width, 62.));
+            painter.rect(
+                box_r,
+                6.,
+                Color32::from_black_alpha(212),
+                Stroke::new(1_f32, controls::EDGE),
+                StrokeKind::Inside,
+            );
+            text(&painter, center - vec2(0., 12.), station, 14., WHITE);
+            text(
+                &painter,
+                center + vec2(0., 8.),
+                format!("{}  ·  Esc {}", stage, tr(en, "Atla", "Skip")),
+                11.,
+                CYAN,
+            );
+            let left = box_r.left_bottom() + vec2(10., -7.);
+            painter.line_segment(
+                [left, left + vec2((width - 20.) * t, 0.)],
+                Stroke::new(2_f32, GOLD),
+            );
+            return;
+        }
+        if self.net.auth {
+            self.mouse_blocked = true;
+            self.account(ctx, s);
+            return;
+        }
+        effects::damage(&painter, rect, s, en);
+        if s.time_sec < self.hit_until {
+            let at = if pilot.hazard_warning.is_some() || pilot.hull <= pilot.ship.max_hull() * 0.3
+            {
+                112.
+            } else {
+                77.
+            };
+            Area::new("damage notice".into())
+                .order(Order::Foreground)
+                .interactable(false)
+                .anchor(Align2::CENTER_TOP, [0., at])
+                .show(ctx, |ui| {
+                    panel().stroke(Stroke::new(1_f32, RED)).show(ui, |ui| {
+                        ui.set_max_width(rect.width().min(480.) - 32.);
+                        ui.colored_label(
+                            RED,
+                            format!(
+                                "{}   ·   {} {:.0}%",
+                                self.hit,
+                                tr(en, "Gövde", "Hull"),
+                                100. * pilot.hull / pilot.ship.max_hull()
+                            ),
+                        );
+                    });
+                });
+        }
+        let data = &self.snapshot;
+        let bottom = rect.bottom() - height;
+        self.mouse_blocked = ctx.pointer_hover_pos().is_some_and(|p| p.y >= bottom);
+        if !self.menu && !self.mouse_blocked && !ctx.is_pointer_over_area() {
+            ctx.set_cursor_icon(CursorIcon::Crosshair);
+        }
+        let mut camera = false;
+        if !self.menu {
+            if rect.width() > 800. {
+                Area::new("telemetry".into())
+                    .fixed_pos(pos2(12., 10.))
+                    .show(ctx, |ui| {
+                        panel().show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.colored_label(CYAN, RichText::new("WARPBOUND").strong());
+                                if rect.width() > 1250. {
+                                    ui.label(data["system_name"].as_str().unwrap_or(""));
+                                    ui.separator();
+                                }
+                                if rect.width() > 1140. {
+                                    ui.monospace(format!(
+                                        "{} {:03.0}°   {} {:+.0}°",
+                                        tr(en, "YÖN", "HDG"),
+                                        pilot.basis.heading_deg(),
+                                        tr(en, "EĞİM", "PITCH"),
+                                        pilot.basis.pitch_deg()
+                                    ));
+                                    ui.colored_label(
+                                        GOLD,
+                                        if en {
+                                            pilot
+                                                .flight_status()
+                                                .code()
+                                                .replace('_', " ")
+                                                .to_uppercase()
+                                        } else {
+                                            pilot.flight_status().label_tr().into()
+                                        },
+                                    );
+                                }
+                            });
+                        });
+                    });
+            }
+            Area::new("controls".into())
+                .anchor(Align2::RIGHT_TOP, [-12., 10.])
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().button_padding.x =
+                            if rect.width() < 880. { 5. } else { 9. };
+                        ui.spacing_mut().item_spacing.x = 5.;
+                        if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
+                            account::board();
+                        }
+                        let label = if self.net.online() {
+                            self.net.name.clone()
+                        } else if self.net.storage_error {
+                            tr(en, "Kayıt hatası", "Save error").into()
+                        } else if rect.width() < 680. {
+                            tr(en, "Hesap", "Account").into()
+                        } else {
+                            tr(en, "Misafir · Giriş / Kayıt", "Guest · Sign in / Register").into()
+                        };
+                        if button(ui, &label, "", CYAN).clicked() {
+                            self.net.auth = true;
+                            self.net.login = false;
+                            self.until = 0.;
+                        }
+                        if rect.width() > 1120.
+                            && button(
+                                ui,
+                                tr(en, "Müzik", "Music"),
+                                "J",
+                                if self.music_off || self.muted {
+                                    DIM
+                                } else {
+                                    GOLD
+                                },
+                            )
+                            .clicked()
+                        {
+                            self.music_off = !self.music_off;
+                        }
+                        if rect.width() > 920.
+                            && button(
+                                ui,
+                                if self.muted {
+                                    tr(en, "Sessiz", "Muted")
+                                } else {
+                                    tr(en, "Ses", "Sound")
+                                },
+                                "U",
+                                if self.muted { DIM } else { CYAN },
+                            )
+                            .clicked()
+                        {
+                            self.muted = !self.muted;
+                        }
+                        if rect.width() > 520.
+                            && button(ui, tr(en, "Kamera", "Camera"), "V", WHITE).clicked()
+                        {
+                            camera = true;
+                        }
+                        if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
+                            self.en = !en;
+                            self.refresh = 0.;
+                        }
+                        if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
+                            self.menu = !self.menu;
+                        }
+                    });
+                });
+        }
+        if !self.menu {
+            if let Some(m) = data["active_missions"].get(0) {
+                Area::new("mission".into())
+                    .fixed_pos(pos2(14., 65.))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        panel().show(ui, |ui| {
+                            ui.set_max_width(245.);
+                            ui.colored_label(GOLD, tr(en, "AKTİF GÖREV", "ACTIVE MISSION"));
+                            ui.label(m["title"].as_str().unwrap_or(""));
+                            ui.colored_label(
+                                CYAN,
+                                format!(
+                                    "{} t  ·  {} Kr  ·  {:.0} s",
+                                    m["amount"],
+                                    m["reward"],
+                                    m["time_remaining"].as_f64().unwrap_or_default()
+                                ),
+                            );
+                        });
+                    });
+            }
+            Area::new(Id::new((
+                "actions",
+                docked,
+                pilot.autopilot.is_some(),
+                rect.width() as u32,
+            )))
+            .default_width(rect.width() - 24.)
+            .anchor(Align2::CENTER_BOTTOM, [0., -height - 10.])
+            .show(ctx, |ui| {
+                ui.set_width((rect.width() - 24.).max(1.));
+                ui.vertical_centered(|ui| {
+                    let notice = |ui: &mut Ui, color: Color32, message: String| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("  {message}  "))
+                                    .color(color)
+                                    .background_color(Color32::from_black_alpha(205)),
+                            )
+                            .wrap()
+                            .halign(Align::Center),
+                        );
+                    };
+                    if let Some(ap) = &pilot.autopilot {
+                        notice(
+                            ui,
+                            CYAN,
+                            format!(
+                                "{}  ·  {}  ·  {:.0} s",
+                                if en {
+                                    english::message(&ap.target_name)
+                                } else {
+                                    ap.target_name.clone()
+                                },
+                                if en {
+                                    pilot.flight_status().code()
+                                } else {
+                                    pilot.flight_status().label_tr()
+                                },
+                                ap.total_eta_sec
+                            ),
+                        );
+                    }
+                    if pilot.scan_active {
+                        ui.add(
+                            ProgressBar::new(pilot.scan_progress as f32)
+                                .desired_width(200.)
+                                .show_percentage(),
+                        );
+                    }
+                    if s.time_sec < self.until {
+                        notice(ui, GOLD, self.toast.clone());
+                    }
+                    if docked {
+                        if controls::sized_button(
+                            ui,
+                            tr(en, "İstasyondan Ayrıl", "Undock"),
+                            "",
+                            CYAN,
+                            0.,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            command = Some(json!({"cmd":"undock"}));
+                        }
+                        return;
+                    }
+                    ScrollArea::horizontal()
+                        .id_salt("flight buttons")
+                        .max_width(rect.width() - 24.)
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                let pad = ((rect.width() - 24. - self.action_width) * 0.5).max(0.);
+                                ui.add_space(pad);
+                                let start = ui.cursor().left();
+
+                                ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                                if rect.width() < 760. {
+                                    ui.spacing_mut().button_padding.x = 6.;
+                                    ui.spacing_mut().item_spacing.x = 4.;
+                                }
+                                if !docked
+                                    && pilot.flight_status()
+                                        != yorunge_core::flight::FlightStatus::WarpTransit
+                                {
+                                    if let Some(cmd) = effects::target_controls(ui, s, en) {
+                                        command = Some(json!({"cmd":cmd}));
+                                    }
+                                }
+                                let mut action = |label: &str, cmd: &str| {
+                                    let (name, key) = label.split_once("  ").unwrap_or((label, ""));
+                                    let tint = match cmd {
+                                        "cancel_autopilot" | "emergency_refuel" => RED,
+                                        "toggle_mining" | "toggle_autopilot_turbo" => GOLD,
+                                        _ => CYAN,
+                                    };
+                                    if button(ui, name, key, tint).clicked() {
+                                        command = Some(json!({"cmd":cmd}));
+                                    }
+                                };
+                                if let Some(ap) = &pilot.autopilot {
+                                    if matches!(
+                                        ap.stage,
+                                        yorunge_core::flight::AutopilotStage::Aligning
+                                            | yorunge_core::flight::AutopilotStage::Cruising
+                                    ) {
+                                        action(
+                                            if ap.turbo {
+                                                "Turbo ON  Shift"
+                                            } else {
+                                                "Turbo  Shift"
+                                            },
+                                            "toggle_autopilot_turbo",
+                                        );
+                                    }
+                                    action(
+                                        tr(en, "Otopilotu iptal et", "Cancel autopilot"),
+                                        "cancel_autopilot",
+                                    );
+                                } else {
+                                    if !data["can_dock_station"].is_null() {
+                                        action(tr(en, "Yanaş  F", "Dock  F"), "dock");
+                                    }
+                                    if data["can_mine"] == true || pilot.mining_active {
+                                        action(
+                                            tr(en, "Maden lazeri  Space", "Mining laser  Space"),
+                                            "toggle_mining",
+                                        );
+                                    }
+                                    if !data["exploration"]["can_scan_id"].is_null() {
+                                        action(tr(en, "Tara  T", "Scan  T"), "start_scan");
+                                    }
+                                    if pilot.fuel <= 0. {
+                                        action(
+                                            tr(en, "Acil ikmal", "Emergency fuel"),
+                                            "emergency_refuel",
+                                        );
+                                    }
+                                }
+                                self.action_width =
+                                    (ui.cursor().left() - start - ui.spacing().item_spacing.x)
+                                        .max(0.);
+                            });
+                        });
+                });
+            });
+        } else {
+            command = self.navigation(ctx, s);
+        }
+        if camera && !docked {
+            *orbit = if external {
+                None
+            } else {
+                Some(Orbit::default())
+            };
+        }
+        if let Some(cmd) = command {
+            self.command(s, cmd);
+        }
+    }
+}
+
+fn paint_output(
+    renderer: &mut egui_wgpu::Renderer,
+    ctx: &Context,
+    out: FullOutput,
+    d: &wgpu::Device,
+    q: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    size: [u32; 2],
+) {
+    let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: size,
+        pixels_per_point: out.pixels_per_point,
+    };
+    for (id, delta) in out.textures_delta.set {
+        renderer.update_texture(d, q, id, &delta);
+    }
+    let buffers = renderer.update_buffers(d, q, encoder, &jobs, &screen);
+    if !buffers.is_empty() {
+        q.submit(buffers);
+    }
+    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Cockpit"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
+    for id in out.textures_delta.free {
+        renderer.free_texture(&id);
+    }
+}
+#[cfg(test)]
+pub fn render_test(
+    d: &wgpu::Device,
+    q: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    scene: &str,
+) {
+    let ctx = Context::default();
+    let mut ui = Interface::new(&ctx);
+    ui.net.auth = scene == "account";
+    ui.menu = matches!(scene, "navigation" | "stars" | "comms");
+    ui.tab = match scene {
+        "stars" => 1,
+        "comms" => 7,
+        _ => 0,
+    };
+    let mut sim = Simulation::new();
+    if let Some(i) = ["missions", "trade", "ships", "discovery", "services"]
+        .iter()
+        .position(|&n| n == scene)
+    {
+        ui.menu = true;
+        ui.tab = 2 + i;
+        if scene != "discovery" {
+            ui.docked = true;
+            sim.pilot.docked_station_id = Some("merkez_limani".into());
+            sim.pilot.hull = 72.;
+            sim.pilot.fuel = 64.;
+        }
+    }
+    match scene {
+        "combat" | "offscreen" | "unlocked" => {
+            sim.kragor_zones_from_server = true;
+            sim.kragor_zones.push(("merkez".into(), 2, 100., 30));
+            sim.step(0.016);
+            sim.raiders[0].pos = sim
+                .pilot
+                .pos
+                .add(yorunge_core::math::Vec3::new(460., 100., 1000.));
+            sim.pilot.locked_raider_id = Some(sim.raiders[0].id.clone());
+            if scene == "offscreen" {
+                sim.raiders[0].pos = sim
+                    .pilot
+                    .pos
+                    .add(yorunge_core::math::Vec3::new(-500., 50., -450.));
+            }
+            if scene == "unlocked" {
+                sim.pilot.locked_raider_id = None;
+            }
+            sim.pilot.hull = 27.;
+            sim.pilot.damage_flash = 0.85;
+            sim.pilot.last_notice = "Gövde hasarı".into();
+            ui.last_hull = Some(44.);
+        }
+        "transit" | "arrival" | "charging" => {
+            sim.start_autopilot("kusak", None, None).unwrap();
+            ui.toast = "Warp otopilotu başlatıldı: Sınır Sistemi (16.7 IY, yakıt: 59)".into();
+            ui.until = 5.;
+            sim.pilot.autopilot.as_mut().unwrap().stage =
+                yorunge_core::flight::AutopilotStage::WarpTransit;
+            sim.pilot.warp_intensity = 1.;
+            if scene == "charging" {
+                sim.pilot.autopilot.as_mut().unwrap().stage =
+                    yorunge_core::flight::AutopilotStage::WarpCharging;
+                sim.pilot.warp_intensity = 0.48;
+            }
+            if scene == "arrival" {
+                sim.pilot.autopilot.as_mut().unwrap().stage =
+                    yorunge_core::flight::AutopilotStage::WarpArrival;
+                sim.pilot.warp_intensity = 0.7;
+            }
+            sim.time_sec = 1.785;
+        }
+        "opening" | "entry" | "landing" => {
+            ui.docked = true;
+            sim.pilot.docked_station_id = Some("merkez_limani".into());
+            ui.entry = Some(
+                2. - approach::DURATION
+                    * match scene {
+                        "opening" => 0.21,
+                        "entry" => 0.43,
+                        _ => 0.76,
+                    },
+            );
+        }
+        "hangar" => {
+            ui.docked = true;
+            sim.pilot.docked_station_id = Some("merkez_limani".into());
+        }
+        "boost" => {
+            sim.input.boost = true;
+            sim.input.thrust_fwd = 1.;
+            sim.time_sec = 1.785;
+        }
+        _ => {}
+    }
+    let mut renderer =
+        egui_wgpu::Renderer::new(d, wgpu::TextureFormat::Rgba8UnormSrgb, None, 1, false);
+    for i in 0..3 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+            time: Some(i as f64),
+            ..Default::default()
+        };
+        let mut out = ctx.run(input, |c| ui.show(c, &mut sim, &mut None, (0., 0.)));
+        if i == 2 {
+            paint_output(&mut renderer, &ctx, out, d, q, encoder, view, [1280, 720]);
+        } else {
+            for (id, delta) in out.textures_delta.set.drain(..) {
+                renderer.update_texture(d, q, id, &delta);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn docking_delays_menu_then_resets() {
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        let mut s = Simulation::new();
+        for (time, docked, entering, menu) in [
+            (0., false, false, false),
+            (1., true, true, false),
+            (3., true, true, false),
+            (4.3, true, false, true),
+            (5., false, false, false),
+            (6., true, true, false),
+            (7., false, false, false),
+        ] {
+            s.pilot.docked_station_id = docked.then(|| "merkez_limani".into());
+            if !docked {
+                ui.menu = false;
+            }
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(time),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                    ..Default::default()
+                },
+                |ctx| ui.show(ctx, &mut s, &mut None, (0., 0.)),
+            );
+            assert_eq!(ui.entry.is_some(), entering);
+            assert_eq!(ui.menu, menu);
+        }
+    }
+    #[test]
+    fn local_menus_and_commands() {
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        let mut s = Simulation::new();
+        let mut orbit = None;
+        for docked in [false, true] {
+            ui.docked = docked;
+            if docked {
+                s.pilot.docked_station_id = Some("merkez_limani".into());
+            }
+            for en in [false, true] {
+                ui.en = en;
+                ui.refresh = 0.;
+                ui.menu = true;
+                for tab in 0..8 {
+                    ui.tab = tab;
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
+                        ..Default::default()
+                    };
+                    let out = ctx.run(input, |ctx| ui.show(ctx, &mut s, &mut orbit, (0., 0.)));
+                    assert!(!out.shapes.is_empty());
+                    assert_eq!(
+                        ui.snapshot["system_name"],
+                        tr(en, "Merkez Sistemi", "Core System")
+                    );
+                }
+            }
+        }
+        let credits = s.pilot.credits;
+        ui.command(
+            &mut s,
+            json!({"cmd":"buy_commodity","commodity":"gida","amount":1}),
+        );
+        assert!(s.pilot.credits < credits);
+        ui.command(
+            &mut s,
+            json!({"cmd":"start_autopilot","system_id":"merkez","station_id":"yorunge_pazari"}),
+        );
+        assert!(s.pilot.autopilot.is_some() && !ui.menu);
+        ui.command(&mut s, json!({"cmd":"cancel_autopilot"}));
+        assert!(s.pilot.autopilot.is_none());
+    }
+}

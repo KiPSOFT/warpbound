@@ -1,0 +1,448 @@
+mod audio;
+mod cockpit;
+mod orbit;
+mod steering;
+mod world;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+use std::{collections::HashSet, sync::Arc};
+#[cfg(target_arch = "wasm32")]
+use web_time::Instant;
+use winit::{
+    application::ApplicationHandler,
+    event::WindowEvent,
+    event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{Window, WindowId},
+};
+use yorunge_core::Simulation;
+
+struct Renderer {
+    cockpit: cockpit::Cockpit,
+    world: world::World,
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::RenderPipeline,
+    hud: wgpu::RenderPipeline,
+    vertices: wgpu::Buffer,
+    data: Vec<u8>,
+}
+
+const STRIDE: u64 = 20;
+impl Renderer {
+    async fn new(window: Arc<Window>, count: usize) -> Self {
+        let instance = wgpu::Instance::default();
+        let surface = instance.create_surface(window.clone()).unwrap();
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            })
+            .await
+            .expect("No compatible graphics adapter");
+        let info = adapter.get_info();
+        eprintln!("{} ({:?})", info.name, info.backend);
+        let (device, queue) = adapter
+            .request_device(&Default::default(), None)
+            .await
+            .unwrap();
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .unwrap();
+        let target = config.format.add_srgb_suffix();
+        if target != config.format {
+            config.view_formats.push(target);
+        }
+        surface.configure(&device, &config);
+        let shader = device.create_shader_module(wgpu::include_wgsl!("stars.wgsl"));
+        window.set_cursor(winit::window::CursorIcon::Crosshair);
+        let make_pipeline = |label, shader: &wgpu::ShaderModule, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: STRIDE,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![0=>Float32x4,1=>Float32],
+                    }],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let pipeline = make_pipeline("Stars", &shader, None);
+        let reticle = device.create_shader_module(wgpu::include_wgsl!("reticle.wgsl"));
+        let hud = make_pipeline(
+            "Cockpit reticle",
+            &reticle,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
+        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Star instances"),
+            size: (count as u64 + 1) * STRIDE,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            cockpit: cockpit::Cockpit::new(&window, &device, target),
+            world: world::World::new(&device, &queue, &config),
+            window,
+            surface,
+            config,
+            device,
+            queue,
+            pipeline,
+            hud,
+            vertices,
+            data: Vec::with_capacity(count * STRIDE as usize),
+        }
+    }
+
+    fn resize(&mut self) {
+        let size = self.window.inner_size();
+        if size.width > 0 && size.height > 0 {
+            self.config.width = size.width;
+            self.config.height = size.height;
+            self.surface.configure(&self.device, &self.config);
+            self.world.resize(&self.device, &self.config);
+            self.window.request_redraw();
+        }
+    }
+
+    fn draw(&mut self, sim: &mut Simulation, hover: (f64, f64)) -> Result<(), wgpu::SurfaceError> {
+        let frame = self.surface.get_current_texture()?;
+        let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.config.format.add_srgb_suffix()),
+            ..Default::default()
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let basis = self
+            .world
+            .orbit
+            .as_ref()
+            .map_or(sim.pilot.basis, |o| o.camera(&sim.pilot).1);
+        let w = self.config.width as f64;
+        let h = self.config.height as f64;
+        self.data.clear();
+        for star in &sim.stars {
+            let z = star.dir.dot(basis.forward);
+            if z <= 0.001 {
+                continue;
+            }
+            let x = star.dir.dot(basis.right) * h / (z * w);
+            let y = star.dir.dot(basis.up) / z;
+            let radius = star.size * 5.0 * self.window.scale_factor();
+            for value in [x, y, radius / w, radius / h, star.brightness] {
+                self.data.extend_from_slice(&(value as f32).to_ne_bytes());
+            }
+        }
+        let stars = (self.data.len() as u64 / STRIDE) as u32;
+        let scale = self.window.scale_factor();
+        for value in [
+            2. * scale / w,
+            -2. * scale / h,
+            hover.0 * 68.,
+            -hover.1 * 68.,
+            scale,
+        ] {
+            self.data.extend_from_slice(&(value as f32).to_ne_bytes());
+        }
+        self.queue.write_buffer(&self.vertices, 0, &self.data);
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.draw(0..4, 0..stars);
+        }
+        if sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
+            self.world
+                .draw(&self.device, &self.queue, &mut encoder, &view, sim, w / h);
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.set_pipeline(&self.hud);
+            pass.draw(0..4, stars..stars + 1);
+        }
+        self.cockpit.frame(
+            &self.window,
+            &self.device,
+            &self.queue,
+            &mut encoder,
+            &view,
+            sim,
+            &mut self.world.orbit,
+            hover,
+        );
+        self.queue.submit([encoder.finish()]);
+        self.window.pre_present_notify();
+        frame.present();
+        Ok(())
+    }
+}
+
+struct App {
+    audio: audio::Audio,
+    renderer: Option<Renderer>,
+    sim: Simulation,
+    keys: HashSet<KeyCode>,
+    mouse: steering::Steering,
+    last: Instant,
+    acc: f64,
+    hidden: bool,
+    smoke_test: bool,
+}
+impl ApplicationHandler for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.renderer.is_none() {
+            let window = el
+                .create_window(
+                    Window::default_attributes()
+                        .with_title("Warpbound · Native Preview")
+                        .with_inner_size(winit::dpi::LogicalSize::new(1280, 720)),
+                )
+                .unwrap();
+            self.renderer = Some(pollster::block_on(Renderer::new(
+                Arc::new(window),
+                self.sim.stars.len(),
+            )));
+            self.last = Instant::now();
+        }
+    }
+    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        use KeyCode::*;
+        let Some(r) = self.renderer.as_mut() else {
+            return;
+        };
+        let blocked = r.cockpit.event(&r.window, &event);
+        match event {
+            WindowEvent::CloseRequested => {
+                r.cockpit.save(&self.sim);
+                el.exit()
+            }
+            WindowEvent::Focused(false) => {
+                r.cockpit.save(&self.sim);
+                self.audio.silence();
+                self.keys.clear();
+                if let Some(o) = &mut r.world.orbit {
+                    o.button(false)
+                }
+                self.mouse = Default::default();
+            }
+            WindowEvent::CursorLeft { .. } => self.mouse.leave(),
+            WindowEvent::CursorMoved { position, .. } if r.window.has_focus() => {
+                if blocked {
+                    self.mouse = Default::default();
+                    return;
+                }
+                let scale = r.window.scale_factor();
+                let pos = position.to_logical::<f64>(scale);
+                let size = r.window.inner_size().to_logical::<f64>(scale);
+                if let Some(o) = &mut r.world.orbit {
+                    o.moved(pos.x, pos.y)
+                } else {
+                    self.mouse.moved(pos.x, pos.y, size.width, size.height);
+                }
+            }
+            WindowEvent::MouseInput { state, .. } => {
+                if state.is_pressed() {
+                    self.audio.start();
+                }
+                if blocked && state.is_pressed() {
+                    return;
+                }
+                if let Some(o) = &mut r.world.orbit {
+                    o.button(state.is_pressed())
+                } else {
+                    self.mouse.button(state.is_pressed())
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } if !blocked => {
+                if let Some(o) = &mut r.world.orbit {
+                    use winit::event::MouseScrollDelta::*;
+                    o.zoom(match delta {
+                        LineDelta(_, lines) => lines as f64 * 100.,
+                        PixelDelta(pos) => pos.y / r.window.scale_factor(),
+                    });
+                }
+            }
+            WindowEvent::Occluded(hidden) => {
+                if hidden {
+                    self.audio.silence();
+                }
+                self.hidden = hidden;
+                self.last = Instant::now();
+                if !hidden {
+                    r.window.request_redraw();
+                }
+            }
+            WindowEvent::Resized(_) => r.resize(),
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state.is_pressed() && !event.repeat {
+                    self.audio.start();
+                }
+                if let PhysicalKey::Code(key) = event.physical_key {
+                    if event.state.is_pressed()
+                        && !event.repeat
+                        && (r.cockpit.menu() || key == KeyM)
+                    {
+                        self.keys.clear();
+                        self.mouse = Default::default();
+                        r.cockpit.key(
+                            key,
+                            &mut self.sim,
+                            self.keys.contains(&ShiftLeft) || self.keys.contains(&ShiftRight),
+                        );
+                        return;
+                    }
+                    if key == Escape && event.state.is_pressed() && !event.repeat {
+                        r.cockpit.save(&self.sim);
+                        el.exit()
+                    } else if event.state.is_pressed() {
+                        if !event.repeat {
+                            r.cockpit.key(
+                                key,
+                                &mut self.sim,
+                                self.keys.contains(&ShiftLeft) || self.keys.contains(&ShiftRight),
+                            );
+                        }
+                        if self.keys.insert(key)
+                            && key == KeyV
+                            && !event.repeat
+                            && self.sim.pilot.docked_station_id.is_none()
+                        {
+                            self.mouse = Default::default();
+                            r.world.orbit = if r.world.orbit.is_some() {
+                                None
+                            } else {
+                                Some(Default::default())
+                            };
+                        }
+                    } else {
+                        self.keys.remove(&key);
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested if !self.hidden && !el.exiting() => {
+                let size = r.window.inner_size();
+                if size.width == 0 || size.height == 0 {
+                    return;
+                }
+                let now = Instant::now();
+                self.acc += (now - self.last).as_secs_f64().min(0.1);
+                self.last = now;
+                if r.cockpit.menu() {
+                    self.keys.clear();
+                    self.mouse = Default::default();
+                }
+                let held = |key| self.keys.contains(&key);
+                let pair = |a, b| (held(a) || held(b)) as u8 as f64;
+                let thrust = pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS);
+                let strafe = pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA);
+                let roll = held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64;
+                self.sim.set_boost(held(ShiftLeft) || held(ShiftRight));
+                const DT: f64 = 1. / 60.;
+                while self.acc >= DT {
+                    if let Some(o) = &mut r.world.orbit {
+                        o.bank += (-strafe * 0.22 - o.bank) * 0.12;
+                    }
+                    let (yaw, pitch) = self.mouse.tick();
+                    self.sim.set_input(thrust, strafe, yaw, pitch, roll);
+                    self.sim.step(DT);
+                    self.acc -= DT;
+                }
+                self.audio.update(
+                    &self.sim,
+                    r.cockpit.muted() || !r.window.has_focus(),
+                    r.cockpit.music(),
+                    r.cockpit.entry_phase(),
+                );
+                match r.draw(&mut self.sim, self.mouse.hover()) {
+                    Ok(()) if self.smoke_test => {
+                        eprintln!("First frame presented");
+                        el.exit();
+                    }
+                    Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => r.resize(),
+                    Err(wgpu::SurfaceError::Timeout) | Ok(()) => r.window.request_redraw(),
+                    Err(err) => panic!("{err}"),
+                }
+            }
+            _ => {}
+        }
+    }
+}
+fn main() {
+    let mut app = App {
+        audio: Default::default(),
+        renderer: None,
+        sim: Simulation::new(),
+        keys: HashSet::new(),
+        mouse: Default::default(),
+        last: Instant::now(),
+        acc: 0.,
+        hidden: false,
+        smoke_test: !cfg!(target_arch = "wasm32") && std::env::args().any(|a| a == "--smoke-test"),
+    };
+    let event_loop = EventLoop::new().unwrap();
+    #[cfg(not(target_arch = "wasm32"))]
+    event_loop.run_app(&mut app).unwrap();
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        use wasm_bindgen::JsCast;
+        use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
+        let doc = web_sys::window().unwrap().document().unwrap();
+        let canvas = doc.get_element_by_id("game").unwrap().dyn_into().unwrap();
+        #[allow(deprecated)]
+        let window = event_loop
+            .create_window(Window::default_attributes().with_canvas(Some(canvas)))
+            .unwrap();
+        app.renderer = Some(Renderer::new(Arc::new(window), app.sim.stars.len()).await);
+        app.last = Instant::now();
+        doc.get_element_by_id("loading").unwrap().remove();
+        event_loop.spawn_app(app);
+    });
+}

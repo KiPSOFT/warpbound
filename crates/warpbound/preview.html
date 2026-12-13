@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="tr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Warpbound · WebGPU</title>
+<style>
+body { margin:0; background:black; color:#9de6e0; font:16px system-ui; }
+canvas { display:block; width:100vw; height:100vh; outline:none; touch-action:none; }
+#loading { position:fixed; inset:0; display:grid; place-content:center; padding:2rem; }
+</style>
+<canvas id="game" tabindex="0"></canvas>
+<div id="loading">Warpbound yükleniyor…</div>
+<script type="module">
+import init from './warpbound.js';
+function showError(message) {
+  let status = document.getElementById('loading');
+  if (!status) {
+    status = document.createElement('div');
+    status.id = 'loading';
+    document.body.append(status);
+  }
+  status.textContent = String(message);
+}
+window.addEventListener('error', event => showError(event.message));
+window.addEventListener('unhandledrejection', event => showError(event.reason));
+if (!navigator.gpu || !await navigator.gpu.requestAdapter()) {
+  showError('WebGPU kullanılamıyor. Donanım hızlandırması açık Chrome ile deneyin.');
+} else {
+  await init();
+  document.querySelector('canvas').focus();
+}
+</script>
+</html>
