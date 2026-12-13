@@ -25,8 +25,17 @@ window.addEventListener("error", (event) => showStatus(event.message || "Beklenm
 window.addEventListener("unhandledrejection", (event) => showStatus(event.reason || "Beklenmeyen hata", true));
 
 (async () => {
-  if (!navigator.gpu || !(await navigator.gpu.requestAdapter())) {
-    showStatus("WebGPU kullanılamıyor. Donanım hızlandırması açık Chrome/Edge/Safari kullanın veya masaüstü uygulamasını indirin.", true);
+  const hasWebGpu = Boolean(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
+  const hasWebGl2 = (() => {
+    try {
+      const c = document.createElement("canvas");
+      return Boolean(c.getContext("webgl2"));
+    } catch {
+      return false;
+    }
+  })();
+  if (!hasWebGpu && !hasWebGl2) {
+    showStatus("WebGPU veya WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.", true);
     return;
   }
   await init();

@@ -45,18 +45,34 @@ impl Renderer {
             .expect("No compatible graphics adapter");
         let info = adapter.get_info();
         eprintln!("{} ({:?})", info.name, info.backend);
+        let limits = if cfg!(target_arch = "wasm32") {
+            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+        } else {
+            wgpu::Limits::default()
+        };
         let (device, queue) = adapter
-            .request_device(&Default::default(), None)
+            .request_device(
+                &wgpu::DeviceDescriptor {
+                    required_limits: limits,
+                    ..Default::default()
+                },
+                None,
+            )
             .await
             .unwrap();
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .unwrap();
-        let target = config.format.add_srgb_suffix();
-        if target != config.format {
-            config.view_formats.push(target);
-        }
+        let target = if info.backend == wgpu::Backend::Gl {
+            config.format
+        } else {
+            let srgb = config.format.add_srgb_suffix();
+            if srgb != config.format {
+                config.view_formats.push(srgb);
+            }
+            srgb
+        };
         surface.configure(&device, &config);
         let shader = device.create_shader_module(wgpu::include_wgsl!("stars.wgsl"));
         window.set_cursor(winit::window::CursorIcon::Crosshair);
@@ -301,6 +317,43 @@ impl ApplicationHandler for App {
                     self.mouse.button(state.is_pressed())
                 }
             }
+            WindowEvent::Touch(touch) => {
+                use winit::event::TouchPhase::*;
+                r.cockpit.enable_touch();
+                let scale = r.window.scale_factor();
+                let pos = touch.location.to_logical::<f64>(scale);
+                let size = r.window.inner_size().to_logical::<f64>(scale);
+                match touch.phase {
+                    Started => {
+                        self.audio.start();
+                        if !blocked {
+                            if let Some(o) = &mut r.world.orbit {
+                                o.button(true);
+                                o.moved(pos.x, pos.y);
+                            } else {
+                                self.mouse.button(true);
+                                self.mouse.moved(pos.x, pos.y, size.width, size.height);
+                            }
+                        }
+                    }
+                    Moved => {
+                        if !blocked {
+                            if let Some(o) = &mut r.world.orbit {
+                                o.moved(pos.x, pos.y);
+                            } else {
+                                self.mouse.moved(pos.x, pos.y, size.width, size.height);
+                            }
+                        }
+                    }
+                    Ended | Cancelled => {
+                        if let Some(o) = &mut r.world.orbit {
+                            o.button(false);
+                        } else {
+                            self.mouse.button(false);
+                        }
+                    }
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } if !blocked => {
                 if let Some(o) = &mut r.world.orbit {
                     use winit::event::MouseScrollDelta::*;
@@ -392,10 +445,11 @@ impl ApplicationHandler for App {
                 }
                 let held = |key| self.keys.contains(&key);
                 let pair = |a, b| (held(a) || held(b)) as u8 as f64;
-                let thrust = pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS);
-                let strafe = pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA);
+                let (t_fwd, t_strafe, t_boost) = r.cockpit.touch_controls();
+                let thrust = (pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS) + t_fwd).clamp(-1., 1.);
+                let strafe = (pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA) + t_strafe).clamp(-1., 1.);
                 let roll = held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64;
-                self.sim.set_boost(held(ShiftLeft) || held(ShiftRight));
+                self.sim.set_boost(held(ShiftLeft) || held(ShiftRight) || t_boost);
                 const DT: f64 = 1. / 60.;
                 while self.acc >= DT {
                     if let Some(o) = &mut r.world.orbit {

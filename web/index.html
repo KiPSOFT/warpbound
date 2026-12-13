@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Warpbound | Çok Oyunculu 3D Uzay Simülasyonu</title>
   <meta name="description" content="Rust ve WebGPU ile çalışan çok oyunculu 3D uzay simülasyonu. Kokpitten uzay gemini yönet, asteroitlerden maden çıkar, istasyonlarda ticaret yap ve Universea yapay zekâsıyla yaşayan galakside yeni yıldız sistemleri keşfet." />
   <meta name="robots" content="index, follow" />
@@ -29,8 +29,8 @@
 }</script>
   <style>
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #050912; color: #9de6e0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    canvas#game { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; background: #050912; color: #9de6e0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    canvas#game { display: block; width: 100vw; height: 100vh; height: 100dvh; outline: none; touch-action: none; }
     #loading { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 2rem; background: radial-gradient(circle at center, #0c172b 0%, #050912 70%); gap: 12px; }
     #loading a { color: #f2a649; text-decoration: none; font-weight: 600; }
     #loading a:hover { text-decoration: underline; }

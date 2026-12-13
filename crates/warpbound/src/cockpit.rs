@@ -78,6 +78,10 @@ struct Interface {
     last_global_notice_id: i64,
     uni_banner: String,
     uni_banner_until: f64,
+    touch_ui: bool,
+    touch_fwd: f64,
+    touch_strafe: f64,
+    touch_boost: bool,
 }
 impl Cockpit {
     pub fn new(window: &Window, d: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
@@ -110,6 +114,12 @@ impl Cockpit {
     }
     pub fn on_resume(&mut self) {
         self.ui.net.force_resync();
+    }
+    pub fn enable_touch(&mut self) {
+        self.ui.touch_ui = true;
+    }
+    pub fn touch_controls(&self) -> (f64, f64, bool) {
+        (self.ui.touch_fwd, self.ui.touch_strafe, self.ui.touch_boost)
     }
     pub fn music(&self) -> bool {
         !self.ui.music_off
@@ -288,6 +298,10 @@ impl Interface {
             last_global_notice_id: 0,
             uni_banner: String::new(),
             uni_banner_until: 0.,
+            touch_ui: false,
+            touch_fwd: 0.,
+            touch_strafe: 0.,
+            touch_boost: false,
         }
     }
 
@@ -532,6 +546,9 @@ impl Interface {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
         let mut camera = false;
+        self.touch_fwd = 0.;
+        self.touch_strafe = 0.;
+        self.touch_boost = false;
         if !self.menu && !docked && pilot.fuel <= 0.5 {
             self.mouse_blocked = true;
             Area::new("fuel-alert-card".into())
@@ -634,29 +651,34 @@ impl Interface {
                     });
             }
             Area::new("controls".into())
-                .anchor(Align2::RIGHT_TOP, [-12., 10.])
+                .anchor(Align2::RIGHT_TOP, [-8., 8.])
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().button_padding.x =
-                            if rect.width() < 880. { 5. } else { 9. };
-                        ui.spacing_mut().item_spacing.x = 5.;
-                        if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
-                            account::board();
-                        }
-                        let label = if self.net.online() {
-                            self.net.name.clone()
-                        } else if self.net.storage_error {
-                            tr(en, "Kayıt hatası", "Save error").into()
-                        } else if rect.width() < 680. {
-                            tr(en, "Hesap", "Account").into()
-                        } else {
-                            tr(en, "Misafir · Giriş / Kayıt", "Guest · Sign in / Register").into()
-                        };
-                        if button(ui, &label, "", CYAN).clicked() {
-                            self.net.auth = true;
-                            self.net.login = false;
-                            self.until = 0.;
-                        }
+                    ScrollArea::horizontal()
+                        .id_salt("top-controls-scroll")
+                        .max_width((rect.width() - 16.).max(120.))
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().button_padding.x =
+                                    if rect.width() < 880. { 5. } else { 9. };
+                                ui.spacing_mut().item_spacing.x = 5.;
+                                if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
+                                    account::board();
+                                }
+                                let label = if self.net.online() {
+                                    self.net.name.clone()
+                                } else if self.net.storage_error {
+                                    tr(en, "Kayıt hatası", "Save error").into()
+                                } else if rect.width() < 680. {
+                                    tr(en, "Hesap", "Account").into()
+                                } else {
+                                    tr(en, "Misafir · Giriş / Kayıt", "Guest · Sign in / Register").into()
+                                };
+                                if button(ui, &label, "", CYAN).clicked() {
+                                    self.net.auth = true;
+                                    self.net.login = false;
+                                    self.until = 0.;
+                                }
                         if rect.width() > 1120.
                             && button(
                                 ui,
@@ -699,7 +721,54 @@ impl Interface {
                         if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
                             self.menu = !self.menu;
                         }
-                    });
+                            });
+                        });
+                });
+        }
+        if !self.menu && !docked && pilot.autopilot.is_none() && (self.touch_ui || rect.width() < 860.) {
+            Area::new("touch-pad".into())
+                .order(Order::Foreground)
+                .anchor(Align2::LEFT_BOTTOM, [12., -height - 54.])
+                .show(ctx, |ui| {
+                    Frame::NONE
+                        .fill(Color32::from_rgba_unmultiplied(10, 18, 30, 175))
+                        .stroke(Stroke::new(1_f32, CYAN.gamma_multiply(0.45)))
+                        .corner_radius(12.)
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(6., 6.);
+                            let pad_btn = |ui: &mut Ui, txt: &str, col: Color32| {
+                                ui.add(
+                                    Button::new(RichText::new(txt).size(16.).strong().color(col))
+                                        .min_size(vec2(44., 42.))
+                                        .fill(Color32::from_rgba_unmultiplied(18, 32, 48, 210))
+                                        .stroke(Stroke::new(1_f32, col.gamma_multiply(0.65)))
+                                        .corner_radius(8.),
+                                )
+                                .is_pointer_button_down_on()
+                            };
+                            ui.horizontal(|ui| {
+                                ui.add_space(50.);
+                                if pad_btn(ui, "▲", CYAN) {
+                                    self.touch_fwd += 1.;
+                                }
+                                if pad_btn(ui, "⚡", GOLD) {
+                                    self.touch_fwd += 1.;
+                                    self.touch_boost = true;
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                if pad_btn(ui, "◀", WHITE) {
+                                    self.touch_strafe -= 1.;
+                                }
+                                if pad_btn(ui, "▼", WHITE) {
+                                    self.touch_fwd -= 1.;
+                                }
+                                if pad_btn(ui, "▶", WHITE) {
+                                    self.touch_strafe += 1.;
+                                }
+                            });
+                        });
                 });
         }
         if !self.menu {
