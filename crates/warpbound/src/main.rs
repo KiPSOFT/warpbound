@@ -442,7 +442,9 @@ fn main() {
             .unwrap();
         app.renderer = Some(Renderer::new(Arc::new(window), app.sim.stars.len()).await);
         app.last = Instant::now();
-        doc.get_element_by_id("loading").unwrap().remove();
+        if let Some(el) = doc.get_element_by_id("loading") {
+            el.remove();
+        }
         event_loop.spawn_app(app);
     });
 }

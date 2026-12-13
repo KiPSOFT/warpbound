@@ -30,8 +30,6 @@ window.addEventListener("unhandledrejection", (event) => showStatus(event.reason
     return;
   }
   await init();
-  const loading = document.getElementById("loading");
-  if (loading) loading.remove();
   const canvas = document.getElementById("game");
   if (canvas) canvas.focus();
 })();
