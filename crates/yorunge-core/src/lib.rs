@@ -472,12 +472,20 @@ impl Simulation {
 
                 r.fire_cd -= dt;
                 if r.fire_cd <= 0.0 && dist < 2150.0 {
-                    r.fire_cd = 2.0 + (r.orbit_phase.sin().abs()) * 0.9;
-                    r.beam_timer = 0.34;
-                    let evade = (player_speed / 550.0).clamp(0.0, 0.38);
-                    let base_dmg = if r.max_hp >= 140.0 { 9.5 } else if r.max_hp >= 105.0 { 7.5 } else { 5.5 };
-                    let dmg = (base_dmg * (1.0 - evade)).max(3.0);
-                    incoming_hits.push((dmg, format!("⚔️ {} bozucu ateşi! (-{:.0} gövde)", r.name, dmg)));
+                    let blocked = self
+                        .universe
+                        .system(&sys_id)
+                        .is_some_and(|sys| segment_blocked(sys, r.pos, player_pos).is_some());
+                    if !blocked {
+                        r.fire_cd = 2.0 + (r.orbit_phase.sin().abs()) * 0.9;
+                        r.beam_timer = 0.34;
+                        let evade = (player_speed / 550.0).clamp(0.0, 0.38);
+                        let base_dmg = if r.max_hp >= 140.0 { 9.5 } else if r.max_hp >= 105.0 { 7.5 } else { 5.5 };
+                        let dmg = (base_dmg * (1.0 - evade)).max(3.0);
+                        incoming_hits.push((dmg, format!("⚔️ {} bozucu ateşi! (-{:.0} gövde)", r.name, dmg)));
+                    } else {
+                        r.fire_cd = 0.45;
+                    }
                 }
             } else {
                 let patrol_pt = r.home_pos.add(Vec3::new(
@@ -502,14 +510,20 @@ impl Simulation {
             self.apply_hull_damage(dmg, reason);
         }
 
-        // Auto-target lock onto nearest alive Kragor raider in lock range
+        // Auto-target lock onto nearest alive Kragor raider in lock range with clear line of sight
         let lock_range = weapon_range * 1.45;
+        let has_los = |rpos: Vec3| -> bool {
+            self.universe
+                .system(&sys_id)
+                .is_none_or(|sys| segment_blocked(sys, self.pilot.pos, rpos).is_none())
+        };
         let current_valid = self.pilot.locked_raider_id.as_deref().and_then(|lid| {
             self.raiders.iter().find(|r| {
                 r.id == lid
                     && r.system_id == sys_id
                     && r.respawn_timer <= 0.0
                     && r.pos.dist(self.pilot.pos) <= lock_range
+                    && has_los(r.pos)
             })
         }).is_some();
 
@@ -518,7 +532,7 @@ impl Simulation {
         }
         if self.pilot.auto_lock_enabled && !docked && !in_warp && self.pilot.locked_raider_id.is_none() {
             let nearest = self.raiders.iter()
-                .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0)
+                .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0 && has_los(r.pos))
                 .map(|r| (r.id.as_str(), r.pos.dist(self.pilot.pos)))
                 .filter(|(_, d)| *d <= lock_range)
                 .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -538,20 +552,44 @@ impl Simulation {
         let weapon_range = self.pilot.ship.weapon_range();
         let dmg = self.pilot.ship.weapon_damage();
         let cd = self.pilot.ship.weapon_cooldown();
+        let los_blocker = |rpos: Vec3| -> Option<String> {
+            self.universe
+                .system(&sys_id)
+                .and_then(|sys| segment_blocked(sys, self.pilot.pos, rpos))
+        };
 
         let mut target_idx = self.pilot.locked_raider_id.as_deref().and_then(|lid| {
             self.raiders.iter().position(|r| {
                 r.id == lid && r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range
             })
         });
+        if let Some(idx) = target_idx {
+            if let Some(blocker) = los_blocker(self.raiders[idx].pos) {
+                return Err(format!("Atış hattı kapalı: {blocker} aradan geçiyor."));
+            }
+        }
         if target_idx.is_none() {
             target_idx = self.raiders.iter().enumerate()
-                .filter(|(_, r)| r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range)
+                .filter(|(_, r)| {
+                    r.system_id == sys_id
+                        && r.respawn_timer <= 0.0
+                        && r.pos.dist(self.pilot.pos) <= weapon_range
+                        && los_blocker(r.pos).is_none()
+                })
                 .min_by(|(_, a), (_, b)| a.pos.dist(self.pilot.pos).total_cmp(&b.pos.dist(self.pilot.pos)))
                 .map(|(i, _)| i);
         }
 
         let Some(idx) = target_idx else {
+            // Check if a raider is in range but hidden behind a planet or station
+            if let Some((_, blocked_name)) = self
+                .raiders
+                .iter()
+                .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range)
+                .find_map(|r| los_blocker(r.pos).map(|b| (r.pos.dist(self.pilot.pos), b)))
+            {
+                return Err(format!("Atış hattı kapalı: {blocked_name} aradan geçiyor."));
+            }
             return Err(format!("Lazer menzilinde ({:.1} km) kilitli Kragor hedefi yok.", weapon_range / 1000.0));
         };
 
@@ -604,7 +642,12 @@ impl Simulation {
         let sys_id = self.pilot.system_id.clone();
         let lock_range = self.pilot.ship.weapon_range() * 1.45;
         let mut candidates: Vec<(String, String, f64)> = self.raiders.iter()
-            .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= lock_range)
+            .filter(|r| {
+                r.system_id == sys_id
+                    && r.respawn_timer <= 0.0
+                    && r.pos.dist(self.pilot.pos) <= lock_range
+                    && self.universe.system(&sys_id).is_none_or(|sys| segment_blocked(sys, self.pilot.pos, r.pos).is_none())
+            })
             .map(|r| (r.id.clone(), r.name.clone(), r.pos.dist(self.pilot.pos)))
             .collect();
         if candidates.is_empty() {
@@ -3259,6 +3302,36 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
     pilot.autopilot = Some(ap);
 }
 
+/// Returns the name of the first solid celestial body (star/planet/moon) or station
+/// intersecting the line segment `a -> b`, blocking weapon line of sight.
+fn segment_blocked(sys: &universe::StarSystem, a: Vec3, b: Vec3) -> Option<String> {
+    let ab = b.sub(a);
+    let len_sq = ab.dot(ab);
+    if len_sq < 1.0 {
+        return None;
+    }
+    let hits = |center: Vec3, radius: f64| -> bool {
+        let t = (center.sub(a).dot(ab) / len_sq).clamp(0.0, 1.0);
+        let closest = a.add(ab.scale(t));
+        closest.dist(center) < radius
+    };
+    for body in &sys.bodies {
+        if matches!(
+            body.kind,
+            universe::BodyKind::Star | universe::BodyKind::Planet | universe::BodyKind::Moon
+        ) && hits(body.pos, body.radius)
+        {
+            return Some(body.name.clone());
+        }
+    }
+    for st in &sys.stations {
+        if hits(st.pos, st.radius) {
+            return Some(st.name.clone());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3444,5 +3517,41 @@ mod tests {
         }
         assert!(sim.pilot.autopilot.is_none(), "Autopilot must stop automatically when fuel runs out");
         assert!(sim.pilot.fuel <= 0.01, "Fuel should be depleted");
+    }
+
+    #[test]
+    fn weapon_blocked_by_planet_and_station() {
+        let mut sim = Simulation::new();
+        let st = sim.universe.system("merkez").unwrap().stations[0].clone();
+        // Place pilot on one side of station and a Kragor raider directly on the opposite side
+        sim.pilot.pos = st.pos.add(Vec3::new(0.0, 0.0, -(st.radius + 450.0)));
+        sim.raiders.push(RaiderShip {
+            id: "test_kragor".into(),
+            name: "Kragor Test".into(),
+            system_id: "merkez".into(),
+            pos: st.pos.add(Vec3::new(0.0, 0.0, st.radius + 450.0)),
+            home_pos: st.pos,
+            dir: Vec3::new(0.0, 0.0, -1.0),
+            hp: 100.0,
+            max_hp: 100.0,
+            bounty: 350,
+            fire_cd: 2.0,
+            beam_timer: 0.0,
+            hit_flash: 0.0,
+            respawn_timer: 0.0,
+            orbit_phase: 0.0,
+            aggro: false,
+        });
+        sim.pilot.locked_raider_id = Some("test_kragor".into());
+        assert!(
+            sim.fire_weapon().is_err(),
+            "Player must not be able to shoot through a station"
+        );
+        // Move raider sideways into clear line of sight
+        sim.raiders[0].pos = sim.pilot.pos.add(Vec3::new(900.0, 0.0, 0.0));
+        assert!(
+            sim.fire_weapon().is_ok(),
+            "Player should be able to shoot when line of sight is clear"
+        );
     }
 }
