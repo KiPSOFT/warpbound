@@ -33,6 +33,7 @@ impl Mesh {
 pub struct World {
     pub bay_progress: f64,
     pub bay_camera: Option<(f64, f64)>,
+    pub bay_look: (f64, f64),
     pub orbit: Option<crate::orbit::Orbit>,
     meshes: HashMap<&'static str, Mesh>,
     pipelines: [RenderPipeline; 7],
@@ -343,6 +344,7 @@ impl World {
         Self {
             bay_progress: 1.,
             bay_camera: None,
+            bay_look: (0., 0.),
             orbit: None,
             meshes,
             pipelines,
@@ -359,6 +361,16 @@ impl World {
     }
     pub fn resize(&mut self, d: &Device, c: &SurfaceConfiguration) {
         self.depth = depth(d, c);
+    }
+    pub fn bay_basis(&self) -> yorunge_core::math::Basis {
+        let (yaw, pitch) = self.bay_look;
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        yorunge_core::math::Basis {
+            right: Vec3::new(cy, 0., -sy),
+            up: Vec3::new(-sy * sp, cp, -cy * sp),
+            forward: Vec3::new(sy * cp, sp, cy * cp),
+        }
     }
     pub fn draw(
         &mut self,
@@ -435,7 +447,7 @@ impl World {
             .as_ref()
             .map_or((pilot.pos, pilot.basis), |o| o.camera(pilot));
         let (eye, cam) = if berth.is_some() {
-            (Vec3::ZERO, yorunge_core::math::Basis::identity())
+            (Vec3::ZERO, self.bay_basis())
         } else {
             (eye, cam)
         };
@@ -487,60 +499,7 @@ impl World {
             }
             self.bytes.resize(start + SLOT as usize, 0);
         };
-        if let Some(st) = berth {
-            use StationKind::*;
-            let accent = match st.kind {
-                TradeHub => Vec3::new(0.24, 0.91, 0.98),
-                Outpost => Vec3::new(0.28, 0.98, 0.66),
-                Research => Vec3::new(0.56, 0.49, 1.),
-                Refinery => Vec3::new(1., 0.42, 0.17),
-                MiningPost => Vec3::new(1., 0.69, 0.07),
-                Shipyard => Vec3::new(0.22, 0.69, 1.),
-            };
-            let smooth = |u: f64| {
-                let v = u.clamp(0., 1.);
-                v * v * (3. - 2. * v)
-            };
-            let t = self.bay_progress;
-            let travel = smooth(t);
-            let gate = smooth((t - 0.05) / 0.36);
-            let origin = Vec3::new(
-                0.,
-                -4. * (1. - smooth((t - 0.58) / 0.4)),
-                87. * (1. - travel),
-            );
-            if let Some((horizontal, vertical)) = self.bay_camera {
-                let offset = Vec3::new(
-                    -horizontal * 6.0 - (time * 0.46).sin() * 1.4,
-                    vertical * 2.0 - 0.6,
-                    -2.2 - 1.5 * (time * 0.29).sin(),
-                );
-                add(6, "shuttlebay", offset, 1., 0., 1., zero, accent, identity);
-                return;
-            }
-            if origin.z > 10. {
-                add(6, "bay", origin, 1., 0., 0., zero, accent, identity);
-            }
-            add(6, "shuttlebay", origin, 1., 0., 1., zero, accent, identity);
-            add(6, "windshield", zero, 1., 0., 2., zero, accent, identity);
-            for side in [-1., 1.] {
-                if gate < 1. {
-                    add(
-                        6,
-                        "hatch",
-                        origin.add(Vec3::new(side * gate * 16., 0., -44.)),
-                        1.,
-                        0.,
-                        0.,
-                        zero,
-                        accent,
-                        [x.scale(side), y, z],
-                    );
-                }
-            }
-            return;
-        }
-        // Keep the sky centred on the eye, including in external camera mode.
+        // Keep the live 3D nebula skybox centered on the eye — both in space AND visible through the open hangar front!
         let seed = sys.id.bytes().fold(2166136261u32, |h, b| {
             (h ^ u32::from(b)).wrapping_mul(16777619)
         });
@@ -593,6 +552,87 @@ impl World {
             core,
             [x.scale(sys.sky as u8 as f64), comet_dir, away],
         );
+        if let Some(st) = berth {
+            use StationKind::*;
+            let accent = match st.kind {
+                TradeHub => Vec3::new(0.24, 0.91, 0.98),
+                Outpost => Vec3::new(0.28, 0.98, 0.66),
+                Research => Vec3::new(0.56, 0.49, 1.),
+                Refinery => Vec3::new(1., 0.42, 0.17),
+                MiningPost => Vec3::new(1., 0.69, 0.07),
+                Shipyard => Vec3::new(0.22, 0.69, 1.),
+            };
+            let smooth = |u: f64| {
+                let v = u.clamp(0., 1.);
+                v * v * (3. - 2. * v)
+            };
+            let t = self.bay_progress;
+            let travel = smooth(t);
+            let gate = smooth((t - 0.05) / 0.36);
+            let origin = Vec3::new(
+                0.,
+                -4. * (1. - smooth((t - 0.58) / 0.4)),
+                87. * (1. - travel),
+            );
+            let bay_origin = if let Some((horizontal, vertical)) = self.bay_camera {
+                Vec3::new(
+                    -horizontal * 5.0 - (time * 0.46).sin() * 1.1,
+                    vertical * 1.8 - 0.5,
+                    -2.2 - 1.2 * (time * 0.29).sin(),
+                )
+            } else {
+                origin
+            };
+            if self.bay_camera.is_none() && bay_origin.z > 10. {
+                add(6, "bay", bay_origin, 1., 0., 0., zero, accent, identity);
+            }
+            add(6, "shuttlebay", bay_origin, 1., 0., 1., zero, accent, identity);
+            // Render real high-detail 3D WARPBOUND ships parked on the illuminated hangar pads!
+            let bay_light = Vec3::new(0.14, 0.96, -0.24).norm();
+            let parked_ships: [(&str, Vec3, f64, Vec3); 6] = [
+                ("mekik", Vec3::new(-11.5, -6.55, 21.0), 2.35, Vec3::new(0.65, 0., 0.76)),
+                ("kesif", Vec3::new(-10.5, -6.45, 36.5), 2.55, Vec3::new(0.55, 0., 0.84)),
+                ("madenci", Vec3::new(-10.0, -6.40, 47.0), 2.25, Vec3::new(0.42, 0., 0.91)),
+                ("yuk_gemisi", Vec3::new(11.5, -6.30, 21.0), 2.55, Vec3::new(-0.65, 0., 0.76)),
+                ("mekik", Vec3::new(10.5, -6.55, 36.5), 2.30, Vec3::new(-0.55, 0., 0.84)),
+                ("kesif", Vec3::new(10.0, -6.45, 47.0), 2.45, Vec3::new(-0.42, 0., 0.91)),
+            ];
+            for (mesh_id, pos, scale, dir) in parked_ships {
+                let fwd = dir.norm();
+                let side = y.cross(fwd).norm();
+                let up = fwd.cross(side).norm();
+                add(
+                    2,
+                    mesh_id,
+                    bay_origin.add(pos),
+                    scale,
+                    0.,
+                    0.,
+                    bay_light,
+                    zero,
+                    [side, up, fwd],
+                );
+            }
+            if self.bay_camera.is_none() {
+                add(6, "windshield", zero, 1., 0., 2., zero, accent, identity);
+                for side in [-1., 1.] {
+                    if gate < 1. {
+                        add(
+                            6,
+                            "hatch",
+                            bay_origin.add(Vec3::new(side * gate * 16., 0., -44.)),
+                            1.,
+                            0.,
+                            0.,
+                            zero,
+                            accent,
+                            [x.scale(side), y, z],
+                        );
+                    }
+                }
+            }
+            return;
+        }
         let mut stars = Vec::new();
         for b in &sys.bodies {
             if !matches!(b.kind, BodyKind::Planet | BodyKind::Moon | BodyKind::Star) {

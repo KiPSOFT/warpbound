@@ -71,6 +71,8 @@ struct Interface {
     until: f64,
     docked: bool,
     inspect_bay: bool,
+    bay_yaw: f64,
+    bay_pitch: f64,
     entry: Option<f64>,
     mouse_blocked: bool,
     last_hull: Option<f64>,
@@ -111,6 +113,12 @@ impl Cockpit {
             ),
             renderer: egui_wgpu::Renderer::new(d, format, None, 1, false),
         }
+    }
+    pub fn bay_look(&self) -> (f64, f64) {
+        if !self.ui.docked || self.ui.entry.is_some() {
+            return (0., 0.);
+        }
+        (self.ui.bay_yaw, self.ui.bay_pitch)
     }
     pub fn bay_camera(&self) -> Option<(f64, f64)> {
         if !self.ui.inspect_bay || !self.ui.docked || self.ui.entry.is_some() {
@@ -326,6 +334,8 @@ impl Interface {
             until: 0.,
             docked: false,
             inspect_bay: false,
+            bay_yaw: 0.,
+            bay_pitch: 0.,
             entry: None,
             mouse_blocked: false,
             last_hull: None,
@@ -414,7 +424,39 @@ impl Interface {
             self.hit_until = s.time_sec + 3.;
         }
         let now = ctx.input(|i| i.time);
-        if !docked { self.inspect_bay = false; }
+        if !docked {
+            self.inspect_bay = false;
+            self.bay_yaw = 0.;
+            self.bay_pitch = 0.;
+        } else if self.entry.is_none() && !self.menu && !self.net.auth && !self.guide_open && !self.net.session_replaced {
+            let (mut target_yaw, mut target_pitch) = ctx.input(|i| {
+                let r = i.screen_rect();
+                let delta = (i.pointer.hover_pos().unwrap_or(r.center()) - r.center())
+                    / r.size().max(vec2(1., 1.));
+                let mut y = (delta.x as f64 * 1.95).clamp(-0.96, 0.96);
+                let mut p = (-delta.y as f64 * 0.72).clamp(-0.32, 0.34);
+                if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
+                    y = -0.92;
+                } else if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) {
+                    y = 0.92;
+                }
+                if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) {
+                    p = 0.30;
+                } else if i.key_down(egui::Key::S) || i.key_down(egui::Key::ArrowDown) {
+                    p = -0.26;
+                }
+                (y, p)
+            });
+            if !self.inspect_bay {
+                target_yaw = target_yaw.clamp(-0.88, 0.88);
+                target_pitch = target_pitch.clamp(-0.26, 0.28);
+            }
+            self.bay_yaw += (target_yaw - self.bay_yaw) * 0.14;
+            self.bay_pitch += (target_pitch - self.bay_pitch) * 0.14;
+        } else {
+            self.bay_yaw *= 0.88;
+            self.bay_pitch *= 0.88;
+        }
         if was_online != self.net.online() {
             self.docked = docked;
             self.entry = None;

@@ -158,11 +158,15 @@ impl Renderer {
             ..Default::default()
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let basis = self
-            .world
-            .orbit
-            .as_ref()
-            .map_or(sim.pilot.basis, |o| o.camera(&sim.pilot).1);
+        self.world.bay_look = self.cockpit.bay_look();
+        let basis = if sim.pilot.docked_station_id.is_some() {
+            self.world.bay_basis()
+        } else {
+            self.world
+                .orbit
+                .as_ref()
+                .map_or(sim.pilot.basis, |o| o.camera(&sim.pilot).1)
+        };
         let w = self.config.width as f64;
         let h = self.config.height as f64;
         self.data.clear();
