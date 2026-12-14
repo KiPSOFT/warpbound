@@ -404,7 +404,10 @@ async function buildSyncPayload(db, p, forcePose = false) {
   let market = null;
   if (p.docked_station_id) {
     const mkRows = await db.prepare("SELECT commodity_id as id, stock FROM markets WHERE station_id = ?1").bind(p.docked_station_id).all();
-    market = (mkRows.results || []).map((r) => ({ id: r.id, stock: r.stock }));
+    market = (mkRows.results || []).map((r) => {
+      const mp = marketPrices(r.id, r.stock, uniCfg);
+      return { id: r.id, stock: r.stock, buy_price: mp.buy, sell_price: mp.sell };
+    });
   }
 
   const remotePlayers = [];
@@ -1223,6 +1226,7 @@ export default {
           ? `⚡ Lazer Silahı Seviye ${p[col]} yükseltildi (-${cost} GPL).`
           : `Gemi yükseltmesi tamamlandı (-${cost} GPL).`;
       } else if (cmd === "claim_bounty") {
+        const uniCfg = await getUniverseaConfig(db);
         const baseBounty = Math.max(250, Math.min(750, Math.round(Number(body.bounty) || 350)));
         const rewardMult = Number(uniCfg.reward_multiplier) || 1.0;
         const bounty = Math.max(250, Math.min(1200, Math.round(baseBounty * rewardMult)));
@@ -1279,13 +1283,14 @@ export default {
         } else if (!st.has_shipyard) {
           return jsonResp({ ok: false, error: "Yeni gemi satın almak için tersaneli bir istasyona yanaşın." }, 400);
         }
-        const targetCap = target.base_cargo + (p.cargo_level || 0) * 14;
+        const targetCaps = shipCaps(target.id, p.cargo_level, p.fuel_level, p.warp_level);
+        const targetCap = targetCaps.cargoCap;
         if (cargoUsed(cargo) > targetCap) {
           return jsonResp({ ok: false, error: `Mevcut yük (${cargoUsed(cargo)}t) yeni geminin kapasitesini (${targetCap}t) aşıyor.` }, 400);
         }
         const oldShipId = p.ship_id;
         const oldSpec = SHIPS[oldShipId] || SHIPS.mekik;
-        const targetMaxFuel = target.base_fuel + (p.fuel_level || 0) * 40;
+        const targetMaxFuel = targetCaps.maxFuel;
         if (isOwned) {
           shipLocs[oldShipId] = st.id;
           delete shipLocs[target.id];

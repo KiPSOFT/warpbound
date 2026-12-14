@@ -34,8 +34,9 @@ function notifyLeave() {
       sessionStorage.getItem("warpbound_live_warpbound_guest_secret") ||
       sessionStorage.getItem("warpbound_guest_secret") ||
       "";
+    const client_session_id = sessionStorage.getItem("warpbound_tab_sid") || "";
     if (!token && !guest_secret) return;
-    const payload = new Blob([JSON.stringify({ token, guest_secret })], { type: "application/json" });
+    const payload = new Blob([JSON.stringify({ token, guest_secret, client_session_id })], { type: "application/json" });
     navigator.sendBeacon("/api/leave", payload);
   } catch {}
 }

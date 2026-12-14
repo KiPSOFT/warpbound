@@ -113,7 +113,6 @@ impl World {
             "sphere",
             "bay",
             "shuttlebay",
-            "windshield",
             "hatch",
             "crust",
             "oceanic",

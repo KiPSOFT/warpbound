@@ -86,7 +86,14 @@ pub fn random_session_id() -> String {
     {
         let _ = getrandom::getrandom(&mut bytes);
     }
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    let sid: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    #[cfg(target_arch = "wasm32")]
+    if let Some(win) = web_sys::window() {
+        if let Ok(Some(ss)) = win.session_storage() {
+            let _ = ss.set_item("warpbound_tab_sid", &sid);
+        }
+    }
+    sid
 }
 
 pub fn guest() -> Option<(String, String)> {

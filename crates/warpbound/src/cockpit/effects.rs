@@ -307,7 +307,7 @@ pub fn targets(p: &Painter, r: Rect, s: &Simulation, eye: Vec3, cam: Basis, deck
         }
     }
 }
-pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool) {
+pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool, top_offset: f32) {
     let a = &s.pilot;
     let critical = a.hull / a.ship.max_hull() <= 0.30;
     let pulse = if critical {
@@ -361,7 +361,10 @@ pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool) {
         WHITE,
         (r.width() - 48.).max(80.),
     );
-    let banner = Rect::from_center_size(pos2(r.center().x, 78.), galley.size() + vec2(32., 14.));
+    let banner = Rect::from_center_size(
+        pos2(r.center().x, 78. + top_offset),
+        galley.size() + vec2(32., 14.),
+    );
     p.rect(
         banner,
         16.,

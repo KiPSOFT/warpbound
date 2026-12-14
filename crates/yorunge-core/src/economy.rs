@@ -77,6 +77,8 @@ pub struct MarketSlot {
     pub target_stock: f64,
     pub production_per_sec: f64,
     pub consumption_per_sec: f64,
+    pub server_buy_price: Option<i64>,
+    pub server_sell_price: Option<i64>,
 }
 
 impl MarketSlot {
@@ -168,12 +170,18 @@ impl EconomyState {
     }
 
     pub fn effective_buy_price(&self, slot: &MarketSlot) -> i64 {
+        if let Some(p) = slot.server_buy_price {
+            return p.max(10);
+        }
         ((slot.buy_price() as f64) * self.commodity_mult(slot.commodity))
             .round()
             .max(10.0) as i64
     }
 
     pub fn effective_sell_price(&self, slot: &MarketSlot) -> i64 {
+        if let Some(p) = slot.server_sell_price {
+            return p.max(8);
+        }
         ((slot.sell_price() as f64) * self.commodity_mult(slot.commodity))
             .round()
             .max(8.0) as i64
@@ -188,6 +196,8 @@ impl EconomyState {
             target_stock: target,
             production_per_sec: prod,
             consumption_per_sec: cons,
+            server_buy_price: None,
+            server_sell_price: None,
         };
         self.markets.insert(
             station_id.to_string(),
@@ -215,6 +225,8 @@ impl EconomyState {
             target_stock: target,
             production_per_sec: prod,
             consumption_per_sec: cons,
+            server_buy_price: None,
+            server_sell_price: None,
         };
 
         // Merkez Limanı: produces Gıda, Teknoloji, Tıbbi; consumes İşlenmiş Metal

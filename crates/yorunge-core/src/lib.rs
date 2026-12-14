@@ -886,6 +886,46 @@ impl Simulation {
         best
     }
 
+    fn anomaly_lock_error(&self, body_id: &str) -> Option<String> {
+        if !body_id.ends_with("_anomali") {
+            return None;
+        }
+        let scanned = &self.pilot.exploration.scanned_bodies;
+        if body_id == "sinir_anomali" {
+            let have = scanned.iter().filter(|id| !id.ends_with("_anomali")).count();
+            if have < 2 {
+                return Some(format!(
+                    "Şifreli Sınır Warp İzi: Tarama için önce en az 2 gök cismi tarayın ({have}/2)."
+                ));
+            }
+            return None;
+        }
+        if let Some(sys) = self
+            .universe
+            .systems
+            .iter()
+            .find(|s| s.bodies.iter().any(|b| b.id == body_id))
+        {
+            let ordinary: Vec<&str> = sys
+                .bodies
+                .iter()
+                .filter(|b| b.scannable && !b.id.ends_with("_anomali"))
+                .map(|b| b.id.as_str())
+                .collect();
+            let need = ((ordinary.len() * 3).div_ceil(4))
+                .max(3)
+                .min(ordinary.len());
+            let have = ordinary.iter().filter(|id| scanned.contains(**id)).count();
+            if have < need {
+                return Some(format!(
+                    "Şifreli Sınır Warp İzi: Önce {} sisteminde en az {need} gök cismi tarayın ({have}/{need}).",
+                    sys.name
+                ));
+            }
+        }
+        None
+    }
+
     pub fn start_scan(&mut self) -> Result<String, String> {
         if self.pilot.docked_station_id.is_some() {
             return Err("Tarama yapmak için istasyondan ayrılın.".into());
@@ -893,6 +933,9 @@ impl Simulation {
         let (bid, bname, _d) = self
             .nearest_scannable_body()
             .ok_or_else(|| "Tarama menzilinde taranmamış gök cismi veya warp anomalisi yok.".to_string())?;
+        if let Some(err) = self.anomaly_lock_error(&bid) {
+            return Err(err);
+        }
         self.pilot.scan_active = true;
         self.pilot.scan_target_id = Some(bid.clone());
         self.pilot.target_id = Some(bid);
@@ -922,6 +965,9 @@ impl Simulation {
     pub fn complete_scan(&mut self, body_id: &str) -> Result<String, String> {
         if self.pilot.exploration.scanned_bodies.contains(body_id) {
             return Ok("Bu cisim zaten tarandı.".into());
+        }
+        if let Some(err) = self.anomaly_lock_error(body_id) {
+            return Err(err);
         }
         let disc = make_discovery_for_body(&self.universe, body_id)
             .ok_or_else(|| "Taranabilir cisim bulunamadı.".to_string())?;
@@ -1945,6 +1991,8 @@ impl Simulation {
                             if let Some(c) = Commodity::from_id(cid) {
                                 if let Some(slot) = market.slot_mut(c) {
                                     slot.stock = stock;
+                                    slot.server_buy_price = item.get("buy_price").and_then(|v| v.as_i64());
+                                    slot.server_sell_price = item.get("sell_price").and_then(|v| v.as_i64());
                                 }
                             }
                         }
@@ -2053,6 +2101,7 @@ impl Simulation {
                 }
             }
             if let Some(sc) = exp.get("scanned_bodies").and_then(|v| v.as_arr()) {
+                self.pilot.exploration.scanned_bodies.clear();
                 for s in sc {
                     if let Some(id) = s.as_str() {
                         self.pilot.exploration.scanned_bodies.insert(id.to_string());

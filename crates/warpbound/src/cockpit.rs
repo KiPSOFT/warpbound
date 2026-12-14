@@ -356,9 +356,16 @@ impl Interface {
     }
 
     fn command(&mut self, s: &mut Simulation, cmd: Value) {
+        let close_nav = matches!(
+            cmd["cmd"].as_str(),
+            Some("start_autopilot" | "undock" | "select_target")
+        );
         if self.net.route(s, cmd.clone()) {
             self.refresh = 0.;
             self.until = 0.;
+            if close_nav {
+                self.menu = false;
+            }
             return;
         }
         let res: Value =
@@ -608,8 +615,13 @@ impl Interface {
             self.guide_modal(ctx);
             return;
         }
+        let has_uni_banner = !self.menu
+            && (self.uni_banner_until > s.time_sec && !self.uni_banner.is_empty()
+                || self.net.data["active_event"]["title"]
+                    .as_str()
+                    .is_some_and(|t| !t.is_empty()));
         let fg_damage = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("damage-vignette")));
-        effects::damage(&fg_damage, rect, s, en);
+        effects::damage(&fg_damage, rect, s, en, if has_uni_banner { 52. } else { 0. });
         // Track new Universea global notices & show live Universea event / announcement banner
         if let Some(arr) = self.net.data["global_notices"].as_array() {
             if let Some(last) = arr.last() {

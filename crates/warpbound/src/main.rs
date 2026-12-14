@@ -476,7 +476,11 @@ impl ApplicationHandler for App {
                             o.bank += (-strafe * 0.22 - o.bank) * 0.12;
                         }
                         let (yaw, pitch) = self.mouse.tick();
-                        self.sim.set_input(thrust, strafe, yaw, pitch, roll);
+                        if self.sim.pilot.docked_station_id.is_some() {
+                            self.sim.set_input(0., 0., 0., 0., 0.);
+                        } else {
+                            self.sim.set_input(thrust, strafe, yaw, pitch, roll);
+                        }
                         self.sim.step(DT);
                     }
                     self.acc -= DT;
