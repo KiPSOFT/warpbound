@@ -134,9 +134,11 @@ pub struct Mission {
 pub struct NpcShip {
     pub id: String,
     pub name: String,
+    pub ship_id: String,
     pub ship_name: String,
     pub system_id: String,
     pub pos: Vec3,
+    pub origin_pos: Vec3,
     pub target_station_id: String,
     pub target_pos: Vec3,
     pub commodity: Commodity,
@@ -401,8 +403,12 @@ impl EconomyState {
         for (idx, npc) in self.npcs.iter_mut().enumerate() {
             let delta = npc.target_pos.sub(npc.pos);
             let dist = delta.len();
-            if dist <= 320.0 {
-                delivered_indices.push(idx);
+            if dist <= 340.0 {
+                if npc.id.starts_with("uni_npc_") || npc.id.starts_with("amb_npc_") {
+                    std::mem::swap(&mut npc.origin_pos, &mut npc.target_pos);
+                } else {
+                    delivered_indices.push(idx);
+                }
             } else {
                 npc.pos = npc.pos.add(delta.norm().scale(npc.speed * dt));
             }
@@ -515,9 +521,11 @@ impl EconomyState {
                     self.npcs.push(NpcShip {
                         id: format!("npc_{}", self.next_npc_seq),
                         name: format!("NPC Kervan-{:02}", self.next_npc_seq % 100),
+                        ship_id: "yuk_gemisi".into(),
                         ship_name: "Kervan Y-4 (NPC)".into(),
                         system_id: sys.id.clone(),
                         pos: spawn_pos,
+                        origin_pos: spawn_pos,
                         target_station_id: st.id.clone(),
                         target_pos: st.pos,
                         commodity: m.commodity,
@@ -526,6 +534,56 @@ impl EconomyState {
                     });
                 }
             }
+        }
+    }
+
+    pub fn ensure_ambient_convoys(&mut self, universe: &Universe, system_id: &str) {
+        let count_here = self.npcs.iter().filter(|n| n.system_id == system_id).count();
+        if count_here >= 2 {
+            return;
+        }
+        let Some(sys) = universe.system(system_id) else {
+            return;
+        };
+        if sys.stations.is_empty() {
+            return;
+        }
+        let templates = [
+            ("Kervan İkmal Konvoyu", "yuk_gemisi", "Kervan Y-4 (NPC)", Commodity::YakitHucresi, 210.0),
+            ("Sektör Maden Taşıyıcısı", "madenci", "Kazıcı D-3 (NPC)", Commodity::Cevher, 195.0),
+            ("Hızlı Kurye Mekiği", "mekik", "Kırlangıç M-1 (NPC)", Commodity::Tibbi, 265.0),
+        ];
+        for i in count_here..2 {
+            let id = format!("amb_npc_{}_{}", system_id, i + 1);
+            if self.npcs.iter().any(|n| n.id == id) {
+                continue;
+            }
+            let st_a = &sys.stations[i % sys.stations.len()];
+            let (origin, target, target_st_id) = if sys.stations.len() >= 2 {
+                let st_b = &sys.stations[(i + 1) % sys.stations.len()];
+                (st_a.pos, st_b.pos, st_b.id.clone())
+            } else {
+                let ang = 0.9 + (i as f64) * 2.1;
+                let far = st_a.pos.add(Vec3::new(ang.cos() * 6400.0, 180.0 * (i as f64 - 0.5), ang.sin() * 6400.0));
+                (far, st_a.pos, st_a.id.clone())
+            };
+            let t = templates[i % templates.len()];
+            let start_frac = 0.22 + (i as f64) * 0.34;
+            let pos = origin.add(target.sub(origin).scale(start_frac));
+            self.npcs.push(NpcShip {
+                id,
+                name: t.0.into(),
+                ship_id: t.1.into(),
+                ship_name: t.2.into(),
+                system_id: system_id.to_string(),
+                pos,
+                origin_pos: origin,
+                target_station_id: target_st_id,
+                target_pos: target,
+                commodity: t.3,
+                amount: 14,
+                speed: t.4,
+            });
         }
     }
 }

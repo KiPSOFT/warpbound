@@ -772,7 +772,13 @@ impl World {
             );
         };
         for n in sim.economy.npcs.iter().filter(|n| n.system_id == sys.id) {
-            ship("yuk_gemisi", n.pos, 20., n.target_pos.sub(n.pos));
+            let (mesh_id, scale) = match n.ship_id.as_str() {
+                "madenci" => ("madenci", 18.),
+                "kesif" => ("kesif", 19.5),
+                "mekik" => ("mekik", 16.5),
+                _ => ("yuk_gemisi", 20.),
+            };
+            ship(mesh_id, n.pos, scale, n.target_pos.sub(n.pos));
         }
         for r in sim
             .raiders

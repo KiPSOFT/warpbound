@@ -250,6 +250,7 @@ impl Simulation {
 
         // Tick background economy & NPC freighters
         self.economy.step(&self.universe, dt);
+        self.economy.ensure_ambient_convoys(&self.universe, &self.pilot.system_id);
 
         // Tick player active mission timers & apply timeout penalty when expired
         let mut expired_missions = Vec::new();
@@ -1972,10 +1973,88 @@ impl Simulation {
         }
 
         if let Some(bm_arr) = data.get("board_missions").and_then(|v| v.as_arr()) {
+            let prev_ages: std::collections::HashMap<String, f64> = self
+                .economy
+                .board_missions
+                .iter()
+                .map(|m| (m.id.clone(), m.age_unclaimed))
+                .collect();
             self.economy.board_missions.clear();
             for m in bm_arr {
-                if let Some(parsed_m) = parse_mission_json(m) {
+                if let Some(mut parsed_m) = parse_mission_json(m) {
+                    if let Some(&age) = prev_ages.get(&parsed_m.id) {
+                        parsed_m.age_unclaimed = age;
+                    }
                     self.economy.board_missions.push(parsed_m);
+                }
+            }
+        }
+
+        if let Some(nc_arr) = data.get("npc_convoys").and_then(|v| v.as_arr()) {
+            if !nc_arr.is_empty() {
+                let prev_npcs: std::collections::HashMap<String, (Vec3, Vec3, Vec3)> = self
+                    .economy
+                    .npcs
+                    .iter()
+                    .map(|n| (n.id.clone(), (n.pos, n.origin_pos, n.target_pos)))
+                    .collect();
+                // Keep non-Universea NPCs in other systems, refresh Universea convoys cleanly without teleporting!
+                self.economy.npcs.retain(|n| !n.id.starts_with("uni_npc_"));
+                for (i, c) in nc_arr.iter().enumerate() {
+                    let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let sid = c.get("system_id").and_then(|v| v.as_str()).unwrap_or("");
+                    if cid.is_empty() || sid.is_empty() {
+                        continue;
+                    }
+                    let Some(sys) = self.universe.system(sid) else {
+                        continue;
+                    };
+                    if sys.stations.is_empty() {
+                        continue;
+                    }
+                    let cname = c.get("name").and_then(|v| v.as_str()).unwrap_or("Universea Konvoyu");
+                    let ship_id = c.get("ship_id").and_then(|v| v.as_str()).unwrap_or("yuk_gemisi");
+                    let comm = c
+                        .get("commodity")
+                        .and_then(|v| v.as_str())
+                        .and_then(Commodity::from_id)
+                        .unwrap_or(Commodity::YakitHucresi);
+                    let amount = c.get("amount").and_then(|v| v.as_u64()).unwrap_or(16) as u32;
+                    let st_a = &sys.stations[i % sys.stations.len()];
+                    let (def_origin, def_target, target_st_id) = if sys.stations.len() >= 2 {
+                        let st_b = &sys.stations[(i + 1) % sys.stations.len()];
+                        (st_a.pos, st_b.pos, st_b.id.clone())
+                    } else {
+                        let ang = 0.7 + (i as f64) * 1.9;
+                        let far = st_a.pos.add(Vec3::new(ang.cos() * 6800.0, 160.0, ang.sin() * 6800.0));
+                        (far, st_a.pos, st_a.id.clone())
+                    };
+                    let (pos, origin_pos, target_pos) = if let Some(&(p, o, t)) = prev_npcs.get(cid) {
+                        (p, o, t)
+                    } else {
+                        let frac = 0.25 + ((i % 3) as f64) * 0.25;
+                        (def_origin.add(def_target.sub(def_origin).scale(frac)), def_origin, def_target)
+                    };
+                    let (ship_name, speed) = match ship_id {
+                        "madenci" => ("Kazıcı D-3 (NPC)", 195.0),
+                        "kesif" => ("Ufuk K-7 (NPC)", 255.0),
+                        "mekik" => ("Kırlangıç M-1 (NPC)", 275.0),
+                        _ => ("Kervan Y-4 (NPC)", 215.0),
+                    };
+                    self.economy.npcs.push(economy::NpcShip {
+                        id: cid.to_string(),
+                        name: cname.to_string(),
+                        ship_id: ship_id.to_string(),
+                        ship_name: ship_name.into(),
+                        system_id: sid.to_string(),
+                        pos,
+                        origin_pos,
+                        target_station_id: target_st_id,
+                        target_pos,
+                        commodity: comm,
+                        amount,
+                        speed,
+                    });
                 }
             }
         }

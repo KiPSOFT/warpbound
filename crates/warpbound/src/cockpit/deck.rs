@@ -161,6 +161,39 @@ impl Interface {
                     pcol,
                 );
             }
+            for npc in &s.economy.npcs {
+                if npc.system_id != sys.id {
+                    continue;
+                }
+                let Some(at) = screen(npc.pos) else { continue };
+                if !r.contains(at) {
+                    continue;
+                }
+                let dist = npc.pos.dist(eye);
+                if dist > 18000. {
+                    continue;
+                }
+                let ray = npc.pos.sub(eye).norm();
+                if sys.bodies.iter().any(|b| {
+                    let d = b.pos.sub(eye).dot(ray);
+                    d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                }) {
+                    continue;
+                }
+                let ncol = Color32::from_rgb(245, 198, 96);
+                let sz = 8.5;
+                line(p, at + vec2(-sz, -sz), at + vec2(-sz + 4.5, -sz), 1.4, ncol);
+                line(p, at + vec2(-sz, -sz), at + vec2(-sz, -sz + 4.5), 1.4, ncol);
+                line(p, at + vec2(sz, sz), at + vec2(sz - 4.5, sz), 1.4, ncol);
+                line(p, at + vec2(sz, sz), at + vec2(sz, sz - 4.5), 1.4, ncol);
+                text(
+                    p,
+                    at + vec2(0., -16.),
+                    format!("{} · {:.1} km", npc.name, dist / 1000.),
+                    11.,
+                    ncol,
+                );
+            }
             for b in &sys.bodies {
                 if a.target_id.as_deref() == Some(&b.id) {
                     mark(&b.id, &b.name, b.pos);

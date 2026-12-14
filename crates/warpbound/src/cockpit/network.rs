@@ -321,6 +321,7 @@ impl Network {
                     "active_event": data["active_event"],
                     "active_hazards": data["active_hazards"],
                     "kragor_zones": data["kragor_zones"],
+                    "npc_convoys": data["npc_convoys"],
                 });
                 for field in ["dynamic_systems", "dynamic_stations"] {
                     if data[field].is_array() && self.data[field] != data[field] {

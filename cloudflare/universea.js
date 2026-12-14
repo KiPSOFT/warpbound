@@ -46,6 +46,10 @@ export async function getUniverseaConfig(db) {
   const kragorZones = Array.isArray(rawKragor)
     ? rawKragor.filter((z) => z && z.system_id && (!z.expires_unix || Number(z.expires_unix) > now))
     : [];
+  const rawConvoys = parseJsonSafe(map.npc_convoys_json, null);
+  const npcConvoys = Array.isArray(rawConvoys)
+    ? rawConvoys.filter((c) => c && c.system_id && (!c.expires_unix || Number(c.expires_unix) > now))
+    : [];
   const rawCommMult = parseJsonSafe(map.commodity_multipliers_json, {});
   const commMult = rawCommMult && typeof rawCommMult === "object" && !Array.isArray(rawCommMult) ? rawCommMult : {};
   const rawRecentKills = parseJsonSafe(map.recent_kragor_kills_json, []);
@@ -63,6 +67,7 @@ export async function getUniverseaConfig(db) {
     commodity_multipliers: commMult,
     active_hazards: activeHazards,
     kragor_zones: kragorZones,
+    npc_convoys: npcConvoys,
     recent_kragor_kills: recentKragorKills,
     active_event: parseJsonSafe(map.active_event_json, null),
     last_cron_unix: parseInt(map.last_cron_unix || "0", 10) || 0,
@@ -263,6 +268,13 @@ export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, c
     );
   } else {
     lines.push("Aktif Kragor Akıncı Bölgeleri: Yok (henüz Kragor akını konuşlandırılmadı)");
+  }
+  if (cfg.npc_convoys && cfg.npc_convoys.length > 0) {
+    lines.push(
+      `Aktif Universea NPC Ticaret Konvoyları: ${cfg.npc_convoys
+        .map((c) => `${c.name} [${c.system_id}, ${c.ship_id}, ${c.commodity}]`)
+        .join(" | ")}`
+    );
   }
   const killCounts = {};
   for (const k of cfg.recent_kragor_kills || []) {
@@ -1546,6 +1558,15 @@ Kurallar:
       "label": "Kısa filo adı/durumu"
     }
   ],
+  "npc_convoys": [
+    {
+      "name": "Kısa konvoy adı (ör. Merkez İkmal Konvoyu)",
+      "ship_id": "yuk_gemisi|madenci|kesif|mekik",
+      "system_id": "merkez|kusak|sinir|...",
+      "commodity": "cevher|metal|gida|teknoloji|yakit_hucresi|tibbi",
+      "amount": 18
+    }
+  ],
   "intel_notice": "Filolar sektör değiştirdiyse 1 kısa Türkçe cümlelik radar istihbaratı (değişmediyse boş bırak)",
   "intel_notice_en": "If fleets moved sectors, 1 short English radar intel sentence (empty if unchanged)"
 }`;
@@ -1591,11 +1612,61 @@ Kurallar:
     }
   }
 
+  let nextConvoys = [];
+  const validShips = new Set(["yuk_gemisi", "madenci", "kesif", "mekik"]);
+  const validComms = new Set(["cevher", "metal", "gida", "teknoloji", "yakit_hucresi", "tibbi"]);
+  if (ai.ok && Array.isArray(ai.data?.npc_convoys)) {
+    for (let i = 0; i < ai.data.npc_convoys.length && nextConvoys.length < 6; i++) {
+      const c = ai.data.npc_convoys[i];
+      const sid = String(c?.system_id || "");
+      if (!sid || !world.allSystems[sid]) continue;
+      const shipId = validShips.has(String(c?.ship_id || "")) ? String(c.ship_id) : "yuk_gemisi";
+      const comm = validComms.has(String(c?.commodity || "")) ? String(c.commodity) : "yakit_hucresi";
+      nextConvoys.push({
+        id: `uni_npc_${sid}_${i + 1}`,
+        name: String(c?.name || "Universea Ticaret Konvoyu").slice(0, 48),
+        ship_id: shipId,
+        system_id: sid,
+        commodity: comm,
+        amount: Math.max(6, Math.min(40, Math.round(Number(c?.amount) || 16))),
+        expires_unix: now + 3600,
+      });
+    }
+  }
+  if (nextConvoys.length === 0) {
+    const activeSysIds = [...new Set([
+      ...activePilots.map((p) => p.system_id),
+      ...activeGuests.map((g) => g.system_id),
+      "merkez",
+      "kusak",
+    ])].filter((sid) => world.allSystems[sid]);
+    const templates = [
+      { name: "Lonca İkmal Konvoyu", ship_id: "yuk_gemisi", commodity: "yakit_hucresi", amount: 22 },
+      { name: "Sektör Maden Taşıyıcısı", ship_id: "madenci", commodity: "cevher", amount: 18 },
+      { name: "Hızlı Tıbbi Kurye", ship_id: "mekik", commodity: "tibbi", amount: 10 },
+      { name: "Sınır Keşif Eskortu", ship_id: "kesif", commodity: "teknoloji", amount: 12 },
+    ];
+    for (let i = 0; i < activeSysIds.length && nextConvoys.length < 6; i++) {
+      const sid = activeSysIds[i];
+      const t = templates[i % templates.length];
+      nextConvoys.push({
+        id: `uni_npc_${sid}_1`,
+        name: t.name,
+        ship_id: t.ship_id,
+        system_id: sid,
+        commodity: t.commodity,
+        amount: t.amount,
+        expires_unix: now + 3600,
+      });
+    }
+  }
+
   const prevSig = prevZones.map((z) => z.system_id).sort().join(",");
   const nextSig = nextZones.map((z) => z.system_id).sort().join(",");
 
   await setUniverseaConfig(db, {
     kragor_zones_json: JSON.stringify(nextZones),
+    npc_convoys_json: JSON.stringify(nextConvoys),
     last_tactical_unix: now,
   });
 
