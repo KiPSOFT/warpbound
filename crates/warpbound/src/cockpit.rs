@@ -491,7 +491,7 @@ impl Interface {
             if self.en {
                 english::translate(&mut self.snapshot);
             }
-            self.refresh = s.time_sec + 0.2;
+            self.refresh = s.time_sec + if self.menu { 0.25 } else { 1.0 };
         }
         let pilot = &s.pilot;
         let external = orbit.is_some();

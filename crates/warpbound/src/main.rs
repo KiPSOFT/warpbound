@@ -468,23 +468,26 @@ impl ApplicationHandler for App {
                 if !r.cockpit.menu() && held(KeyX) && self.sim.pilot.docked_station_id.is_none() {
                     let _ = self.sim.fire_weapon();
                 }
-                const DT: f64 = 1. / 60.;
+                let frame_dt = elapsed.clamp(0.001, 0.05);
                 let pause_sim = r.cockpit.guide_active();
-                while self.acc >= DT {
-                    if !pause_sim {
-                        if let Some(o) = &mut r.world.orbit {
-                            o.bank += (-strafe * 0.22 - o.bank) * 0.12;
-                        }
-                        let (yaw, pitch) = self.mouse.tick();
+                if !pause_sim {
+                    let substeps = if frame_dt > 0.025 { 2 } else { 1 };
+                    let sub_dt = frame_dt / (substeps as f64);
+                    let bank_blend = 1. - (-frame_dt * 7.5).exp();
+                    if let Some(o) = &mut r.world.orbit {
+                        o.bank += (-strafe * 0.22 - o.bank) * bank_blend;
+                    }
+                    let (yaw, pitch) = self.mouse.tick();
+                    for _ in 0..substeps {
                         if self.sim.pilot.docked_station_id.is_some() {
                             self.sim.set_input(0., 0., 0., 0., 0.);
                         } else {
                             self.sim.set_input(thrust, strafe, yaw, pitch, roll);
                         }
-                        self.sim.step(DT);
+                        self.sim.step(sub_dt);
                     }
-                    self.acc -= DT;
                 }
+                self.acc = 0.;
                 self.audio.update(
                     &self.sim,
                     r.cockpit.muted() || !r.window.has_focus(),

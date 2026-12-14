@@ -290,7 +290,7 @@ impl Network {
                 Err(_) => Err("Bağlantı kesildi".into()),
             };
             self.pending = None;
-            self.next = s.time_sec + 1.5;
+            self.next = s.time_sec + 2.0;
             self.connected = reply.is_ok();
             let mut data = match reply {
                 Ok(v) if v["ok"] == true => v,
@@ -374,11 +374,25 @@ impl Network {
             };
             if sync["ok"] == true {
                 sync["cmd"] = json!("sync_from_server");
-                // Avoid rebuilding unchanged Universea systems and asteroid fields on every poll.
+                // Avoid rebuilding unchanged Universea systems or serializing UI-only chat/notice arrays into yorunge-core on every poll.
                 let mut update = sync.clone();
-                for field in ["dynamic_systems", "dynamic_stations"] {
-                    if self.data[field] == sync[field] {
-                        update.as_object_mut().unwrap().remove(field);
+                if let Some(obj) = update.as_object_mut() {
+                    for field in ["dynamic_systems", "dynamic_stations"] {
+                        if self.data[field] == sync[field] {
+                            obj.remove(field);
+                        }
+                    }
+                    for ui_only in [
+                        "global_notices",
+                        "station_chat",
+                        "galaxy_chat",
+                        "direct_messages",
+                        "credits_leaderboard",
+                        "completed_missions",
+                        "docked_pilots",
+                        "pending_system_proposals",
+                    ] {
+                        obj.remove(ui_only);
                     }
                 }
                 s.handle_command_json(&update.to_string());
