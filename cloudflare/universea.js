@@ -77,6 +77,21 @@ export async function setUniverseaConfig(db, updates) {
   }
 }
 
+// Store per-system sky metadata on the primary star, alongside localized lore.
+const SKY_TYPES = ["clear", "nebula", "aurora", "comet", "meteor_shower"];
+const AURORA_WORLDS = new Set(["hot_jupiter", "terran", "ocean_world", "jungle_super", "savanna_steppe", "biolum_world", "eyeball_locked", "gas_giant_blue", "gas_giant_gold", "gas_giant_crimson", "gas_giant_emerald"]);
+const METEOR_WORLDS = new Set([...AURORA_WORLDS, "iron_rust", "venusian_haze", "desert_dune", "methane_tundra"]);
+function skyType(value, id, bodies) {
+  const supports = types => bodies.some(b => b?.kind === "planet" && types.has(b.planet_type));
+  // Stable for pre-existing discoveries and offline model fallbacks.
+  let hash = 2166136261;
+  for (const c of id) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619);
+  const choice = SKY_TYPES.includes(value) ? value : SKY_TYPES[(hash >>> 0) % SKY_TYPES.length];
+  if (choice === "aurora" && !supports(AURORA_WORLDS)) return "clear";
+  if (choice === "meteor_shower" && !supports(METEOR_WORLDS)) return "clear";
+  return choice;
+}
+
 export async function loadDynamicUniverse(db, baseWorld) {
   const [sysRes, stRes] = await Promise.all([
     db.prepare("SELECT * FROM dynamic_systems ORDER BY discovered_unix ASC").all().catch(() => ({ results: [] })),
@@ -102,6 +117,7 @@ export async function loadDynamicUniverse(db, baseWorld) {
       lore_en: starMeta.system_lore_en || row.lore || "",
       map_x: Number(row.map_x) || 28,
       map_y: Number(row.map_y) || 0,
+      sky_type: skyType(starMeta.sky_type, row.id, bodies),
       sun_color: row.sun_color || "#ffdca8",
       parent_system_id: row.parent_system_id,
       lane_id: row.lane_id,
@@ -620,6 +636,7 @@ KURALLAR:
 3. İkili Yıldız Sistemi ("is_binary": true) tasarlayabilirsin (ör. G+K veya B+M çifti); gezegenler bu ikili yıldızın ortak kütle merkezi etrafında geniş yörüngelerde döner.
 4. 6 istasyon tipinden 1-2 istasyon seç: ${stationKinds.join(", ")} ("mining" veya "refinery" istasyonları orta asteroit kuşağına yerleşebilir).
 5. 3 ile 5 arasında gezegen seç. Her isim ve açıklama hem Türkçe hem İngilizce ("_en") olsun!
+6. Sistemin hikâyesine uygun tek bir görsel gök olayı seç: clear (sakin yıldızlar), nebula (gaz ve toz), aurora (yalnızca manyetik alanlı gezegenlerin üst atmosferinde kutup ışıkları), comet (kuyruğu ana yıldızdan uzağa yönelen kuyruklu yıldız) veya meteor_shower (uzayda ışıksız meteoroitler, atmosferde meteor izleri). Aurora için şu türlerden en az biri gerekli: ${[...AURORA_WORLDS].join(", ")}. Meteor için atmosferli bir gezegen gerekli: ${[...METEOR_WORLDS].join(", ")}. Yıldız rüzgârlarını görünür ışık olarak betimleme. Sakin gökyüzü de geçerli bir seçimdir. Yakın keşiflerdeki seçimleri çeşitlendir: ${world.dynamicSystems.slice(-5).map(s => s.sky_type).join(", ") || "yok"}. Bu seçim hasar vermez.
 
 JSON formatı:
 {
@@ -634,6 +651,7 @@ JSON formatı:
   "sun_name": "Türkçe birincil yıldız adı",
   "sun_name_en": "English primary star name",
   "sun_color": "#hexrenk",
+  "sky_type": ${SKY_TYPES.map(t => JSON.stringify(t)).join(" | ")},
   "companion_star_class": "K" | "M" | "G" | null,
   "companion_sun_name": "İkili sistemse Türkçe ikinci yıldız adı, değilse null",
   "companion_sun_name_en": "English companion star name or null",
@@ -959,6 +977,7 @@ JSON formatı:
     map_x: chosenX,
     map_y: chosenY,
     sun_color: sunColor,
+    sky_type: skyType(d.sky_type, sysId, bodies),
     parent_system_id: parentSys.id,
     lane_id: laneId,
     distance_ly: distLy,
@@ -1198,6 +1217,8 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
 
   if (proposal.kind === "new_system") {
     const sysId = payload.id || slugify(payload.name || proposal.title);
+    const primary = payload.bodies?.find(b => b?.kind === "star");
+    if (primary) primary.sky_type = skyType(payload.sky_type ?? primary.sky_type, sysId, payload.bodies);
     await db.prepare(
       `INSERT OR REPLACE INTO dynamic_systems
        (id, name, subtitle, lore, map_x, map_y, sun_color, parent_system_id, lane_id, distance_ly, discovered_by, discovered_unix, bodies_json, stations_json)

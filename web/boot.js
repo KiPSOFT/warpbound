@@ -56,7 +56,9 @@ window.addEventListener("beforeunload", notifyLeave);
     showStatus("WebGPU veya WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.", true);
     return;
   }
-  await init();
+  // Revalidate the stable binary URL when a new game session starts.
+  const binary = new Request(new URL("./warpbound_bg.wasm", import.meta.url), { cache: "no-cache" });
+  await init({ module_or_path: binary });
   const canvas = document.getElementById("game");
   if (canvas) canvas.focus();
 })();

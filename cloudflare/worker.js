@@ -678,6 +678,7 @@ export default {
           name_en: s.name_en || s.name,
           subtitle: s.subtitle,
           subtitle_en: s.subtitle_en || s.subtitle,
+          sky_type: s.sky_type,
           lore: s.lore,
           lore_en: s.lore_en || s.lore,
           discovered_by: s.discovered_by,

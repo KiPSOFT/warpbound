@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
 use yorunge_core::{
     math::Vec3,
-    universe::{BodyKind, StationKind},
+    universe::{BodyKind, Sky, StationKind},
     Simulation,
 };
 const SLOT: u64 = 256;
@@ -31,11 +31,14 @@ impl Mesh {
     }
 }
 pub struct World {
+    pub bay_progress: f64,
+    pub bay_camera: Option<(f64, f64)>,
     pub orbit: Option<crate::orbit::Orbit>,
     meshes: HashMap<&'static str, Mesh>,
-    pipelines: [RenderPipeline; 6],
+    pipelines: [RenderPipeline; 7],
     layout: BindGroupLayout,
     texture: TextureView,
+    panorama: TextureView,
     sampler: Sampler,
     buffer: Buffer,
     bindings: BindGroup,
@@ -64,6 +67,7 @@ fn bindings(
     d: &Device,
     layout: &BindGroupLayout,
     texture: &TextureView,
+    panorama: &TextureView,
     sampler: &Sampler,
     count: u64,
 ) -> (Buffer, BindGroup) {
@@ -90,6 +94,10 @@ fn bindings(
                 resource: BindingResource::TextureView(texture),
             },
             BindGroupEntry {
+                binding: 3,
+                resource: BindingResource::TextureView(panorama),
+            },
+            BindGroupEntry {
                 binding: 2,
                 resource: BindingResource::Sampler(sampler),
             },
@@ -102,6 +110,10 @@ impl World {
         macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")))),)*])}}
         let meshes = models!(
             "sphere",
+            "bay",
+            "shuttlebay",
+            "windshield",
+            "hatch",
             "crust",
             "oceanic",
             "giant",
@@ -156,6 +168,38 @@ impl World {
                 &pixels,
             )
             .create_view(&Default::default());
+        let mut art =
+            image::load_from_memory(include_bytes!("../../../web/assets/station-hangar.jpg"))
+                .unwrap()
+                .to_rgba8();
+        let visibility = image::load_from_memory(include_bytes!("../assets/bay-depth.png"))
+            .unwrap()
+            .to_luma8();
+        assert_eq!(visibility.dimensions(), art.dimensions());
+        for (pixel, depth) in art.pixels_mut().zip(visibility.pixels()) {
+            pixel[3] = depth[0];
+        }
+        let panorama = d
+            .create_texture_with_data(
+                q,
+                &TextureDescriptor {
+                    label: Some("Shuttlebay 01"),
+                    size: Extent3d {
+                        width: art.width(),
+                        height: art.height(),
+                        depth_or_array_layers: 1,
+                    },
+                    dimension: TextureDimension::D2,
+                    format: TextureFormat::Rgba8Unorm,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    usage: TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                util::TextureDataOrder::LayerMajor,
+                &art,
+            )
+            .create_view(&Default::default());
         let sampler = d.create_sampler(&SamplerDescriptor {
             address_mode_u: AddressMode::Repeat,
             address_mode_v: AddressMode::Repeat,
@@ -188,6 +232,16 @@ impl World {
                     count: None,
                 },
                 BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
                     binding: 2,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
@@ -195,7 +249,7 @@ impl World {
                 },
             ],
         });
-        let (buffer, bindings) = bindings(d, &layout, &texture, &sampler, 64);
+        let (buffer, bindings) = bindings(d, &layout, &texture, &panorama, &sampler, 64);
         let pipeline_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[&layout],
@@ -280,13 +334,21 @@ impl World {
                 include_str!("../assets/PLANET.FS"),
             ),
             program!("SKY"),
+            pipeline(
+                "BAY",
+                include_str!("../assets/SHIP.VS"),
+                include_str!("../assets/BAY.FS"),
+            ),
         ];
         Self {
+            bay_progress: 1.,
+            bay_camera: None,
             orbit: None,
             meshes,
             pipelines,
             layout,
             texture,
+            panorama,
             sampler,
             buffer,
             bindings,
@@ -313,6 +375,7 @@ impl World {
                 d,
                 &self.layout,
                 &self.texture,
+                &self.panorama,
                 &self.sampler,
                 self.commands.len().next_power_of_two() as u64,
             );
@@ -363,10 +426,19 @@ impl World {
         else {
             return;
         };
+        let berth = pilot
+            .docked_station_id
+            .as_deref()
+            .and_then(|id| sys.stations.iter().find(|st| st.id == id));
         let (eye, cam) = self
             .orbit
             .as_ref()
             .map_or((pilot.pos, pilot.basis), |o| o.camera(pilot));
+        let (eye, cam) = if berth.is_some() {
+            (Vec3::ZERO, yorunge_core::math::Basis::identity())
+        } else {
+            (eye, cam)
+        };
         let time = sim.time_sec;
         let star = sys.bodies.iter().find(|b| b.kind == BodyKind::Star);
         let zero = Vec3::ZERO;
@@ -388,7 +460,7 @@ impl World {
                        tint: Vec3,
                        axes: [Vec3; 3]| {
             let rel = pos.sub(eye);
-            if rel.dot(cam.forward) + radius * 3. < near {
+            if berth.is_none() && rel.dot(cam.forward) + radius * 3. < near {
                 return;
             }
             self.commands.push((pipeline, id));
@@ -415,6 +487,59 @@ impl World {
             }
             self.bytes.resize(start + SLOT as usize, 0);
         };
+        if let Some(st) = berth {
+            use StationKind::*;
+            let accent = match st.kind {
+                TradeHub => Vec3::new(0.24, 0.91, 0.98),
+                Outpost => Vec3::new(0.28, 0.98, 0.66),
+                Research => Vec3::new(0.56, 0.49, 1.),
+                Refinery => Vec3::new(1., 0.42, 0.17),
+                MiningPost => Vec3::new(1., 0.69, 0.07),
+                Shipyard => Vec3::new(0.22, 0.69, 1.),
+            };
+            let smooth = |u: f64| {
+                let v = u.clamp(0., 1.);
+                v * v * (3. - 2. * v)
+            };
+            let t = self.bay_progress;
+            let travel = smooth(t);
+            let gate = smooth((t - 0.05) / 0.36);
+            let origin = Vec3::new(
+                0.,
+                -4. * (1. - smooth((t - 0.58) / 0.4)),
+                87. * (1. - travel),
+            );
+            if let Some((horizontal, vertical)) = self.bay_camera {
+                let offset = Vec3::new(
+                    -horizontal * 6.0 - (time * 0.46).sin() * 1.4,
+                    vertical * 2.0 - 0.6,
+                    -2.2 - 1.5 * (time * 0.29).sin(),
+                );
+                add(6, "shuttlebay", offset, 1., 0., 1., zero, accent, identity);
+                return;
+            }
+            if origin.z > 10. {
+                add(6, "bay", origin, 1., 0., 0., zero, accent, identity);
+            }
+            add(6, "shuttlebay", origin, 1., 0., 1., zero, accent, identity);
+            add(6, "windshield", zero, 1., 0., 2., zero, accent, identity);
+            for side in [-1., 1.] {
+                if gate < 1. {
+                    add(
+                        6,
+                        "hatch",
+                        origin.add(Vec3::new(side * gate * 16., 0., -44.)),
+                        1.,
+                        0.,
+                        0.,
+                        zero,
+                        accent,
+                        [x.scale(side), y, z],
+                    );
+                }
+            }
+            return;
+        }
         // Keep the sky centred on the eye, including in external camera mode.
         let seed = sys.id.bytes().fold(2166136261u32, |h, b| {
             (h ^ u32::from(b)).wrapping_mul(16777619)
@@ -448,6 +573,15 @@ impl World {
             "karanlik_kusak" => 3,
             _ => seed as usize % palettes.len(),
         }];
+        let (comet_dir, away) = if sys.sky == Sky::Comet {
+            let angle = time * 0.014 + 0.24 + 0.12 * (seed as f64).sin();
+            let radial = Vec3::new(angle.sin(), 0.12, angle.cos()).norm();
+            let primary = star.map_or(Vec3::ZERO, |s| s.pos);
+            let nucleus = primary.add(radial.scale(68000.));
+            (nucleus.sub(eye).norm(), radial)
+        } else {
+            (y, z)
+        };
         add(
             5,
             "sphere",
@@ -457,7 +591,7 @@ impl World {
             f64::from(seed % 4096),
             gas,
             core,
-            identity,
+            [x.scale(sys.sky as u8 as f64), comet_dir, away],
         );
         let mut stars = Vec::new();
         for b in &sys.bodies {
@@ -482,6 +616,12 @@ impl World {
             if sun {
                 stars.push((b, color));
             }
+            // Airless rocks and moons never acquire an atmospheric effect.
+            let effect = match (sys.sky, kind) {
+                (Sky::Aurora, 4..=6 | 8 | 9 | 11..=16) if b.kind == BodyKind::Planet => 2.,
+                (Sky::MeteorShower, 3..=16 | 18) if b.kind == BodyKind::Planet => 4.,
+                _ => 0.,
+            };
             add(
                 0,
                 match kind {
@@ -496,8 +636,36 @@ impl World {
                 kind as f64,
                 light,
                 color,
-                identity,
+                [x.scale(effect), y, z],
             );
+            if effect == 4. && eye.dist(b.pos) < b.radius * 4. {
+                // Unlit by combustion: reflected sunlight only. The approaching
+                // stream is cosmetic and has no collision or mining targets.
+                for i in 0..32 {
+                    let j = i as f64;
+                    let phase = (j * 0.618034 + time * 0.014).fract();
+                    let dir =
+                        Vec3::new((j * 2.4).sin(), 0.42 * (j * 11.).cos(), (j * 2.4).cos()).norm();
+                    let pos = b
+                        .pos
+                        .add(dir.scale(b.radius * (1.04 + 0.65 * (1. - phase))));
+                    let size = (0.38 + 0.11 * (j * 7.).sin()) * (phase * 12.).min(1.);
+                    if pos.dist(eye) < 1500. && size > 0.01 {
+                        let (sn, cs) = (j + time * 0.52).sin_cos();
+                        add(
+                            2,
+                            ["rock0", "rock1", "rock2"][i % 3],
+                            pos,
+                            size,
+                            0.,
+                            0.,
+                            light,
+                            zero,
+                            [Vec3::new(cs, 0., sn), y, Vec3::new(-sn, 0., cs)],
+                        );
+                    }
+                }
+            }
         }
         for st in &sys.stations {
             use StationKind::*;
@@ -703,6 +871,7 @@ mod tests {
         });
         let mut sim = Simulation::new();
         let mut render = |sim: &Simulation, name: &str| {
+            world.bay_camera = (name == "inspect_bay").then_some((0.34, 0.15));
             world.orbit = name.starts_with("external").then(Default::default);
             if name.starts_with("external_") {
                 let camera = world.orbit.as_mut().unwrap();
@@ -723,7 +892,31 @@ mod tests {
                 })],
                 ..Default::default()
             });
-            if name != "transit" {
+            if matches!(
+                name,
+                "opening"
+                    | "entry"
+                    | "landing"
+                    | "hangar"
+                    | "inspect_bay"
+                    | "bay_reference"
+                    | "bay_approach"
+                    | "services"
+                    | "trade"
+                    | "ships"
+                    | "missions"
+            ) {
+                let mut docked = Simulation::new();
+                docked.pilot.docked_station_id = Some("merkez_limani".into());
+                world.bay_progress = match name {
+                    "opening" => 0.21,
+                    "entry" => 0.43,
+                    "landing" => 0.76,
+                    "bay_approach" => 0.85,
+                    _ => 1.,
+                };
+                world.draw(&d, &q, &mut enc, &view, &docked, 1280. / 720.);
+            } else if name != "transit" {
                 world.draw(&d, &q, &mut enc, &view, sim, 1280. / 720.);
             }
             if matches!(
@@ -742,6 +935,7 @@ mod tests {
                     | "entry"
                     | "landing"
                     | "hangar"
+                    | "inspect_bay"
                     | "unlocked"
                     | "combat"
                     | "transit"
@@ -775,6 +969,20 @@ mod tests {
                 .collect();
             read.unmap();
             assert!(rgb.iter().filter(|&&v| v > 15).count() > 1000, "{name}");
+            if name == "inspect_bay" {
+                assert_eq!(world.commands, vec![(6, "shuttlebay")]);
+            }
+            if name == "hangar" {
+                // The hall surrounds the camera even after its origin passes behind it.
+                assert!(world.commands.iter().any(|(_, mesh)| *mesh == "shuttlebay"));
+                assert!(!world.commands.iter().any(|(_, mesh)| *mesh == "hatch"));
+                assert!(
+                    rgb.chunks_exact(3)
+                        .filter(|p| p[2] > 80 && p[0] < 60)
+                        .count()
+                        > 5000
+                );
+            }
             if let Ok(dir) = std::env::var("WARPBOUND_FRAMES") {
                 let mut ppm = b"P6\n1280 720\n255\n".to_vec();
                 ppm.extend_from_slice(&rgb);
@@ -807,6 +1015,23 @@ mod tests {
             preview.universe.systems[0].stations[0].kind = kind;
             render(&preview, name);
         }
+        preview.universe.systems[0].stations.clear();
+        preview.universe.systems[0].sky = yorunge_core::universe::Sky::Comet;
+        preview.pilot.pos = Vec3::new(13000., 0., 24000.);
+        let comet = render(&preview, "sky_comet");
+        preview.time_sec += 6.;
+        assert!(comet != render(&preview, "sky_comet_later"));
+        let reference = render(&sim, "bay_reference");
+        let approach = render(&sim, "bay_approach");
+        let changed = reference
+            .iter()
+            .zip(&approach)
+            .filter(|(a, b)| a.abs_diff(**b) > 10)
+            .count();
+        assert!(
+            changed > reference.len() / 8,
+            "docking must reveal parallax"
+        );
         render(&sim, "hub");
         render(&sim, "cockpit");
         render(&sim, "navigation");
@@ -823,6 +1048,7 @@ mod tests {
             "entry",
             "landing",
             "hangar",
+            "inspect_bay",
             "unlocked",
         ] {
             render(&sim, n);
@@ -868,6 +1094,26 @@ mod tests {
                 sim.pilot.pos = body.pos.sub(Vec3::new(0., 0., body.radius * 5.));
                 sim.pilot.basis = Basis::identity();
                 render(&sim, &body.id);
+                if body.id == "mavi_dev" {
+                    let forward = Vec3::new(0., -0.65, -0.76).norm();
+                    let right = Vec3::new(-1., 0., 0.);
+                    sim.pilot.pos = body.pos.sub(forward.scale(body.radius * 3.3));
+                    sim.pilot.basis = Basis {
+                        forward,
+                        right,
+                        up: forward.cross(right),
+                    };
+                    let polar = render(&sim, "polar_night");
+                    let sector = sim
+                        .universe
+                        .systems
+                        .iter()
+                        .position(|s| s.id == system.id)
+                        .unwrap();
+                    sim.universe.systems[sector].sky = Sky::Clear;
+                    assert!(polar != render(&sim, "polar_clear"));
+                    sim.universe.systems[sector].sky = system.sky;
+                }
             }
         }
         // A station behind an opaque star must not change any pixels.

@@ -21,7 +21,7 @@
         { "key": "Shift", "tr": "İmpuls Boost (serbest uçuş) / Otopilot Turbo 2.2x (otopilotta)", "en": "Impulse Boost (free flight) / Autopilot Turbo 2.2x" },
         { "key": "M", "tr": "Seyrüsefer Merkezi (Haritalar, Görev, Ticaret, Tersane, Keşif, İkmal)", "en": "Navigation Center (Maps, Missions, Trade, Shipyard, Exploration, Services)" },
         { "key": "V", "tr": "Kokpit / 3. Şahıs Dış Kamera geçişi (kompakt hız/yakıt/gövde/hedef HUD şeridi ile)", "en": "Toggle Cockpit / 3rd-Person External Camera (with compact speed/fuel/hull/target HUD strip)" },
-        { "key": "F", "tr": "Yakındaki istasyona yanaşma (Dock)", "en": "Dock at nearby station" },
+        { "key": "F", "tr": "Yakındaki istasyona yanaş. Giriş sırasında Esc ile doğrudan hangara geçebilir veya M ile menüyü açabilirsin. 3B Hangar ile kokpit dışından bak, Girişi izle ile yanaşmayı tekrar oynat. Terminalden istasyon hizmetlerini seç ya da Ayrıl ile uçuşa dön.", "en": "Dock at a nearby station. During entry, press Esc to skip to the hangar or M to open the menu. Choose 3D Hangar to look around outside the cockpit or Replay entry to watch docking again. Use the terminal to access station services or select Undock to return to flight." },
         { "key": "T", "tr": "Menzildeki gezegen, yıldız veya Warp İzi anomalisini tara", "en": "Scan planet, star, or Warp Signature anomaly in range" },
         { "key": "Boşluk", "tr": "Asteroit maden lazeri (veya kilitli Kragor'a ateş)", "en": "Asteroid mining laser (or fire at locked Kragor)" },
         { "key": "X", "tr": "Savaş lazerini (Fazer) ateşle (basılı tutarak seri atış)", "en": "Fire combat phaser laser (hold for rapid fire)" },
@@ -42,7 +42,8 @@
         { "key": "1. Adım", "tr": "Yıldız Haritasından açık olan en uç sisteme (ör. Sınır veya son keşfedilen sistem) warp yap.", "en": "Warp to the current frontier star system from the Star Map." },
         { "key": "2. Adım", "tr": "O sistemdeki gök cisimlerinin %75'ini yaklaşıp [T] tuşuyla tara — bu işlem şifreli Sınır Warp İzi sinyalini çözer.", "en": "Scan 75% of celestial bodies in that system with [T] to decode the encrypted Frontier Warp Signature." },
         { "key": "3. Adım", "tr": "Kilidi açılan Sınır Warp İzi anomalisine uç ve [T] ile tara.", "en": "Fly to the unlocked Frontier Warp Signature anomaly and scan it with [T]." },
-        { "key": "4. Adım", "tr": "Sınır Araştırma İstasyonu'na yanaş ve Keşif sekmesinden 'Veriyi Teslim Et' de. Universea AI yeni sistemi açar ve adını İlk Keşfeden olarak kaydeder!", "en": "Dock at Frontier Research Station and click 'Deliver Data' in Exploration. Universea AI creates the new system and records you as First Discoverer!" }
+        { "key": "4. Adım", "tr": "Sınır Araştırma İstasyonu'na yanaş ve Keşif sekmesinden 'Veriyi Teslim Et' de. Universea AI yeni sistemi açar ve adını İlk Keşfeden olarak kaydeder!", "en": "Dock at Frontier Research Station and click 'Deliver Data' in Exploration. Universea AI creates the new system and records you as First Discoverer!" },
+        { "key": "Gökyüzü", "tr": "Universea sakin uzay, nebula, kuyruklu yıldız veya gezegenlere bağlı olaylar seçebilir. Kutup ışıkları uygun gezegenlerin üst atmosferinde görülür. Meteoroitler uzayda taş parçalarıdır, atmosfere girince parlak iz bırakırlar. Kuyruklu yıldızın iyon kuyruğu ana yıldızdan uzağa uzanır. Bu görsel olaylar hasar vermez.", "en": "Universea can choose clear space, a nebula, a comet or planetary phenomena. Auroras appear in the upper atmosphere near the poles of suitable planets. Meteoroids are rocky fragments in space and leave bright trails on atmospheric entry. A comet’s ion tail points away from the primary star. These visual effects cause no damage." }
       ]
     },
     {

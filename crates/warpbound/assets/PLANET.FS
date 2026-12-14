@@ -334,6 +334,36 @@ layout(set=0,binding=2) uniform sampler texSampler;
       float haze = atmoStrength * (0.07 + scatter) * pow(edge, 2.4);
       vec3 finalColor = lit + haze * (0.68 * atmoColor + 0.45 * pow(edge, 7.0));
 
+      // Only on atmospheric planets. A tilted magnetic axis rotates with the
+      // planet and confines the emission to two narrow high-latitude ovals.
+      if (objX.x == 2.0) {
+        float polar = abs(dot(p,normalize(vec3(0.14,1.0,0.12))));
+        if (polar > 0.76) {
+          vec3 q = vec3(p.x,0.0,p.z);
+          float fold = noise(q*12.0+vec3(0.0,uTime*0.16,0.0));
+          float band = polar - 0.886 + 0.077*(fold-0.5);
+          float curtain = exp(-abs(band)*60.0) + 0.26*exp(-abs(band-0.042)*101.0);
+          float rays = 0.48 + 0.65*noise(q*96.0+vec3(0.0,uTime*0.6,0.0));
+          vec3 hue = mix(vec3(0.10,1.0,0.68),vec3(0.48,0.24,1.0),smoothstep(0.0,0.047,band));
+          finalColor += hue * curtain * rays * (1.0 - 0.67*day);
+        }
+      } else if (objX.x == 4.0) {
+        // Brief luminous ablation tracks confined to the atmospheric disc.
+        for (int i=0; i<6; ++i) {
+          float seq = float(i)*1.618+uTime*.64;
+          float age = fract(seq);
+          vec3 shift = vec3(float(i),floor(seq),7.8);
+          float a = 6.283185*hash(shift);
+          vec3 start = normalize(vec3(cos(a), hash(shift+1.0)-.5, sin(a)));
+          vec3 track = normalize(cross(start,vec3(.23,1.,.2)));
+          vec3 delta = p-start;
+          float x = age*.28 - dot(delta,track);
+          float y = dot(delta,cross(start,track));
+          float flash = smoothstep(.0,.16,age)*(1.-smoothstep(.6,.96,age));
+          float streak = exp(-abs(y)*340.-max(0.,x)*24.+min(0.,x)*270.);
+          finalColor += vec3(1.,.77,.48)*flash*streak*smoothstep(.85,.97,dot(start,p));
+        }
+      }
       result = vec4(finalColor, 1.0);
     }
 

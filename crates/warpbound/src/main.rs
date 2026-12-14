@@ -207,6 +207,8 @@ impl Renderer {
             pass.draw(0..4, 0..stars);
         }
         if sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
+            self.world.bay_camera = self.cockpit.bay_camera();
+            self.world.bay_progress = self.cockpit.bay_progress();
             self.world
                 .draw(&self.device, &self.queue, &mut encoder, &view, sim, w / h);
         }

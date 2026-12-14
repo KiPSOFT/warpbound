@@ -61,6 +61,7 @@ impl Interface {
         orbit: Option<&Orbit>,
         hover: (f64, f64),
     ) -> f32 {
+        if self.docked && self.inspect_bay { return 0.; }
         let a = &s.pilot;
         let (eye, cam) = orbit.map_or((a.pos, a.basis), |o| o.camera(a));
         let center = r.center();
@@ -177,12 +178,7 @@ impl Interface {
         let boost = (s.input.boost && s.input.thrust_fwd > 0.)
             || a.autopilot.as_ref().is_some_and(|ap| ap.turbo);
         let warp = a.warp_intensity as f32;
-        if let Some(start) = self.entry {
-            let t = ((p.ctx().input(|i| i.time) - start) / approach::DURATION).clamp(0., 1.) as f32;
-            approach::draw(p, r, self.hangar.id(), self.metal.id(), t);
-        } else if self.docked {
-            p.image(self.hangar.id(), r, uv, WHITE);
-        } else {
+        if !self.docked {
             effects::warp(p, r, s, boost, self.en);
         }
         if orbit.is_some() {

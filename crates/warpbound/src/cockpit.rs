@@ -57,7 +57,6 @@ struct Interface {
     net: network::Network,
     canopy: TextureHandle,
     metal: TextureHandle,
-    hangar: TextureHandle,
     sway: Vec2,
     en: bool,
     menu: bool,
@@ -71,6 +70,7 @@ struct Interface {
     toast: String,
     until: f64,
     docked: bool,
+    inspect_bay: bool,
     entry: Option<f64>,
     mouse_blocked: bool,
     last_hull: Option<f64>,
@@ -111,6 +111,23 @@ impl Cockpit {
             ),
             renderer: egui_wgpu::Renderer::new(d, format, None, 1, false),
         }
+    }
+    pub fn bay_camera(&self) -> Option<(f64, f64)> {
+        if !self.ui.inspect_bay || !self.ui.docked || self.ui.entry.is_some() {
+            return None;
+        }
+        let ctx = self.state.egui_ctx();
+        Some(ctx.input(|i| {
+            let r = i.screen_rect();
+            let delta = (i.pointer.hover_pos().unwrap_or(r.center()) - r.center()) / r.size();
+            (delta.x as f64, delta.y as f64)
+        }))
+    }
+    pub fn bay_progress(&self) -> f64 {
+        if !self.ui.docked {
+            return 0.;
+        }
+        approach::progress(self.ui.entry, self.state.egui_ctx().input(|i| i.time))
     }
     pub fn entry_phase(&self) -> u8 {
         self.ui.entry.map_or(0, |start| {
@@ -180,7 +197,7 @@ impl Cockpit {
         if ui.entry.is_some() {
             if matches!(k, Escape | KeyM) {
                 ui.entry = None;
-                ui.menu = true;
+                ui.menu = k == KeyM;
             }
             return;
         }
@@ -266,10 +283,6 @@ impl Interface {
                 "metal",
                 include_bytes!("../../../web/assets/cockpit-dash-tex.jpg"),
             ),
-            hangar: load(
-                "hangar",
-                include_bytes!("../../../web/assets/station-hangar.jpg"),
-            ),
             sway: Vec2::ZERO,
             en: false,
             menu: false,
@@ -312,6 +325,7 @@ impl Interface {
             toast: String::new(),
             until: 0.,
             docked: false,
+            inspect_bay: false,
             entry: None,
             mouse_blocked: false,
             last_hull: None,
@@ -400,6 +414,7 @@ impl Interface {
             self.hit_until = s.time_sec + 3.;
         }
         let now = ctx.input(|i| i.time);
+        if !docked { self.inspect_bay = false; }
         if was_online != self.net.online() {
             self.docked = docked;
             self.entry = None;
@@ -420,7 +435,7 @@ impl Interface {
             .is_some_and(|start| now - start >= approach::DURATION)
         {
             self.entry = None;
-            self.menu = true;
+            self.menu = false;
         }
         if s.time_sec >= self.refresh {
             self.snapshot = serde_json::from_str(&s.state_json()).unwrap_or_default();
@@ -958,17 +973,23 @@ impl Interface {
                         notice(ui, GOLD, self.toast.clone());
                     }
                     if docked {
-                        if controls::sized_button(
-                            ui,
-                            tr(en, "İstasyondan Ayrıl", "Undock"),
-                            "",
-                            CYAN,
-                            0.,
-                            true,
-                        )
-                        .clicked()
-                        {
-                            command = Some(json!({"cmd":"undock"}));
+                        let station = pilot.docked_station_id.as_deref()
+                            .and_then(|id| s.universe.find_station(id))
+                            .map(|(_, st)| english::name(en, &st.id, &st.name))
+                            .unwrap_or_default();
+                        match approach::terminal(ui, &station, en, self.inspect_bay) {
+                            Some(9) => self.inspect_bay = !self.inspect_bay,
+                            Some(10) => {
+                                self.inspect_bay = false;
+                                self.entry = Some(now);
+                            }
+                            Some(8) => command = Some(json!({"cmd":"undock"})),
+                            Some(tab) => {
+                                self.tab = tab;
+                                self.menu = true;
+                                self.refresh = 0.;
+                            }
+                            None => {}
                         }
                         return;
                     }
@@ -1193,7 +1214,8 @@ pub fn render_test(
                     },
             );
         }
-        "hangar" => {
+        "hangar" | "inspect_bay" => {
+            ui.inspect_bay = scene == "inspect_bay";
             ui.docked = true;
             sim.pilot.docked_station_id = Some("merkez_limani".into());
         }
@@ -1227,7 +1249,7 @@ pub fn render_test(
 mod tests {
     use super::*;
     #[test]
-    fn docking_delays_menu_then_resets() {
+    fn docking_reveals_terminal_then_resets() {
         let ctx = Context::default();
         let mut ui = Interface::new(&ctx);
         let mut s = Simulation::new();
@@ -1235,7 +1257,7 @@ mod tests {
             (0., false, false, false),
             (1., true, true, false),
             (3., true, true, false),
-            (4.3, true, false, true),
+            (4.3, true, false, false),
             (5., false, false, false),
             (6., true, true, false),
             (7., false, false, false),

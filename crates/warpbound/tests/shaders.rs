@@ -1,11 +1,16 @@
 #[test]
 fn world_shaders_validate() {
-    for kind in ["PLANET", "SHIP", "STATION", "RING", "SKY"] {
+    for kind in ["PLANET", "SHIP", "STATION", "RING", "SKY", "BAY"] {
         for (ext, stage) in [
             ("VS", naga::ShaderStage::Vertex),
             ("FS", naga::ShaderStage::Fragment),
         ] {
-            let name = format!("assets/{kind}.{ext}");
+            let source = if kind == "BAY" && ext == "VS" {
+                "SHIP"
+            } else {
+                kind
+            };
+            let name = format!("assets/{source}.{ext}");
             let src = std::fs::read_to_string(&name).unwrap();
             let module = naga::front::glsl::Frontend::default()
                 .parse(&stage.into(), &src)

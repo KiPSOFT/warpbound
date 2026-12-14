@@ -71,8 +71,32 @@ pub struct WarpLane {
     pub anomaly_body_id: Option<String>,
 }
 
+// Numeric IDs are shared with SKY.FS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Sky {
+    Clear = 0,
+    Nebula = 1,
+    Aurora = 2,
+    Comet = 3,
+    MeteorShower = 4,
+}
+
+impl Sky {
+    pub fn from_id(id: &str) -> Self {
+        match id {
+            "nebula" => Self::Nebula,
+            "aurora" => Self::Aurora,
+            "comet" => Self::Comet,
+            "meteor_shower" => Self::MeteorShower,
+            _ => Self::Clear,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StarSystem {
+    pub sky: Sky,
     pub id: String,
     pub name: String,
     pub name_en: String,
@@ -101,6 +125,7 @@ impl Universe {
         // 1. MERKEZ SİSTEMİ (G-tipi Sarı Yıldız — 360° Gerçekçi Eşmerkezli Yörüngeler)
         // Yıldız merkezde: (0, 0, -28000) | 4 farklı çeyrekte gezegenler (asla yan yana dizilmez!)
         systems.push(StarSystem {
+            sky: Sky::Clear,
             id: "merkez".into(),
             name: "Merkez Sistemi".into(),
             name_en: "Core System".into(),
@@ -271,6 +296,7 @@ impl Universe {
         }
 
         systems.push(StarSystem {
+            sky: Sky::MeteorShower,
             id: "kusak".into(),
             name: "Kuşak Sistemi".into(),
             name_en: "Belt System".into(),
@@ -390,6 +416,7 @@ impl Universe {
 
         // 3. SINIR SİSTEMİ (İKİLİ YILDIZ SİSTEMİ: B-tipi Mavi Dev + K-tipi Turuncu Eşlikçi!)
         systems.push(StarSystem {
+            sky: Sky::Aurora,
             id: "sinir".into(),
             name: "Sınır Sistemi".into(),
             name_en: "Frontier System".into(),
@@ -543,6 +570,7 @@ impl Universe {
         }
 
         systems.push(StarSystem {
+            sky: Sky::Nebula,
             id: "karanlik_kusak".into(),
             name: "Karanlık Kuşak".into(),
             name_en: "Dark Belt".into(),

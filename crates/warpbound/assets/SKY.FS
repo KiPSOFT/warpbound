@@ -37,23 +37,44 @@ void main() {
     float c = cos(upSpin.w), s = sin(upSpin.w);
     vec3 d = vec3(c*ray.x+s*ray.y,c*ray.y-s*ray.x,ray.z);
     vec3 shift = 19.0*fract(seed*vec3(0.127,0.071,0.349));
-    vec3 p = d*3.1 + shift;
-    float curl = cloud(p) - 0.5;
-    float latitude = d.y + 0.56*curl + 0.13*d.z;
-    float belt = exp(-10.0*latitude*latitude);
-    vec3 q = p*2.6 + vec3(curl*2.4,curl*3.8,0.0);
-    float gas = cloud(q);
-    float dust = cloud(q*2.3 + vec3(gas*2.6));
-    float ridge = latitude + 0.32*(gas-0.5) + 0.15*(dust-0.5);
-    float knots = smoothstep(0.38,0.81,gas*0.7+dust*0.3);
-    float lane = exp(-195.0*ridge*ridge);
-    float veil = smoothstep(0.29,0.76,dust);
-    vec3 rgb = vec3(0.017,0.024,0.054);
-    rgb += light.rgb * (0.08+0.66*belt) * (0.13+knots);
-    rgb += tint.rgb * belt * (0.12+0.74*knots) * (0.24+veil);
-    rgb += vec3(0.58,0.78,1.0) * belt * knots*knots * 0.36;
-    rgb *= 1.0 - 0.87*lane*(1.0-0.42*veil);
-    rgb *= 0.72 + 0.38*veil;
+    int mode = int(objX.x);
+    vec3 rgb = vec3(0.021,0.028,0.062);
+    float belt = 0.18;
+    if (mode == 1) {
+        vec3 p = d*3.1 + shift;
+        float curl = cloud(p) - 0.5;
+        float latitude = d.y + 0.56*curl + 0.13*d.z;
+        belt = exp(-10.0*latitude*latitude);
+        vec3 q = p*2.6 + vec3(curl*2.4,curl*3.8,0.0);
+        float gas = cloud(q);
+        float dust = cloud(q*2.3 + vec3(gas*2.6));
+        float ridge = latitude + 0.32*(gas-0.5) + 0.15*(dust-0.5);
+        float knots = smoothstep(0.38,0.81,gas*0.7+dust*0.3);
+        float lane = exp(-195.0*ridge*ridge);
+        float veil = smoothstep(0.29,0.76,dust);
+        rgb += light.rgb * (0.08+0.66*belt) * (0.13+knots);
+        rgb += tint.rgb * belt * (0.12+0.74*knots) * (0.24+veil);
+        rgb += vec3(0.58,0.78,1.0) * belt * knots*knots * 0.36;
+        rgb *= 1.0 - 0.87*lane*(1.0-0.42*veil);
+        rgb *= 0.72 + 0.38*veil;
+    } else if (mode == 3) {
+        // Project the anti-stellar vector onto the observer's sky. An end-on
+        // tail foreshortens to the coma rather than flipping across the head.
+        vec3 head = objY.xyz;
+        vec3 away = objZ.xyz;
+        vec3 projected = away - head*dot(away,head);
+        float extent = length(projected);
+        vec3 along = projected/max(extent,0.0001);
+        float x = dot(ray,along);
+        float y = dot(ray,cross(head,along));
+        float r = length(ray-head);
+        float u = max(0.0,x)/max(extent,.04);
+        float ion = exp(-abs(y)/(0.002+0.015*u));
+        float dust = exp(-abs(y+0.21*x*x)/(0.004+0.09*u));
+        float fade = smoothstep(-0.003,0.01,x)*exp(-u*5.3)*smoothstep(0.4,0.94,dot(ray,head));
+        rgb += (vec3(0.24,0.62,1.0)*ion + vec3(0.83,0.72,0.51)*dust)*fade*smoothstep(.01,.1,extent);
+        rgb += vec3(0.54,0.96,1.0)*(1.6*exp(-r*250.0)+0.42*exp(-r*36.0));
+    }
     // Compress bright knots so instrument labels remain readable.
     rgb /= 1.0 + 0.48*max(rgb.r,max(rgb.g,rgb.b));
 

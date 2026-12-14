@@ -1613,6 +1613,7 @@ impl Simulation {
                 }
 
                 let star_sys = universe::StarSystem {
+                    sky: universe::Sky::from_id(ds.get("sky_type").and_then(|v| v.as_str()).unwrap_or("clear")),
                     id,
                     name,
                     name_en,
@@ -3133,6 +3134,25 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_sync_uses_universea_sky() {
+        use universe::Sky;
+        let mut sim = Simulation::new();
+        for (kind, expected) in [
+            ("aurora", Sky::Aurora),
+            ("meteor_shower", Sky::MeteorShower),
+            ("nebula", Sky::Nebula),
+            ("comet", Sky::Comet),
+            ("clear", Sky::Clear),
+            ("unknown", Sky::Clear),
+        ] {
+            let payload = r#"{"dynamic_systems":[{"id":"new_sector","sky_type":"TYPE"}]}"#
+                .replace("TYPE", kind);
+            sim.apply_server_sync(&json::parse_json(&payload).unwrap());
+            assert_eq!(sim.universe.system("new_sector").unwrap().sky, expected);
+        }
+    }
 
     #[test]
     fn free_flight_moves_and_damps() {
