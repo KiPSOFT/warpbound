@@ -614,7 +614,6 @@ impl World {
                 );
             }
             if self.bay_camera.is_none() {
-                add(6, "windshield", zero, 1., 0., 2., zero, accent, identity);
                 for side in [-1., 1.] {
                     if gate < 1. {
                         add(

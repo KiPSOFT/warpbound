@@ -1015,23 +1015,8 @@ impl Interface {
                         notice(ui, GOLD, self.toast.clone());
                     }
                     if docked {
-                        let station = pilot.docked_station_id.as_deref()
-                            .and_then(|id| s.universe.find_station(id))
-                            .map(|(_, st)| english::name(en, &st.id, &st.name))
-                            .unwrap_or_default();
-                        match approach::terminal(ui, &station, en, self.inspect_bay) {
-                            Some(9) => self.inspect_bay = !self.inspect_bay,
-                            Some(10) => {
-                                self.inspect_bay = false;
-                                self.entry = Some(now);
-                            }
-                            Some(8) => command = Some(json!({"cmd":"undock"})),
-                            Some(tab) => {
-                                self.tab = tab;
-                                self.menu = true;
-                                self.refresh = 0.;
-                            }
-                            None => {}
+                        if button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
+                            command = Some(json!({"cmd":"undock"}));
                         }
                         return;
                     }
