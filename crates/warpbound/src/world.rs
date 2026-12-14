@@ -113,6 +113,9 @@ impl World {
             "sphere",
             "bay",
             "shuttlebay",
+            "crew_idle",
+            "crew_walk_a",
+            "crew_walk_b",
             "hatch",
             "crust",
             "oceanic",
@@ -609,6 +612,70 @@ impl World {
                     0.,
                     bay_light,
                     zero,
+                    [side, up, fwd],
+                );
+            }
+            // Animated 3D hangar personnel patrolling the flight deck, ship pads, and upper catwalks!
+            let crew_routes: [(Vec3, Vec3, f64, f64, f64); 8] = [
+                // Left flight-deck marshaller walking along the runway edge
+                (Vec3::new(-6.4, -7.98, 17.5), Vec3::new(-6.4, -7.98, 34.0), 1.55, 0.0, 2.4),
+                // Right flight-deck marshaller walking along the runway edge
+                (Vec3::new(6.4, -7.98, 39.0), Vec3::new(6.4, -7.98, 21.0), 1.45, 3.1, 2.2),
+                // Left maintenance technician inspecting parked ships
+                (Vec3::new(-8.2, -7.98, 25.5), Vec3::new(-14.2, -7.98, 28.5), 1.25, 1.4, 3.0),
+                // Right maintenance technician walking between ships and support carts
+                (Vec3::new(14.0, -7.98, 23.0), Vec3::new(8.0, -7.98, 30.0), 1.30, 5.2, 2.6),
+                // Far-left cargo deck tech near outer pad
+                (Vec3::new(-7.4, -7.98, 41.0), Vec3::new(-12.6, -7.98, 42.5), 1.20, 2.3, 2.8),
+                // Far-right deck tech near outer pad
+                (Vec3::new(7.4, -7.98, 43.0), Vec3::new(12.6, -7.98, 41.5), 1.18, 6.7, 2.5),
+                // Upper-left Operations Deck catwalk officer
+                (Vec3::new(-16.8, 3.80, 14.0), Vec3::new(-16.8, 3.80, 38.0), 1.35, 0.8, 3.2),
+                // Upper-right Operations Deck catwalk officer
+                (Vec3::new(16.8, 3.80, 40.0), Vec3::new(16.8, 3.80, 16.0), 1.40, 4.5, 3.0),
+            ];
+            for (p0, p1, speed, phase, pause_s) in crew_routes {
+                let seg = p1.sub(p0);
+                let dist = seg.len().max(0.1);
+                let walk_s = dist / speed;
+                let half_cycle = walk_s + pause_s;
+                let full_cycle = half_cycle * 2.0;
+                let t_c = (time + phase).rem_euclid(full_cycle);
+                let (pos, fwd, walking) = if t_c < walk_s {
+                    let f = t_c / walk_s;
+                    (p0.add(seg.scale(f)), seg.norm(), true)
+                } else if t_c < half_cycle {
+                    // Pause at p1 facing toward the runway center
+                    let look_in = Vec3::new(-p1.x, 0., 0.).norm();
+                    (p1, look_in, false)
+                } else if t_c < half_cycle + walk_s {
+                    let f = (t_c - half_cycle) / walk_s;
+                    (p1.sub(seg.scale(f)), seg.scale(-1.0).norm(), true)
+                } else {
+                    let look_in = Vec3::new(-p0.x, 0., 0.).norm();
+                    (p0, look_in, false)
+                };
+                let stride_phase = (time + phase) * speed * 2.1;
+                let (mesh_id, bob) = if !walking {
+                    ("crew_idle", 0.0)
+                } else {
+                    let step_a = stride_phase.sin() >= 0.0;
+                    (
+                        if step_a { "crew_walk_a" } else { "crew_walk_b" },
+                        stride_phase.sin().abs() * 0.055,
+                    )
+                };
+                let side = y.cross(fwd).norm();
+                let up = fwd.cross(side).norm();
+                add(
+                    6,
+                    mesh_id,
+                    bay_origin.add(pos.add(Vec3::new(0., bob, 0.))),
+                    1.,
+                    0.,
+                    1.,
+                    zero,
+                    accent,
                     [side, up, fwd],
                 );
             }
