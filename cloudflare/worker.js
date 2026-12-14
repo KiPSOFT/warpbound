@@ -528,6 +528,8 @@ async function buildSyncPayload(db, p, forcePose = false) {
     active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
     active_hazards: uniCfg.active_hazards || [],
     kragor_zones: uniCfg.kragor_zones || [],
+    kragor_drops: (Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [])
+      .filter(d => d.until > now).map(d => ({...d, ttl: d.until - now})),
     npc_convoys: uniCfg.npc_convoys || [],
     economy_multipliers: {
       price: uniCfg.price_multiplier || 1.0,
@@ -1227,6 +1229,18 @@ export default {
         msg = kind === "weapon"
           ? `⚡ Lazer Silahı Seviye ${p[col]} yükseltildi (-${cost} GPL).`
           : `Gemi yükseltmesi tamamlandı (-${cost} GPL).`;
+      } else if (cmd === "collect_loot") {
+        const drops = Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [];
+        const drop = drops.find(d => d.id === body.drop_id && d.system === p.system_id && d.until > now);
+        const pos = body.pos;
+        if (!drop || p.docked_station_id || !Array.isArray(pos) || pos.length !== 3 ||
+            !pos.every(Number.isFinite) || dist3(pos, [p.pos_x,p.pos_y,p.pos_z]) > 2600 ||
+            dist3(pos, drop.pos) > 120 || cargoUsed(cargo) + drop.tons > caps.cargoCap) {
+          return jsonResp({ok:false, error:"Ganimet alınamadı. Mesafeyi ve ambarı kontrol et."}, 400);
+        }
+        cargo = addCargo(cargo, drop.loot, drop.tons);
+        exp.kragor_drops = drops.filter(d => d.id !== drop.id && d.until > now);
+        msg = `Ganimet +${drop.tons} t ${COMMODITIES[drop.loot].name}`;
       } else if (cmd === "claim_bounty") {
         const uniCfg = await getUniverseaConfig(db);
         const baseBounty = Math.max(250, Math.min(750, Math.round(Number(body.bounty) || 350)));
@@ -1245,6 +1259,19 @@ export default {
         }
         cleaned[rId] = now;
         exp.recent_bounties = cleaned;
+        // Snapshot the fleet's cargo at destruction, even if Universea rotates the fleet before pickup.
+        const zone = uniCfg.kragor_zones.find(z => z.system_id === p.system_id);
+        if (zone && !p.docked_station_id && typeof body.drop_id === "string" &&
+            body.drop_id.startsWith(rId + ":") && body.drop_id.length <= 96 &&
+            Array.from({length: Math.min(5, zone.count)}, (_, i) => `kragor_${p.system_id}_${i+1}`).includes(rId) &&
+            Array.isArray(body.pos) && body.pos.length === 3 && body.pos.every(Number.isFinite) &&
+            dist3(body.pos, [p.pos_x,p.pos_y,p.pos_z]) < 10000) {
+          const live = (Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [])
+            .filter(d => d.until > now && d.id !== body.drop_id).slice(-31);
+          live.push({id:body.drop_id, system:p.system_id, pos:body.pos, until:now+90,
+                     loot:zone.loot, tons:zone.tons});
+          exp.kragor_drops = live;
+        }
         exp.kragor_kills = (Number(exp.kragor_kills) || 0) + 1;
         p.credits += bounty;
         p.exploration_json = JSON.stringify(exp);

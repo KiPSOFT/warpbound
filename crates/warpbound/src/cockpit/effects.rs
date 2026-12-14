@@ -1,3 +1,4 @@
+use super::deck::line;
 use super::*;
 use std::f32::consts::TAU;
 use yorunge_core::{
@@ -168,7 +169,7 @@ pub fn occluded(sys: &StarSystem, eye: Vec3, pos: Vec3) -> bool {
             d > 0. && d < ray.len() && eye.add(dir.scale(d)).dist(b.pos) < b.radius * 0.98
         })
 }
-pub fn targets(p: &Painter, r: Rect, s: &Simulation, eye: Vec3, cam: Basis, deck: f32) {
+pub fn targets(p: &Painter, r: Rect, s: &Simulation, eye: Vec3, cam: Basis, deck: f32, en: bool) {
     let a = &s.pilot;
     let Some(sys) = s.universe.system(&a.system_id) else {
         return;
@@ -204,6 +205,125 @@ pub fn targets(p: &Painter, r: Rect, s: &Simulation, eye: Vec3, cam: Basis, deck
             p.line_segment([start, end], Stroke::new(2.5 * a, WHITE.gamma_multiply(a)));
         }
     };
+    let t = s.time_sec as f32;
+    // Wrap a fixed cloud around the camera. Project the velocity vector too,
+    // so strafing, reversing and external views preserve the direction of motion.
+    let speed = (a.vel.len() / 420.).clamp(0., 1.) as f32;
+    if speed > 0.035 && a.warp_intensity < 0.1 {
+        let wrap = |offset: f64, coord: f64| (offset - coord).rem_euclid(200.) - 100.;
+        let motion = cam.world_to_local(a.vel.scale(0.012));
+        let screen =
+            |v: Vec3| r.center() + vec2(v.x as f32, -v.y as f32) * (r.height() * 0.83 / v.z as f32);
+        for i in 1..=480 {
+            let seed = i as f64;
+            let v = cam.world_to_local(Vec3::new(
+                wrap(seed * 81.231, eye.x),
+                wrap(seed * 138.727, eye.y),
+                wrap(seed * 33.193, eye.z),
+            ));
+            if v.z < 12. || v.z > 98. {
+                continue;
+            }
+            let at = screen(v);
+            if !r.contains(at) {
+                continue;
+            }
+            let tail = screen(v.add(motion)) - at;
+            let tail = tail * (22. / tail.length().max(22.));
+            let fade = ((98. - v.z) / 50.).min((v.z - 12.) / 15.).min(1.) as f32;
+            line(
+                p,
+                at,
+                at + tail,
+                1.1,
+                Color32::from_rgb(181, 216, 239).gamma_multiply(fade * speed * 0.72),
+            );
+        }
+    }
+    if a.mining_active {
+        if let Some((idx, _)) = s.nearest_mineable_asteroid_idx() {
+            let rock = &sys.asteroids[idx];
+            let hit = rock.pos.add(a.pos.sub(rock.pos).norm().scale(rock.radius));
+            let v_hit = cam.world_to_local(hit.sub(eye));
+            let on_view = v_hit.z > 2.5;
+            let at = if on_view {
+                r.center()
+                    + vec2(v_hit.x as f32, -v_hit.y as f32) * (r.height() * 0.83 / v_hit.z as f32)
+            } else {
+                project(hit).0
+            };
+            if on_view && r.expand(120.).contains(at) && !occluded(sys, eye, hit) {
+                let start = if eye.dist(a.pos) > 1. {
+                    project(a.pos).0
+                } else {
+                    r.center_bottom() + vec2(r.width() * 0.115, -deck)
+                };
+                let pulse = 0.85 + 0.15 * (t * 19.).sin();
+                beam(start, at, pulse as f64, CYAN);
+                radial(
+                    p,
+                    at,
+                    Vec2::splat(21. * pulse),
+                    &[(0., WHITE), (0.24, CYAN), (1., Color32::TRANSPARENT)],
+                );
+                for i in 0..9 {
+                    let age = (t * 2.7 + i as f32 * 0.317).fract();
+                    let dir = Vec2::angled(i as f32 * 2.4);
+                    let tip = at + dir * age * 27.;
+                    line(p, tip, tip - dir * 4., 1.5, GOLD.gamma_multiply(1. - age));
+                }
+            } else {
+                text(p, project(hit).0, if en { "◆ MINE" } else { "◆ MADEN" }, 11., CYAN);
+            }
+        }
+    }
+    for d in s.drops.iter().filter(|d| d.system == a.system_id) {
+        let (at, on) = project(d.pos);
+        let full = a.cargo_free() < d.tons;
+        let col = if full { RED } else { GOLD };
+        let size = if on { 10. + 1.8 * (t * 4.).sin() } else { 6. };
+        let u = Vec2::X * size;
+        let v = Vec2::Y * size;
+        p.add(Shape::convex_polygon(
+            vec![at - u, at - v, at + u, at + v],
+            Color32::from_black_alpha(170),
+            Stroke::new(1.6_f32, col),
+        ));
+        let label = if full {
+            if en {
+                "CARGO FULL"
+            } else {
+                "AMBAR DOLU"
+            }
+        } else {
+            english::name(en, d.item.id(), d.item.name_tr())
+        };
+        text(
+            p,
+            pos2(at.x.clamp(110., r.width().max(220.) - 110.), at.y + 17.),
+            format!(
+                "{} · {}t · {:.0}m · {:.0}s",
+                label,
+                d.tons,
+                d.pos.dist(a.pos),
+                d.ttl.ceil()
+            ),
+            11.,
+            col,
+        );
+    }
+    if s.shield < yorunge_core::combat::MAX_SHIELD
+        || s.raiders
+            .iter()
+            .any(|r| r.system_id == a.system_id && r.aggro)
+    {
+        let at = safe.left_bottom() + vec2(56., -18.);
+        let label = if en { "SHIELD" } else { "KALKAN" };
+        text(p, at, format!("{} {:.0}/40", label, s.shield), 12., CYAN);
+        let start = at + vec2(-50., 11.);
+        line(p, start, start + vec2(100., 0.), 4., Color32::BLACK);
+        line(p, start, start + vec2(s.shield as f32 * 2.5, 0.), 4., CYAN);
+    }
     for enemy in &s.raiders {
         if enemy.system_id != a.system_id
             || enemy.respawn_timer > 0.
@@ -268,7 +388,26 @@ pub fn targets(p: &Painter, r: Rect, s: &Simulation, eye: Vec3, cam: Basis, deck
                 Color32::from_rgb(46, 213, 115)
             },
         );
-        let label = format!("{} · {:.2} km", enemy.name, enemy.pos.dist(a.pos) / 1000.);
+        let fraction = (enemy.shield / enemy.loadout.class.shield()) as f32;
+        if fraction > 0. {
+            line(
+                p,
+                start + vec2(0., -3.),
+                start + vec2(bar * fraction, -3.),
+                2.,
+                CYAN,
+            );
+        }
+        if locked && s.centered(enemy.pos) && enemy.pos.dist(a.pos) <= a.ship.weapon_range() {
+            text(p, at + vec2(0., size + 10.), "+50%", 12., GOLD);
+        }
+        let call = enemy.name.split_whitespace().last().unwrap_or("");
+        let label = format!(
+            "Kragor {} {} · {:.2} km",
+            enemy.loadout.class.label(en),
+            call,
+            enemy.pos.dist(a.pos) / 1000.
+        );
         let label_at = pos2(
             at.x.clamp(110., r.width().max(220.) - 110.),
             at.y - size - 24.,
@@ -333,13 +472,33 @@ pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool, top_offset: f32) {
             p.add(Shape::mesh(m));
         };
         // Left edge
-        band(r.left_top(), r.left_bottom(), pos2(r.left() + sx, r.top()), pos2(r.left() + sx, r.bottom()));
+        band(
+            r.left_top(),
+            r.left_bottom(),
+            pos2(r.left() + sx, r.top()),
+            pos2(r.left() + sx, r.bottom()),
+        );
         // Right edge
-        band(r.right_top(), r.right_bottom(), pos2(r.right() - sx, r.top()), pos2(r.right() - sx, r.bottom()));
+        band(
+            r.right_top(),
+            r.right_bottom(),
+            pos2(r.right() - sx, r.top()),
+            pos2(r.right() - sx, r.bottom()),
+        );
         // Top edge
-        band(r.left_top(), r.right_top(), pos2(r.left(), r.top() + sy), pos2(r.right(), r.top() + sy));
+        band(
+            r.left_top(),
+            r.right_top(),
+            pos2(r.left(), r.top() + sy),
+            pos2(r.right(), r.top() + sy),
+        );
         // Bottom edge
-        band(r.left_bottom(), r.right_bottom(), pos2(r.left(), r.bottom() - sy), pos2(r.right(), r.bottom() - sy));
+        band(
+            r.left_bottom(),
+            r.right_bottom(),
+            pos2(r.left(), r.bottom() - sy),
+            pos2(r.right(), r.bottom() - sy),
+        );
     }
     if !critical && a.hazard_warning.is_none() {
         return;

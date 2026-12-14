@@ -1,4 +1,4 @@
-// Shared native/WebAudio mixer. Only a packed control word crosses the audio thread.
+// Shared native/WebAudio mixer. Only packed controls crosses the audio thread.
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{
     atomic::{AtomicU32, Ordering},
@@ -10,6 +10,7 @@ use yorunge_core::Simulation;
 pub struct Audio {
     stream: Option<cpal::Stream>,
     controls: Arc<AtomicU32>,
+    events: Arc<AtomicU32>,
     attempted: bool,
 }
 impl Audio {
@@ -40,12 +41,14 @@ impl Audio {
         let channels = cfg.channels as usize;
         let dt = 1. / cfg.sample_rate.0 as f32;
         let controls = self.controls.clone();
+        let events = self.events.clone();
         let mut synth = Synth::new(cfg.sample_rate.0);
         device
             .build_output_stream(
                 cfg,
                 move |buffer: &mut [T], _| {
                     let word = controls.load(Ordering::Relaxed);
+                    synth.trigger(events.load(Ordering::Relaxed), word != 0);
                     for frame in buffer.chunks_exact_mut(channels) {
                         let [l, r] = synth.sample(word, dt);
                         if channels == 1 {
@@ -66,6 +69,11 @@ impl Audio {
         self.controls.store(0, Ordering::Relaxed);
     }
     pub fn update(&self, s: &Simulation, muted: bool, music: bool, entry: u8) {
+        let [fire, incoming, burst] = s.combat_events;
+        self.events.store(
+            u32::from_le_bytes([fire, incoming, burst, 0]),
+            Ordering::Relaxed,
+        );
         if muted {
             return self.silence();
         }
@@ -96,7 +104,9 @@ mod score;
 use std::f32::consts::TAU;
 struct Synth {
     score: score::Score,
-    phases: [f32; 9],
+    phases: [f32; 12],
+    seen: [u8; 4],
+    envelopes: [f32; 3],
     levels: [f32; 8],
     seed: u32,
     low: f32,
@@ -110,7 +120,9 @@ impl Synth {
     fn new(rate: u32) -> Self {
         Self {
             score: score::Score::new(rate),
-            phases: [0.; 9],
+            phases: [0.; 12],
+            seen: [0; 4],
+            envelopes: [0.; 3],
             levels: [0.; 8],
             seed: 17,
             low: 0.,
@@ -120,6 +132,19 @@ impl Synth {
             latch: 0.,
             servo: 0.,
         }
+    }
+    // Event counters keep successive shots distinct even when their beams overlap.
+    fn trigger(&mut self, events: u32, audible: bool) {
+        let next = events.to_le_bytes();
+        for (i, level) in self.envelopes.iter_mut().enumerate() {
+            if !audible {
+                *level = 0.;
+            } else if next[i] != self.seen[i] {
+                *level = 1.;
+                self.phases[9 + i] = 0.;
+            }
+        }
+        self.seen = next;
     }
     fn sample(&mut self, word: u32, dt: f32) -> [f32; 2] {
         if word != 0 && self.last != 0 {
@@ -163,6 +188,13 @@ impl Synth {
         let approach = (word >> 24) as f32 / 255.;
         let motor = (((approach - 0.12) / 0.35).clamp(0., 1.) * std::f32::consts::PI).sin();
         self.servo += (motor - self.servo) * dt * 22.;
+        for (amp, rate) in self.envelopes.iter_mut().zip([13., 10., 4.2]) {
+            *amp *= 1. - dt * rate;
+            if *amp < 0.00001 {
+                *amp = 0.;
+            }
+        }
+        let [shot, enemy, blast] = self.envelopes;
         let pitch = 42. + engine * 44.;
         for (p, hz) in self.phases.iter_mut().zip([
             pitch,
@@ -174,10 +206,13 @@ impl Synth {
             27.,
             76. + 112. * self.impact,
             325. + dock * 162. + self.servo * 117.,
+            270. + 1320. * shot,
+            110. + 380. * enemy,
+            34. + 80. * blast * blast,
         ]) {
             *p = (*p + hz * dt).fract();
         }
-        let [a, b, c, d, _e, f, g, h, j] = self.phases.map(|p| p * TAU);
+        let [a, b, c, d, _e, f, g, h, j, laser, disruptor, boom] = self.phases.map(|p| p * TAU);
         let turbine = (a.sin() + 0.43 * (b + 0.4 * a.sin()).sin()) * (0.007 + 0.038 * engine);
         let thrust = self.low * (0.12 * engine + 0.28 * boost) + self.mid * boost * 0.036;
         let tunnel = warp * (0.06 * c.sin() + 0.022 * (d + 1.7 * c.sin()).sin() + 0.35 * self.low);
@@ -192,7 +227,10 @@ impl Synth {
         let transient = self.impact * (0.15 * h.sin() + 0.19 * self.mid)
             + self.latch * (0.05 * j.sin() + 0.14 * self.low);
         let hydraulics = self.servo * (0.017 * j.sin() + 0.12 * self.mid + 0.04 * g.sin());
-        let fx = turbine + thrust + tunnel + drill + ping + transient + hydraulics;
+        let combat = shot * (0.14 * laser.sin() + 0.035 * (laser * 2.01).sin())
+            + enemy * (0.13 * (disruptor + 1.8 * (disruptor * 0.5).sin()).sin() + 0.08 * self.mid)
+            + blast * (0.19 * boom.sin() + 0.62 * self.low + 0.22 * blast * self.mid);
+        let fx = combat + turbine + thrust + tunnel + drill + ping + transient + hydraulics;
         let bed = self.score.next(dt, dock, warp);
         bed.map(|v| ((fx + music * v * (1. - 0.46 * warp)) * master).clamp(-0.94, 0.94))
     }
@@ -200,6 +238,26 @@ impl Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn combat_cues_are_distinct_and_do_not_retrigger() {
+        let mut cues = Vec::new();
+        for i in 0..3 {
+            let mut synth = Synth::new(48000);
+            let event = 1 << (8 * i);
+            synth.trigger(event, true);
+            let samples: Vec<_> = (0..4800).map(|_| synth.sample(1, 1. / 48000.)[0]).collect();
+            assert!(samples.iter().all(|v| v.is_finite() && v.abs() < 0.94));
+            assert!(samples.iter().any(|v| v.abs() > 0.025));
+            assert!(!cues.contains(&samples));
+            cues.push(samples);
+            let before = synth.envelopes;
+            synth.trigger(event, true);
+            assert_eq!(before, synth.envelopes);
+            synth.trigger(event + event, false);
+            synth.trigger(event + event, true);
+            assert_eq!(synth.envelopes, [0.; 3]);
+        }
+    }
     #[test]
     fn mixer_fades_to_silence() {
         let mut synth = Synth::new(48000);

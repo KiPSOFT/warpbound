@@ -1,3 +1,5 @@
+pub mod combat;
+use combat::{Class, Loadout};
 pub mod economy;
 pub mod exploration;
 pub mod flight;
@@ -59,7 +61,7 @@ pub struct PilotState {
     pub explosion_pos: Option<Vec3>,
     pub explosion_timer: f64,
     pub kills_count: u32,
-    pub pending_bounties: Vec<(String, String, i64)>,
+    pub pending_bounties: Vec<(String, String, i64, String, Vec3)>,
     pub last_notice: String,
 }
 
@@ -166,6 +168,8 @@ impl PilotState {
 
 #[derive(Clone, Debug)]
 pub struct RaiderShip {
+    pub loadout: Loadout,
+    pub shield: f64,
     pub id: String,
     pub name: String,
     pub system_id: String,
@@ -194,6 +198,13 @@ pub struct RemotePlayer {
 }
 
 pub struct Simulation {
+    pub shield: f64,
+    shield_delay: f64,
+    pub drops: Vec<combat::Drop>,
+    pub online_cargo: bool,
+    pub pickups: Vec<(String, Vec3)>,
+    pub combat_events: [u8; 3],
+    fleets: BTreeMap<String, Loadout>,
     pub universe: Universe,
     pub economy: EconomyState,
     pub shared_exploration: SharedExploration,
@@ -218,6 +229,13 @@ impl Simulation {
             shared_exploration: SharedExploration::default(),
             pilot: PilotState::new("Pilot-01".into()),
             remote_players: Vec::new(),
+            shield: combat::MAX_SHIELD,
+            shield_delay: 0.,
+            drops: Vec::new(),
+            online_cargo: false,
+            pickups: Vec::new(),
+            combat_events: [0; 3],
+            fleets: BTreeMap::new(),
             raiders: Vec::new(),
             kragor_zones: Vec::new(),
             kragor_zones_from_server: false,
@@ -299,6 +317,7 @@ impl Simulation {
                 self.pilot.vel = Vec3::ZERO;
                 self.pilot.warp_intensity = 0.0;
                 self.pilot.mining_active = false;
+                self.step_recovery(dt, false);
                 return;
             }
         }
@@ -353,7 +372,18 @@ impl Simulation {
             self.raiders.retain(|r| r.system_id != sys_id);
             return;
         };
+        let loadout = self.fleets.get(sys_id).copied().unwrap_or_default();
         if self.raiders.iter().filter(|r| r.system_id == sys_id).count() == count {
+            for (i, r) in self.raiders.iter_mut().filter(|r| r.system_id == sys_id).enumerate() {
+                if r.loadout.class != loadout.class {
+                    r.shield *= loadout.class.shield() / r.loadout.class.shield();
+                }
+                let hp = base_hp + i as f64 * 15.;
+                r.hp *= hp / r.max_hp;
+                r.max_hp = hp;
+                r.bounty = base_bounty + i as i64 * 50;
+                r.loadout = loadout;
+            }
             return;
         }
         self.raiders.retain(|r| r.system_id != sys_id);
@@ -390,6 +420,8 @@ impl Simulation {
             let hp = base_hp + (i as f64) * 15.0;
             let bounty = base_bounty + (i as i64) * 50;
             self.raiders.push(RaiderShip {
+                loadout,
+                shield: loadout.class.shield(),
                 id: format!("kragor_{}_{}", sys_id, i + 1),
                 name: rank_names[i % rank_names.len()].to_string(),
                 system_id: sys_id.to_string(),
@@ -422,6 +454,7 @@ impl Simulation {
         let docked = self.pilot.docked_station_id.is_some();
         let weapon_range = self.pilot.ship.weapon_range();
 
+        self.step_recovery(dt, !docked && !in_warp);
         let mut incoming_hits: Vec<(f64, String)> = Vec::new();
         let mut nearby_hostiles = 0usize;
 
@@ -435,6 +468,7 @@ impl Simulation {
                 r.respawn_timer = (r.respawn_timer - dt).max(0.0);
                 if r.respawn_timer <= 0.0 {
                     r.hp = r.max_hp;
+                    r.shield = r.loadout.class.shield();
                     r.pos = r.home_pos;
                     r.aggro = false;
                     r.fire_cd = 2.0;
@@ -464,7 +498,7 @@ impl Simulation {
                 if move_len > 15.0 {
                     let move_dir = move_vec.norm();
                     let spd = if dist > 1600.0 { 220.0 } else { 155.0 };
-                    r.pos = r.pos.add(move_dir.scale(spd * dt));
+                    r.pos = r.pos.add(move_dir.scale(spd * r.loadout.class.speed() * dt));
                 }
                 if dist > 10.0 {
                     r.dir = to_player.norm();
@@ -479,9 +513,15 @@ impl Simulation {
                     if !blocked {
                         r.fire_cd = 2.0 + (r.orbit_phase.sin().abs()) * 0.9;
                         r.beam_timer = 0.34;
+                        self.combat_events[1] = self.combat_events[1].wrapping_add(1);
                         let evade = (player_speed / 550.0).clamp(0.0, 0.38);
                         let base_dmg = if r.max_hp >= 140.0 { 9.5 } else if r.max_hp >= 105.0 { 7.5 } else { 5.5 };
-                        let dmg = (base_dmg * (1.0 - evade)).max(3.0);
+                        let hit = (base_dmg * (1.0 - evade)).max(3.0);
+                        let absorbed = self.shield.min(hit);
+                        self.shield -= absorbed;
+                        self.shield_delay = 6.;
+                        let dmg = hit - absorbed;
+                        if dmg <= 0. { continue; }
                         incoming_hits.push((dmg, format!("⚔️ {} bozucu ateşi! (-{:.0} gövde)", r.name, dmg)));
                     } else {
                         r.fire_cd = 0.45;
@@ -594,11 +634,15 @@ impl Simulation {
         };
 
         self.pilot.weapon_cd = cd;
+        self.combat_events[0] = self.combat_events[0].wrapping_add(1);
+        let dmg = if self.centered(self.raiders[idx].pos) { dmg * 1.5 } else { dmg };
         self.pilot.player_beam_timer = 0.24;
         let r = &mut self.raiders[idx];
         self.pilot.locked_raider_id = Some(r.id.clone());
         self.pilot.player_beam_target = Some(r.pos);
-        r.hp = (r.hp - dmg).max(0.0);
+        let absorbed = r.shield.min(dmg);
+        r.shield -= absorbed;
+        r.hp = (r.hp - (dmg - absorbed)).max(0.0);
         r.hit_flash = 0.28;
         r.aggro = true;
 
@@ -615,7 +659,13 @@ impl Simulation {
             self.pilot.credits += bounty;
             self.pilot.kills_count += 1;
             self.pilot.locked_raider_id = None;
-            self.pilot.pending_bounties.push((r_id, r_name.clone(), bounty));
+            self.combat_events[2] = self.combat_events[2].wrapping_add(1);
+            let id = format!("{}:{}", r_id, (self.time_sec * 1000.) as u64);
+            self.drops.push(combat::Drop {
+                id: id.clone(), system: sys_id, pos: epos, item: r.loadout.item,
+                tons: r.loadout.tons, ttl: 90.,
+            });
+            self.pilot.pending_bounties.push((r_id, r_name.clone(), bounty, id, epos));
             let msg = format!("💥 {} yok edildi! (+{} GPL av ödülü)", r_name, bounty);
             self.pilot.last_notice = msg.clone();
             Ok(msg)
@@ -1056,7 +1106,7 @@ impl Simulation {
         Ok(msg)
     }
 
-    fn nearest_mineable_asteroid_idx(&self) -> Option<(usize, f64)> {
+    pub fn nearest_mineable_asteroid_idx(&self) -> Option<(usize, f64)> {
         let sys = self.universe.system(&self.pilot.system_id)?;
         let mut best: Option<(usize, f64)> = None;
         for (i, a) in sys.asteroids.iter().enumerate() {
@@ -1770,6 +1820,27 @@ impl Simulation {
             }
         }
 
+        if let Some(kz_arr) = data.get("kragor_zones").and_then(|v| v.as_arr()) {
+            self.kragor_zones_from_server = true;
+            self.kragor_zones.clear();
+            self.fleets.clear();
+            for z in kz_arr {
+                if let Some(z_sys) = z.get("system_id").and_then(|v| v.as_str()) {
+                    let cnt = z.get("count").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 5) as usize;
+                    let hp = z.get("hp").and_then(|v| v.as_f64()).unwrap_or(110.0).clamp(60.0, 220.0);
+                    let bounty = z.get("bounty").and_then(|v| v.as_i64()).unwrap_or(450).clamp(250, 750);
+                    let class = match z.get("class").and_then(|v| v.as_str()) {
+                        Some("scout") => Class::Scout,
+                        Some("heavy") => Class::Heavy,
+                        _ => Class::Raider,
+                    };
+                    let item = z.get("loot").and_then(|v| v.as_str()).and_then(Commodity::from_id).unwrap_or(Commodity::Cevher);
+                    let tons = z.get("tons").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as u32;
+                    self.fleets.insert(z_sys.into(), Loadout { class, item, tons });
+                    self.kragor_zones.push((z_sys.to_string(), cnt, hp, bounty));
+                }
+            }
+        }
         if let Some(p) = data.get("pilot") {
             if let Some(name) = p.get("pilot_name").and_then(|v| v.as_str()) {
                 self.pilot.pilot_name = name.to_string();
@@ -1790,18 +1861,6 @@ impl Simulation {
                         let label = h.get("label").and_then(|v| v.as_str()).unwrap_or("SEKTÖR TEHLİKESİ").to_string();
                         let dps = h.get("dps").and_then(|v| v.as_f64()).unwrap_or(2.5).clamp(0.5, 7.5);
                         self.pilot.active_hazards.push((h_sys.to_string(), label, dps));
-                    }
-                }
-            }
-            if let Some(kz_arr) = data.get("kragor_zones").and_then(|v| v.as_arr()) {
-                self.kragor_zones_from_server = true;
-                self.kragor_zones.clear();
-                for z in kz_arr {
-                    if let Some(z_sys) = z.get("system_id").and_then(|v| v.as_str()) {
-                        let cnt = z.get("count").and_then(|v| v.as_u64()).unwrap_or(2).clamp(1, 5) as usize;
-                        let hp = z.get("hp").and_then(|v| v.as_f64()).unwrap_or(110.0).clamp(60.0, 220.0);
-                        let bounty = z.get("bounty").and_then(|v| v.as_i64()).unwrap_or(450).clamp(250, 750);
-                        self.kragor_zones.push((z_sys.to_string(), cnt, hp, bounty));
                     }
                 }
             }
@@ -2661,7 +2720,7 @@ impl Simulation {
             out.push_str("null");
         }
         out.push_str(",\"pending_bounties\":[");
-        for (i, (rid, rname, bounty)) in self.pilot.pending_bounties.iter().enumerate() {
+        for (i, (rid, rname, bounty, ..)) in self.pilot.pending_bounties.iter().enumerate() {
             if i > 0 { out.push(','); }
             out.push_str(&format!(
                 "{{\"id\":{},\"name\":{},\"bounty\":{}}}",
@@ -3526,6 +3585,8 @@ mod tests {
         // Place pilot on one side of station and a Kragor raider directly on the opposite side
         sim.pilot.pos = st.pos.add(Vec3::new(0.0, 0.0, -(st.radius + 450.0)));
         sim.raiders.push(RaiderShip {
+            loadout: Loadout::default(),
+            shield: 0.,
             id: "test_kragor".into(),
             name: "Kragor Test".into(),
             system_id: "merkez".into(),

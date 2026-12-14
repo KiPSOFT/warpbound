@@ -2,7 +2,7 @@ use super::*;
 use std::f32::consts::PI;
 use yorunge_core::math::Vec3;
 
-fn line(p: &Painter, a: Pos2, b: Pos2, width: f32, c: Color32) {
+pub(super) fn line(p: &Painter, a: Pos2, b: Pos2, width: f32, c: Color32) {
     p.line_segment([a, b], Stroke::new(width, c));
 }
 fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, label: &str, number: String, color: Color32) {
@@ -206,6 +206,7 @@ impl Interface {
                 eye,
                 cam,
                 if orbit.is_some() { 64. * k } else { 172. * k },
+                self.en,
             );
         }
         let boost = (s.input.boost && s.input.thrust_fwd > 0.)

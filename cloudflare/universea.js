@@ -7,6 +7,15 @@ export const DEFAULT_UNIVERSEA_MODEL = "google/gemini-2.5-flash";
 // System prompt is stored in D1 (universea_config.system_prompt) and configured via the Admin Console.
 export const DEFAULT_UNIVERSEA_PROMPT = "";
 
+const fleetChoices = 'Her filo için class (scout hızlı, raider dengeli, heavy ağır kalkanlı), loot (cevher, metal, gida, teknoloji, yakit_hucresi veya tibbi) ve tons (gemi başına 1–3 ton) seç. Tehlike ile yerel pazar ihtiyacını birlikte değerlendir.';
+export function fleetLoadout(zone) {
+  return {
+    class: ["scout", "raider", "heavy"].includes(zone.class) ? zone.class : "raider",
+    loot: ["cevher", "metal", "gida", "teknoloji", "yakit_hucresi", "tibbi"].includes(zone.loot) ? zone.loot : "cevher",
+    tons: Math.min(3, Math.max(1, Math.round(Number(zone.tons) || 1))),
+  };
+}
+
 const nowUnix = () => Math.floor(Date.now() / 1000);
 const slugify = (s) =>
   String(s || "")
@@ -44,7 +53,7 @@ export async function getUniverseaConfig(db) {
     : [];
   const rawKragor = parseJsonSafe(map.kragor_zones_json, null);
   const kragorZones = Array.isArray(rawKragor)
-    ? rawKragor.filter((z) => z && z.system_id && (!z.expires_unix || Number(z.expires_unix) > now))
+    ? rawKragor.filter((z) => z && z.system_id && (!z.expires_unix || Number(z.expires_unix) > now)).map(z => ({ ...z, ...fleetLoadout(z) }))
     : [];
   const rawConvoys = parseJsonSafe(map.npc_convoys_json, null);
   const npcConvoys = Array.isArray(rawConvoys)
@@ -1060,6 +1069,7 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 ${liveContext}
 
 Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret (farklı türlerde olsun: "galactic_event", "economy_balance" veya "new_station").
+- ${fleetChoices}
 - Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
 JSON formatı:
 {
@@ -1072,7 +1082,7 @@ JSON formatı:
       "summary_en": "Effect on players and galaxy (English 1-2 sentences)",
       "reasoning": "Universea'nın bu öneriyi oyuncuların motivasyonunu sıcak tutmak için neden sunduğu (1 cümle)",
       "payload": {
-        // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "clear_others": false } }
+        // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "class": "heavy", "loot": "metal", "tons": 2, "clear_others": false } }
         // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
         // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "..." }
       }
@@ -1338,6 +1348,7 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
         ? []
         : (cfgNow.kragor_zones || []).filter((z) => z.system_id !== kr.system_id);
       keptZones.push({
+        ...fleetLoadout(kr),
         system_id: kr.system_id,
         count: Math.max(1, Math.min(5, Math.round(Number(kr.count) || 2))),
         hp: Math.max(60, Math.min(220, Math.round(Number(kr.hp) || 110))),
@@ -1542,6 +1553,7 @@ Görev: Kragor savaş filolarının şu an hangi 1-3 sistemde konuşlu olacağı
 Kurallar:
 - "merkez" sistemine Kragor koyma (yeni oyuncular için güvenli kalsın).
 - Aktif pilotların bulunduğu veya komşu olduğu dış sistemlerde gerilim ve av fırsatı oluştur ama filoları her 5 dakikada mantıklı bir rota izleyerek kaydır.
+- ${fleetChoices}
 - ANTİ-KAMP / DİNAMİK TEPKİ: Yukarıdaki "Son 15 dk Kragor İmha Yoğunluğu"nda bir sistemde 3+ imha (YOĞUN KAMP / AV BASKISI) görüyorsan, Kragor komutanlığı buna mutlaka tepki versin:
   1) Ya o sistemdeki Kragor filosunu tamamen geri çekip başka bir dış sisteme kaydır (pilotun tek noktada bekleyip kolay puan kasmasını boz) VE intel_notice ile "Kragorlar ağır kayıp verip X sisteminden çekildi, Y sistemine kayıyor" duyur;
   2) Ya da çok yüksek HP'li (155-190 HP) kısa bir elit misilleme filosu gönderip ardından rotasyon başlat.
@@ -1554,6 +1566,7 @@ Kurallar:
       "count": 2,
       "hp": 105,
       "bounty": 450,
+      "class": "scout", "loot": "tibbi", "tons": 1,
       "next_target_system_id": "hedef_sistem_id",
       "label": "Kısa filo adı/durumu"
     }
@@ -1587,6 +1600,7 @@ Kurallar:
       seen.add(sid);
       const nextSid = String(z?.next_target_system_id || "");
       nextZones.push({
+        ...fleetLoadout(z),
         system_id: sid,
         count: Math.max(1, Math.min(4, Math.round(Number(z.count) || 2))),
         hp: Math.max(70, Math.min(190, Math.round(Number(z.hp) || 105))),
@@ -1605,10 +1619,10 @@ Kurallar:
     const s1 = nonMerkezIds[idx];
     const s2 = nonMerkezIds[(idx + 1) % nonMerkezIds.length];
     nextZones = [
-      { system_id: s1, count: 2, hp: 100, bounty: 420, next_target_system_id: s2, label: "Kragor Akıncı Devriyesi", expires_unix: now + 3600 },
+      { ...fleetLoadout(prevZones.find(z => z.system_id === s1) || {class:"scout", loot:"metal"}), system_id: s1, count: 2, hp: 100, bounty: 420, next_target_system_id: s2, label: "Kragor Akıncı Devriyesi", expires_unix: now + 3600 },
     ];
     if (s2 !== s1) {
-      nextZones.push({ system_id: s2, count: 2, hp: 115, bounty: 480, next_target_system_id: nonMerkezIds[(idx + 2) % nonMerkezIds.length], label: "Kragor Öncü Filosu", expires_unix: now + 3600 });
+      nextZones.push({ ...fleetLoadout(prevZones.find(z => z.system_id === s2) || {class:"raider", loot:"yakit_hucresi"}), system_id: s2, count: 2, hp: 115, bounty: 480, next_target_system_id: nonMerkezIds[(idx + 2) % nonMerkezIds.length], label: "Kragor Öncü Filosu", expires_unix: now + 3600 });
     }
   }
 

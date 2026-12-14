@@ -1168,6 +1168,17 @@ fn paint_output(
     }
 }
 #[cfg(test)]
+pub fn mining_fixture(sim: &mut Simulation) {
+    use yorunge_core::{math::Vec3, universe::Asteroid};
+    sim.time_sec = 1.27;
+    sim.pilot.mining_active = true;
+    sim.pilot.vel = Vec3::new(80., 0., 370.);
+    sim.universe.system_mut("merkez").unwrap().asteroids.insert(0, Asteroid {
+        id: "preview".into(), pos: sim.pilot.pos.add(Vec3::new(-140., 35., 410.)),
+        radius: 32., max_ore: 10., ore_remaining: 10., rot_phase: 0.,
+    });
+}
+#[cfg(test)]
 pub fn render_test(
     d: &wgpu::Device,
     q: &wgpu::Queue,
@@ -1199,6 +1210,7 @@ pub fn render_test(
         }
     }
     match scene {
+        "mining_fx" => mining_fixture(&mut sim),
         "combat" | "offscreen" | "unlocked" => {
             sim.kragor_zones_from_server = true;
             sim.kragor_zones.push(("merkez".into(), 2, 100., 30));
@@ -1217,6 +1229,8 @@ pub fn render_test(
             if scene == "unlocked" {
                 sim.pilot.locked_raider_id = None;
             }
+            sim.shield = 16.;
+            sim.raiders[0].beam_timer = 0.23;
             sim.pilot.hull = 27.;
             sim.pilot.damage_flash = 0.85;
             sim.pilot.last_notice = "Gövde hasarı".into();

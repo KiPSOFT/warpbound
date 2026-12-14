@@ -272,11 +272,14 @@ impl Network {
                 }
             }
             self.scan = s.pilot.scan_target_id.clone();
-            for (id, name, reward) in s.pilot.pending_bounties.drain(..) {
+            for (id, name, reward, drop_id, pos) in s.pilot.pending_bounties.drain(..) {
                 self.queue.push_back((
                     "action",
-                    json!({"cmd":"claim_bounty","raider_id":id,"raider_name":name,"bounty":reward}),
+                    json!({"cmd":"claim_bounty","raider_id":id,"raider_name":name,"bounty":reward,"drop_id":drop_id,"pos":[pos.x,pos.y,pos.z]}),
                 ));
+            }
+            for (id, pos) in s.pickups.drain(..) {
+                self.queue.push_back(("action", json!({"cmd":"collect_loot","drop_id":id,"pos":[pos.x,pos.y,pos.z]})));
             }
         }
         if let Some((path, rx)) = &self.pending {
@@ -342,6 +345,7 @@ impl Network {
                 }
                 self.token = token.into();
                 self.backup = Some(Box::new(std::mem::replace(s, Simulation::new())));
+                s.online_cargo = true;
                 self.auth = false;
                 self.email = data["email"].as_str().unwrap_or(&self.email).to_owned();
                 self.name = data["sync"]["pilot"]["pilot_name"]
@@ -378,6 +382,22 @@ impl Network {
                     }
                 }
                 s.handle_command_json(&update.to_string());
+                // Do not replay an older snapshot while a kill or pickup is queued.
+                if let Some(drops) = sync["kragor_drops"].as_array().filter(|_| {
+                    !self.queue.iter().any(|(_, v)| v["drop_id"].is_string())
+                }) {
+                    s.drops = drops.iter().filter_map(|d| {
+                        let pos = &d["pos"];
+                        Some(yorunge_core::combat::Drop {
+                            id: d["id"].as_str()?.into(),
+                            system: d["system"].as_str()?.into(),
+                            pos: yorunge_core::math::Vec3::new(pos[0].as_f64()?, pos[1].as_f64()?, pos[2].as_f64()?),
+                            item: Commodity::from_id(d["loot"].as_str()?)?,
+                            tons: d["tons"].as_u64()?.clamp(1, 3) as u32,
+                            ttl: d["ttl"].as_f64()?,
+                        })
+                    }).collect();
+                }
                 self.ore = s.pilot.cargo_qty(Commodity::Cevher);
                 self.data = sync;
             }

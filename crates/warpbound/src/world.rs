@@ -813,7 +813,7 @@ impl World {
             .iter()
             .filter(|r| r.system_id == sys.id && r.respawn_timer <= 0.)
         {
-            ship("kragor", r.pos, 26., r.dir);
+            ship("kragor", r.pos, 26. / r.loadout.class.speed(), r.dir);
         }
         for p in sim
             .remote_players
@@ -1009,6 +1009,7 @@ mod tests {
                     | "hangar"
                     | "inspect_bay"
                     | "unlocked"
+                    | "mining_fx"
                     | "combat"
                     | "transit"
                     | "boost"
@@ -1105,6 +1106,9 @@ mod tests {
             changed > reference.len() / 8,
             "docking must reveal parallax"
         );
+        let mut mining = Simulation::new();
+        crate::cockpit::mining_fixture(&mut mining);
+        render(&mining, "mining_fx");
         render(&sim, "hub");
         render(&sim, "cockpit");
         render(&sim, "navigation");
