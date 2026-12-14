@@ -1,6 +1,6 @@
 #[test]
 fn world_shaders_validate() {
-    for kind in ["PLANET", "SHIP", "STATION", "RING", "SKY", "BAY"] {
+    for kind in ["PLANET", "SHIP", "STATION", "RING", "SKY", "BAY", "CREW"] {
         for (ext, stage) in [
             ("VS", naga::ShaderStage::Vertex),
             ("FS", naga::ShaderStage::Fragment),
