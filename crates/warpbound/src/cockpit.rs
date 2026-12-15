@@ -62,6 +62,8 @@ struct Interface {
     menu: bool,
     muted: bool,
     music_off: bool,
+    tts_off: bool,
+    tts_ping: Option<(&'static str, &'static str)>,
     action_width: f32,
     tab: usize,
     ships: std::collections::HashMap<&'static str, TextureHandle>,
@@ -161,6 +163,15 @@ impl Cockpit {
     pub fn muted(&self) -> bool {
         self.ui.muted
     }
+    pub fn tts(&self) -> bool {
+        !self.ui.tts_off
+    }
+    pub fn en(&self) -> bool {
+        self.ui.en
+    }
+    pub fn take_tts_ping(&mut self) -> Option<(&'static str, &'static str)> {
+        self.ui.tts_ping.take()
+    }
     pub fn menu(&self) -> bool {
         self.ui.menu
             || self.ui.net.auth
@@ -200,6 +211,14 @@ impl Cockpit {
         }
         if k == KeyU {
             ui.muted = !ui.muted;
+            return;
+        }
+        if k == KeyK {
+            ui.tts_off = !ui.tts_off;
+            storage::write(storage::TTS, Some(if ui.tts_off { "0" } else { "1" }));
+            if !ui.tts_off && !ui.muted {
+                ui.tts_ping = Some(("Sesli asistan aktif.", "Voice assistant online."));
+            }
             return;
         }
         if ui.entry.is_some() {
@@ -296,6 +315,8 @@ impl Interface {
             menu: false,
             muted: false,
             music_off: false,
+            tts_off: storage::read(storage::TTS).as_deref() == Some("0"),
+            tts_ping: None,
             action_width: 0.,
             tab: 0,
             ships: std::collections::HashMap::from([
@@ -898,6 +919,12 @@ impl Interface {
                                     self.en = !en;
                                     storage::write(storage::LANG, Some(if self.en { "en" } else { "tr" }));
                                     self.refresh = 0.;
+                                    if !self.tts_off && !self.muted {
+                                        self.tts_ping = Some((
+                                            "Dil Türkçe olarak ayarlandı.",
+                                            "Language set to English.",
+                                        ));
+                                    }
                                 }
                                 if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
                                     self.menu = !self.menu;

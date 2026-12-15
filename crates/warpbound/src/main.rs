@@ -2,6 +2,7 @@ mod audio;
 mod cockpit;
 mod orbit;
 mod steering;
+mod tts;
 mod world;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
@@ -251,6 +252,7 @@ impl Renderer {
 
 struct App {
     audio: audio::Audio,
+    tts: tts::Tts,
     renderer: Option<Renderer>,
     sim: Simulation,
     keys: HashSet<KeyCode>,
@@ -286,12 +288,14 @@ impl ApplicationHandler for App {
         let blocked = r.cockpit.event(&r.window, &event);
         match event {
             WindowEvent::CloseRequested => {
+                self.tts.silence();
                 r.cockpit.save(&self.sim);
                 el.exit()
             }
             WindowEvent::Focused(false) => {
                 r.cockpit.save(&self.sim);
                 self.audio.silence();
+                self.tts.silence();
                 self.keys.clear();
                 if let Some(o) = &mut r.world.orbit {
                     o.button(false)
@@ -379,6 +383,7 @@ impl ApplicationHandler for App {
             WindowEvent::Occluded(hidden) => {
                 if hidden {
                     self.audio.silence();
+                    self.tts.silence();
                 } else if (Instant::now() - self.last).as_secs_f64() > 2.5 {
                     r.cockpit.on_resume();
                 }
@@ -488,12 +493,20 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.acc = 0.;
+                let muted = r.cockpit.muted() || !r.window.has_focus();
                 self.audio.update(
                     &self.sim,
-                    r.cockpit.muted() || !r.window.has_focus(),
+                    muted,
                     r.cockpit.music(),
                     r.cockpit.entry_phase(),
                 );
+                if let Some((tr_text, en_text)) = r.cockpit.take_tts_ping() {
+                    if !muted && r.cockpit.tts() {
+                        self.tts.speak_now(tr_text, en_text, r.cockpit.en());
+                    }
+                }
+                self.tts
+                    .update(&self.sim, muted, r.cockpit.tts(), r.cockpit.en());
                 match r.draw(&mut self.sim, self.mouse.hover()) {
                     Ok(()) if self.smoke_test => {
                         eprintln!("First frame presented");
@@ -511,6 +524,7 @@ impl ApplicationHandler for App {
 fn main() {
     let mut app = App {
         audio: Default::default(),
+        tts: Default::default(),
         renderer: None,
         sim: Simulation::new(),
         keys: HashSet::new(),

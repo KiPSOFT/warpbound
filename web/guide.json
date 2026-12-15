@@ -26,7 +26,7 @@
         { "key": "Boşluk", "tr": "Mavi maden ışını 1.200 m içindeki en yakın cevherli asteroidi izler. Maden hedefi yoksa kilitli Kragor’a ateş eder.", "en": "The blue mining beam tracks the nearest ore-bearing asteroid within 1,200 m. Otherwise fire at the locked Kragor." },
         { "key": "X", "tr": "Savaş lazerini (Fazer) ateşle (basılı tutarak seri atış)", "en": "Fire combat phaser laser (hold for rapid fire)" },
         { "key": "R / Shift+R", "tr": "Kragor hedefini değiştir / Otomatik hedef kilidini aç-kapat", "en": "Cycle Kragor target / Toggle Auto-Target Lock" },
-        { "key": "U / J", "tr": "Tüm sesi kapat-aç / Yalnızca arka plan müziğini kapat-aç", "en": "Mute all audio / Toggle background music" },
+        { "key": "U / J / K", "tr": "Tüm sesi kapat-aç / Müziği kapat-aç / Türkçe-İngilizce Sesli Asistan (TTS) kapat-aç", "en": "Mute all audio / Toggle background music / Toggle TR-EN Voice Assistant (TTS)" },
         { "key": "Esc", "tr": "Açık pencereyi kapat", "en": "Close active overlay window" }
       ]
     },

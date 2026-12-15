@@ -136,6 +136,26 @@ impl Interface {
                     if button(ui, tr(en, "Nasıl Oynanır", "How to Play"), "", GOLD).clicked() {
                         self.guide_open = true;
                     }
+                    let tts_label = if self.tts_off {
+                        tr(en, "Sesli Asistan: Kapalı", "Voice: Off")
+                    } else {
+                        tr(en, "Sesli Asistan: Açık", "Voice: On")
+                    };
+                    if button(
+                        ui,
+                        tts_label,
+                        "K",
+                        if self.tts_off { DIM } else { CYAN },
+                    )
+                    .clicked()
+                    {
+                        self.tts_off = !self.tts_off;
+                        storage::write(storage::TTS, Some(if self.tts_off { "0" } else { "1" }));
+                        if !self.tts_off && !self.muted {
+                            self.tts_ping =
+                                Some(("Sesli asistan aktif.", "Voice assistant online."));
+                        }
+                    }
                     if docked && button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
                         command = Some(json!({"cmd":"undock"}));
                     }
