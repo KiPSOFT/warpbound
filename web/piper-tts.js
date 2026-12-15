@@ -1,15 +1,167 @@
-// Client-side Piper ONNX Neural TTS + WebAudio Radio DSP for WARPBOUND (TR + EN).
-// Caches ONNX voices in browser OPFS on first use; falls back cleanly to Web Speech API while loading.
-const PIPER_ESM = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/+esm";
-const ORT_WASM_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/";
-const VOICE_TR = "tr_TR-fettah-medium";
-const VOICE_EN = "en_US-lessac-medium";
+// Client-side Neural TTS + WebAudio Radio DSP for WARPBOUND:
+// - Turkish (TR): wite-tech/clarvia-tts-tiny (21 MB ONNX, 24 kHz, 10 natural TR voices, Apache-2.0)
+// - English (EN): Piper en_US-lessac-medium (ONNX via piper-tts-web)
+// Models are cached permanently in browser storage on first load; falls back to Web Speech API while loading.
 
+const ORT_ESM = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/ort.min.mjs";
+const ORT_WASM_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/";
+const CLARVIA_URL = "https://huggingface.co/wite-tech/clarvia-tts-tiny/resolve/main/onnx/model.onnx";
+const PIPER_ESM = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/+esm";
+const VOICE_EN = "en_US-lessac-medium";
+const CACHE_NAME = "warpbound-tts-v1";
+
+// Exact 56-symbol inventory of wite-tech/clarvia-tts-tiny
+const CLARVIA_SYMBOLS = [
+  "<pad>", "<bos>", "<eos>", "<sp>", "<unk>",
+  ",", ".", "?", "!", ";", ":", '"', "'", "(", ")", "—", "…",
+  "p", "b", "t", "d", "k", "ɡ", "c", "ɟ", "f", "v", "s", "z", "ʃ", "ʒ", "h",
+  "m", "n", "ŋ", "l", "ɫ", "ɾ", "j", "tʃ", "dʒ",
+  "a", "e", "i", "ɯ", "o", "ø", "u", "y",
+  "aː", "eː", "iː", "oː", "øː", "uː", "yː",
+];
+const SYM_ID = Object.fromEntries(CLARVIA_SYMBOLS.map((s, i) => [s, i]));
+const PUNCT_SET = new Set([",", ".", "?", "!", ";", ":", '"', "'", "(", ")", "—", "…"]);
+const VOWEL_MAP = { a: "a", e: "e", i: "i", ı: "ɯ", o: "o", ö: "ø", u: "u", ü: "y", â: "a", î: "i", û: "u" };
+const FRONT_VOWELS = new Set(["e", "i", "ö", "ü", "î"]);
+const CONS_MAP = {
+  b: "b", c: "dʒ", ç: "tʃ", d: "d", f: "f", h: "h", j: "ʒ",
+  m: "m", n: "n", p: "p", r: "ɾ", s: "s", ş: "ʃ", t: "t", v: "v", y: "j", z: "z",
+};
+const FOREIGN_MAP = { w: "v", x: "ks", q: "k" };
+const CLITICS = new Set(["ve", "ile", "de", "da", "ki", "mi", "mı", "mu", "mü"]);
+
+function trLower(s) {
+  return s.replace(/İ/g, "i").replace(/I/g, "ı").toLowerCase();
+}
+
+function trNumberToWords(numStr) {
+  const n = parseInt(numStr, 10);
+  if (!Number.isFinite(n) || n < 0 || n > 9999) return numStr;
+  if (n === 0) return "sıfır";
+  const ones = ["", "bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz"];
+  const tens = ["", "on", "yirmi", "otuz", "kırk", "elli", "altmış", "yetmiş", "seksen", "doksan"];
+  const parts = [];
+  const th = Math.floor(n / 1000);
+  const hu = Math.floor((n % 1000) / 100);
+  const te = Math.floor((n % 100) / 10);
+  const on = n % 10;
+  if (th) parts.push(th === 1 ? "bin" : `${ones[th]} bin`);
+  if (hu) parts.push(hu === 1 ? "yüz" : `${ones[hu]} yüz`);
+  if (te) parts.push(tens[te]);
+  if (on) parts.push(ones[on]);
+  return parts.join(" ");
+}
+
+function trWordToPhones(rawWord) {
+  let w = "";
+  for (const ch of trLower(rawWord)) {
+    if (VOWEL_MAP[ch] || CONS_MAP[ch] || ch === "k" || ch === "g" || ch === "l" || ch === "ğ") {
+      w += ch;
+    } else if (FOREIGN_MAP[ch]) {
+      w += FOREIGN_MAP[ch];
+    }
+  }
+  if (!w) return [];
+  const ctxVowel = (i) => {
+    if (i + 1 < w.length && VOWEL_MAP[w[i + 1]]) return w[i + 1];
+    if (i + 2 < w.length && (w[i + 1] === "r" || w[i + 1] === "l") && VOWEL_MAP[w[i + 2]]) return w[i + 2];
+    for (let j = i - 1; j >= 0; j--) if (VOWEL_MAP[w[j]]) return w[j];
+    for (let j = i + 1; j < w.length; j++) if (VOWEL_MAP[w[j]]) return w[j];
+    return "e";
+  };
+  const phones = [];
+  for (let i = 0; i < w.length; i++) {
+    const ch = w[i];
+    if (VOWEL_MAP[ch]) {
+      let p = VOWEL_MAP[ch];
+      if ((ch === "â" || ch === "î" || ch === "û") && p !== "ɯ") p += "ː";
+      phones.push(p);
+    } else if (ch === "ğ") {
+      const prevV = i > 0 ? w[i - 1] : "";
+      const nextV = i + 1 < w.length ? w[i + 1] : "";
+      if (FRONT_VOWELS.has(prevV) && FRONT_VOWELS.has(nextV)) {
+        phones.push("j");
+      } else {
+        for (let k = phones.length - 1; k >= 0; k--) {
+          if (Object.values(VOWEL_MAP).includes(phones[k])) {
+            if (phones[k] !== "ɯ") phones[k] += "ː";
+            break;
+          }
+        }
+        if (nextV && prevV && VOWEL_MAP[nextV] === VOWEL_MAP[prevV]) i++;
+      }
+    } else if (ch === "k" || ch === "g" || ch === "l") {
+      const front = FRONT_VOWELS.has(ctxVowel(i)) || (i + 1 < w.length && (w[i + 1] === "â" || w[i + 1] === "û"));
+      if (ch === "k") phones.push(front ? "c" : "k");
+      else if (ch === "g") phones.push(front ? "ɟ" : "ɡ");
+      else phones.push(front ? "l" : "ɫ");
+    } else if (ch === "n" && i + 1 < w.length && (w[i + 1] === "k" || w[i + 1] === "g")) {
+      phones.push("ŋ");
+    } else if (CONS_MAP[ch]) {
+      phones.push(CONS_MAP[ch]);
+    }
+  }
+  const stress = new Array(phones.length).fill(0);
+  if (!CLITICS.has(w)) {
+    // Primary stress on last vowel (standard Turkish prosody)
+    for (let k = phones.length - 1; k >= 0; k--) {
+      if (phones[k].endsWith("ː") || Object.values(VOWEL_MAP).includes(phones[k])) {
+        stress[k] = 1;
+        break;
+      }
+    }
+  }
+  return phones.map((p, idx) => [p, stress[idx]]);
+}
+
+function phonemizeTurkish(text) {
+  let clean = String(text || "").replace(/\s+/g, " ").trim();
+  if (!clean) return null;
+  clean = clean.replace(/\b(\d{1,4})\b/g, (_, d) => trNumberToWords(d));
+  if (!/[.!?…]$/.test(clean)) clean += ".";
+  const tokens = clean.match(/[A-Za-zÇĞİÖŞÜçğıöşüâîûÂÎÛ]+|[,.\?!;:"'()—…]/g);
+  if (!tokens) return null;
+
+  const ids = [SYM_ID["<bos>"]];
+  const stress = [0];
+  let lastWasPhone = false;
+  for (const tok of tokens) {
+    if (PUNCT_SET.has(tok)) {
+      const pid = SYM_ID[tok];
+      if (pid !== undefined && ids[ids.length - 1] !== pid) {
+        ids.push(pid);
+        stress.push(0);
+      }
+      lastWasPhone = false;
+      continue;
+    }
+    const wordPhones = trWordToPhones(tok);
+    if (!wordPhones.length) continue;
+    if (lastWasPhone) {
+      ids.push(SYM_ID["<sp>"]);
+      stress.push(0);
+    }
+    for (const [p, st] of wordPhones) {
+      const id = SYM_ID[p];
+      if (id !== undefined) {
+        ids.push(id);
+        stress.push(st);
+      }
+    }
+    lastWasPhone = true;
+  }
+  ids.push(SYM_ID["<eos>"]);
+  stress.push(0);
+  if (ids.length <= 2) return null;
+  return { ids, stress };
+}
+
+let ortMod = null;
+let clarviaSession = null;
+let clarviaPromise = null;
 let piperMod = null;
-let piperInitPromise = null;
-const readyVoices = new Set();
-const loadingVoices = new Map();
-const sessions = new Map();
+let piperEnSession = null;
+let piperEnPromise = null;
 let audioCtx = null;
 let currentSource = null;
 let speakSeq = 0;
@@ -25,59 +177,85 @@ function getAudioCtx() {
   return audioCtx;
 }
 
-async function ensurePiper() {
-  if (piperMod) return piperMod;
-  if (!piperInitPromise) {
-    piperInitPromise = import(/* @vite-ignore */ PIPER_ESM)
-      .then((m) => {
-        piperMod = m;
-        return m;
-      })
-      .catch((err) => {
-        console.warn("[Warpbound TTS] Piper ESM load failed:", err);
-        piperInitPromise = null;
-        return null;
-      });
+async function ensureOrt() {
+  if (ortMod) return ortMod;
+  const m = await import(/* @vite-ignore */ ORT_ESM);
+  if (m?.env?.wasm) {
+    m.env.wasm.wasmPaths = ORT_WASM_BASE;
+    m.env.wasm.numThreads = 1;
   }
-  return piperInitPromise;
+  ortMod = m;
+  return m;
 }
 
-function ensureVoice(en) {
-  const voiceId = en ? VOICE_EN : VOICE_TR;
-  if (readyVoices.has(voiceId)) return Promise.resolve(true);
-  if (loadingVoices.has(voiceId)) return loadingVoices.get(voiceId);
-  const p = (async () => {
-    const m = await ensurePiper();
-    if (!m || typeof m.stored !== "function") return false;
+async function fetchCachedBytes(url) {
+  if ("caches" in window) {
     try {
-      const stored = await m.stored();
-      if (!Array.isArray(stored) || !stored.includes(voiceId)) {
-        console.info(`[Warpbound TTS] Downloading Piper voice ${voiceId}...`);
-        await m.download(voiceId);
-      }
-      if (!sessions.has(voiceId)) {
-        const session = await m.TtsSession.create({
-          voiceId,
-          wasmPaths: {
-            onnxWasm: ORT_WASM_BASE,
-            piperData: `${m.WASM_BASE}.data`,
-            piperWasm: `${m.WASM_BASE}.wasm`,
-          },
-        });
-        sessions.set(voiceId, session);
-      }
-      readyVoices.add(voiceId);
-      console.info(`[Warpbound TTS] Piper neural session ${voiceId} ready.`);
-      return true;
+      const cache = await caches.open(CACHE_NAME);
+      const hit = await cache.match(url);
+      if (hit) return new Uint8Array(await hit.arrayBuffer());
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await cache.put(url, res.clone());
+      return new Uint8Array(await res.arrayBuffer());
+    } catch {}
+  }
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+function ensureClarviaTr() {
+  if (clarviaSession) return Promise.resolve(clarviaSession);
+  if (clarviaPromise) return clarviaPromise;
+  clarviaPromise = (async () => {
+    try {
+      console.info("[Warpbound TTS] Loading Clarvia Turkish neural voice (21 MB)...");
+      const [ort, bytes] = await Promise.all([ensureOrt(), fetchCachedBytes(CLARVIA_URL)]);
+      clarviaSession = await ort.InferenceSession.create(bytes, {
+        executionProviders: ["wasm"],
+      });
+      console.info("[Warpbound TTS] Clarvia Turkish 24 kHz neural voice ready.");
+      return clarviaSession;
     } catch (err) {
-      console.warn(`[Warpbound TTS] Piper voice ${voiceId} init failed:`, err);
-      return false;
-    } finally {
-      loadingVoices.delete(voiceId);
+      console.warn("[Warpbound TTS] Clarvia TR init failed:", err);
+      clarviaPromise = null;
+      return null;
     }
   })();
-  loadingVoices.set(voiceId, p);
-  return p;
+  return clarviaPromise;
+}
+
+function ensurePiperEn() {
+  if (piperEnSession) return Promise.resolve(piperEnSession);
+  if (piperEnPromise) return piperEnPromise;
+  piperEnPromise = (async () => {
+    try {
+      if (!piperMod) {
+        piperMod = await import(/* @vite-ignore */ PIPER_ESM);
+      }
+      const stored = await piperMod.stored();
+      if (!Array.isArray(stored) || !stored.includes(VOICE_EN)) {
+        console.info(`[Warpbound TTS] Downloading Piper EN voice ${VOICE_EN}...`);
+        await piperMod.download(VOICE_EN);
+      }
+      piperEnSession = await piperMod.TtsSession.create({
+        voiceId: VOICE_EN,
+        wasmPaths: {
+          onnxWasm: ORT_WASM_BASE,
+          piperData: `${piperMod.WASM_BASE}.data`,
+          piperWasm: `${piperMod.WASM_BASE}.wasm`,
+        },
+      });
+      console.info(`[Warpbound TTS] Piper EN neural session ${VOICE_EN} ready.`);
+      return piperEnSession;
+    } catch (err) {
+      console.warn("[Warpbound TTS] Piper EN init failed:", err);
+      piperEnPromise = null;
+      return null;
+    }
+  })();
+  return piperEnPromise;
 }
 
 function makeDistortionCurve(amount) {
@@ -97,22 +275,22 @@ function playBeep(ctx, role) {
     const g = ctx.createGain();
     if (role === "kragor") {
       osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(240, now);
-      osc.frequency.exponentialRampToValueAtTime(140, now + 0.11);
-      g.gain.setValueAtTime(0.06, now);
+      osc.frequency.setValueAtTime(230, now);
+      osc.frequency.exponentialRampToValueAtTime(135, now + 0.11);
+      g.gain.setValueAtTime(0.055, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     } else if (role === "npc") {
       osc.type = "sine";
       osc.frequency.setValueAtTime(880, now);
       osc.frequency.setValueAtTime(1180, now + 0.045);
-      g.gain.setValueAtTime(0.05, now);
+      g.gain.setValueAtTime(0.045, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.10);
     } else {
       osc.type = "triangle";
       osc.frequency.setValueAtTime(660, now);
-      osc.frequency.exponentialRampToValueAtTime(990, now + 0.07);
-      g.gain.setValueAtTime(0.035, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.frequency.exponentialRampToValueAtTime(990, now + 0.065);
+      g.gain.setValueAtTime(0.03, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
     }
     osc.connect(g);
     g.connect(ctx.destination);
@@ -142,19 +320,9 @@ function speakFallback(text, en, role) {
     const u = new SpeechSynthesisUtterance(text);
     const target = en ? "en" : "tr";
     u.lang = en ? "en-US" : "tr-TR";
-    if (role === "kragor") {
-      u.rate = 0.90;
-      u.pitch = 0.65;
-      u.volume = 0.92;
-    } else if (role === "npc") {
-      u.rate = 1.02;
-      u.pitch = 0.96;
-      u.volume = 0.85;
-    } else {
-      u.rate = 1.06;
-      u.pitch = 1.02;
-      u.volume = 0.82;
-    }
+    u.rate = role === "kragor" ? 0.90 : 1.02;
+    u.pitch = role === "kragor" ? 0.68 : 1.0;
+    u.volume = 0.85;
     const voices = synth.getVoices();
     const exact = voices.find((v) => v.lang.toLowerCase() === (en ? "en-us" : "tr-tr"));
     const loose = voices.find((v) => v.lang.toLowerCase().startsWith(target));
@@ -165,51 +333,41 @@ function speakFallback(text, en, role) {
   } catch {}
 }
 
-async function playWavWithDsp(wavBlob, role, seq) {
+function playBufferWithDsp(buf, role, playbackRate, seq) {
   const ctx = getAudioCtx();
   if (!ctx || seq !== speakSeq) return;
-  const arr = await wavBlob.arrayBuffer();
-  if (seq !== speakSeq) return;
-  const buf = await ctx.decodeAudioData(arr);
-  if (seq !== speakSeq) return;
-
   playBeep(ctx, role);
   const src = ctx.createBufferSource();
   src.buffer = buf;
-  src.playbackRate.value = role === "kragor" ? 0.83 : role === "npc" ? 0.99 : 1.05;
+  src.playbackRate.value = playbackRate;
 
   let tail = src;
   if (role === "kragor" || role === "npc") {
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = role === "kragor" ? 260 : 340;
+    hp.frequency.value = role === "kragor" ? 220 : 300;
     const lp = ctx.createBiquadFilter();
     lp.type = "lowpass";
-    lp.frequency.value = role === "kragor" ? 2100 : 2800;
+    lp.frequency.value = role === "kragor" ? 2600 : 3400;
     tail.connect(hp);
     hp.connect(lp);
     tail = lp;
     if (role === "kragor") {
       const shaper = ctx.createWaveShaper();
-      shaper.curve = makeDistortionCurve(18);
+      shaper.curve = makeDistortionCurve(12);
       tail.connect(shaper);
       tail = shaper;
     }
   } else {
     const hp = ctx.createBiquadFilter();
     hp.type = "highpass";
-    hp.frequency.value = 150;
-    const peak = ctx.createBiquadFilter();
-    peak.type = "peaking";
-    peak.frequency.value = 2500;
-    peak.gain.value = 3.0;
+    hp.frequency.value = 110;
     tail.connect(hp);
-    hp.connect(peak);
-    tail = peak;
+    tail = hp;
   }
 
   const gain = ctx.createGain();
-  gain.gain.value = role === "kragor" ? 0.92 : 0.86;
+  gain.gain.value = 0.92;
   tail.connect(gain);
   gain.connect(ctx.destination);
 
@@ -220,9 +378,48 @@ async function playWavWithDsp(wavBlob, role, seq) {
   src.start(ctx.currentTime + 0.08);
 }
 
+async function speakClarviaTr(text, role, seq) {
+  const session = clarviaSession;
+  if (!session || !ortMod) return false;
+  const ph = phonemizeTurkish(text);
+  if (!ph) return false;
+  const n = ph.ids.length;
+  const voiceIdx = role === "kragor" ? 0 : role === "npc" ? 1 : 2; // male_1, male_2, female_1
+  const speed = role === "kragor" ? 0.94 : role === "npc" ? 1.0 : 1.02;
+  const pitchShift = role === "kragor" ? -2.6 : 0.0;
+  const pitchRange = role === "kragor" ? 1.15 : 1.0;
+
+  const feeds = {
+    tokens: new ortMod.Tensor("int64", BigInt64Array.from(ph.ids, BigInt), [1, n]),
+    stress: new ortMod.Tensor("int64", BigInt64Array.from(ph.stress, BigInt), [1, n]),
+    voice: new ortMod.Tensor("int64", BigInt64Array.from([BigInt(voiceIdx)]), [1]),
+    speed: new ortMod.Tensor("float32", new Float32Array([speed]), [1]),
+    pitch_shift: new ortMod.Tensor("float32", new Float32Array([pitchShift]), [1]),
+    pitch_range: new ortMod.Tensor("float32", new Float32Array([pitchRange]), [1]),
+  };
+  const out = await session.run(feeds);
+  if (seq !== speakSeq) return true;
+  const raw = out.audio?.data;
+  if (!raw || raw.length === 0) return false;
+  let peak = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const a = Math.abs(raw[i]);
+    if (a > peak) peak = a;
+  }
+  const norm = peak > 0.96 ? 0.96 / peak : 1.0;
+  const ctx = getAudioCtx();
+  if (!ctx || seq !== speakSeq) return true;
+  const buf = ctx.createBuffer(1, raw.length, 24000);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < raw.length; i++) ch[i] = raw[i] * norm;
+  playBufferWithDsp(buf, role, 1.0, seq);
+  return true;
+}
+
 window.warpboundTts = {
   preload(en) {
-    ensureVoice(Boolean(en));
+    if (en) ensurePiperEn();
+    else ensureClarviaTr();
   },
   stop() {
     stopCurrent();
@@ -231,37 +428,50 @@ window.warpboundTts = {
     if (!text) return;
     stopCurrent();
     const seq = speakSeq;
-    const voiceId = en ? VOICE_EN : VOICE_TR;
+    const isEn = Boolean(en);
 
-    // Start background download if not cached yet, and speak immediately via fallback so zero delay!
-    if (!readyVoices.has(voiceId)) {
-      ensureVoice(Boolean(en));
-      speakFallback(text, Boolean(en), role);
+    if (!isEn) {
+      if (!clarviaSession) {
+        ensureClarviaTr();
+        speakFallback(text, false, role);
+        return;
+      }
+      speakClarviaTr(text, role, seq).catch((err) => {
+        console.warn("[Warpbound TTS] Clarvia TR predict failed:", err);
+        if (seq === speakSeq) speakFallback(text, false, role);
+      });
       return;
     }
 
+    if (!piperEnSession) {
+      ensurePiperEn();
+      speakFallback(text, true, role);
+      return;
+    }
     (async () => {
       try {
-        const session = sessions.get(voiceId);
-        if (!session || seq !== speakSeq) {
-          if (seq === speakSeq) speakFallback(text, Boolean(en), role);
-          return;
-        }
-        const wav = await session.predict(text);
+        const wav = await piperEnSession.predict(text);
         if (seq !== speakSeq || !wav) return;
-        await playWavWithDsp(wav, role, seq);
+        const ctx = getAudioCtx();
+        if (!ctx || seq !== speakSeq) return;
+        const buf = await ctx.decodeAudioData(await wav.arrayBuffer());
+        if (seq !== speakSeq) return;
+        const rate = role === "kragor" ? 0.85 : role === "npc" ? 0.99 : 1.03;
+        playBufferWithDsp(buf, role, rate, seq);
       } catch (err) {
-        console.warn("[Warpbound TTS] Piper predict failed, using fallback:", err);
-        if (seq === speakSeq) speakFallback(text, Boolean(en), role);
+        console.warn("[Warpbound TTS] Piper EN predict failed:", err);
+        if (seq === speakSeq) speakFallback(text, true, role);
       }
     })();
   },
 };
 
-// Preload active language Piper model quietly after page boot so neural voice is ready quickly.
 try {
   if (localStorage.getItem("warpbound_tts") !== "0") {
     const isEn = localStorage.getItem("warpbound_lang") === "en";
-    setTimeout(() => ensureVoice(isEn), 1200);
+    setTimeout(() => {
+      if (isEn) ensurePiperEn();
+      else ensureClarviaTr();
+    }, 900);
   }
 } catch {}
