@@ -426,6 +426,7 @@ export async function callOpenRouter(env, db, { trigger, systemPrompt, userPromp
   try {
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
+      signal: AbortSignal.timeout(22000),
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${apiKey}`,
@@ -576,7 +577,7 @@ export async function handleFrontierDiscovery(env, db, baseWorld, { pilotName, p
   // Atomic per-parent D1 lock to prevent duplicate systems from rapid/concurrent clicks while LLM runs
   const lockKey = `frontier_lock:${parentSys.id}`;
   await db.prepare("DELETE FROM universea_config WHERE key = ?1 AND CAST(value AS INTEGER) < ?2")
-    .bind(lockKey, now - 60).run().catch(() => {});
+    .bind(lockKey, now - 30).run().catch(() => {});
   const lockRes = await db.prepare("INSERT OR IGNORE INTO universea_config (key, value) VALUES (?1, ?2)")
     .bind(lockKey, String(now)).run().catch(() => ({ meta: { changes: 0 } }));
   if (!lockRes?.meta?.changes) {
@@ -1465,6 +1466,7 @@ export async function chatWithUniversea(env, db, baseWorld, userMessage) {
   try {
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
+      signal: AbortSignal.timeout(22000),
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${apiKey}`,

@@ -737,6 +737,33 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option
     cmd
 }
 
+fn step_checkbox(ui: &mut Ui, done: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(18., 18.), Sense::hover());
+    let p = ui.painter();
+    if done {
+        let ok_col = Color32::from_rgb(72, 232, 168);
+        p.rect(
+            rect,
+            4.5,
+            Color32::from_rgba_unmultiplied(18, 78, 62, 230),
+            Stroke::new(1.4_f32, ok_col),
+            StrokeKind::Inside,
+        );
+        let c = rect.center();
+        let st = Stroke::new(2.1_f32, ok_col);
+        p.line_segment([c + vec2(-4.4, 0.2), c + vec2(-1.2, 3.5)], st);
+        p.line_segment([c + vec2(-1.2, 3.5), c + vec2(4.6, -3.4)], st);
+    } else {
+        p.rect(
+            rect,
+            4.5,
+            Color32::from_rgb(12, 20, 34),
+            Stroke::new(1.3_f32, Color32::from_rgb(78, 104, 138)),
+            StrokeKind::Inside,
+        );
+    }
+}
+
 pub(super) fn explore(
     ui: &mut Ui,
     s: &Simulation,
@@ -744,6 +771,7 @@ pub(super) fn explore(
     en: bool,
     close: &mut bool,
     pending_proposals: &Value,
+    delivering: bool,
 ) -> Option<Value> {
     let mut cmd = None;
     let ex = &d["exploration"];
@@ -926,38 +954,58 @@ pub(super) fn explore(
             for (i, (done, t, detail, action)) in steps.into_iter().enumerate() {
                 row(
                     ui,
-                    92.,
+                    112.,
                     |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} {}. {t}",
-                                if done { "☑" } else { "☐" },
-                                i + 1
-                            ))
-                            .strong()
-                            .size(13.),
-                        );
-                        meta(ui, detail);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 9.;
+                            step_checkbox(ui, done);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.;
+                                ui.label(
+                                    RichText::new(format!("{}. {t}", i + 1))
+                                        .strong()
+                                        .size(13.)
+                                        .color(if done {
+                                            Color32::from_rgb(218, 242, 234)
+                                        } else {
+                                            WHITE
+                                        }),
+                                );
+                                meta(ui, detail);
+                            });
+                        });
                     },
                     |ui| {
                         if done {
-                            ui.colored_label(CYAN, tr(en, "Tamam", "Done"));
+                            ui.colored_label(
+                                Color32::from_rgb(72, 232, 168),
+                                tr(en, "✓ Tamam", "✓ Done"),
+                            );
                         } else if let Some(a) = action {
                             let scan = !ex["can_scan_id"].is_null()
                                 && a["body_id"] == ex["can_scan_id"]
                                 && station(d).is_none();
+                            let is_del = !scan && a == deliver;
+                            if is_del && delivering {
+                                ui.spinner();
+                            }
+                            let label = if scan {
+                                tr(en, "Tara", "Scan")
+                            } else if is_del {
+                                if delivering {
+                                    tr(en, "Çözümleniyor…", "Decoding…")
+                                } else {
+                                    tr(en, "Teslim Et", "Deliver")
+                                }
+                            } else {
+                                tr(en, "Otopilot", "Autopilot")
+                            };
                             if act(
                                 ui,
-                                if scan {
-                                    tr(en, "Tara", "Scan")
-                                } else if a == deliver {
-                                    tr(en, "Teslim Et", "Deliver")
-                                } else {
-                                    tr(en, "Otopilot", "Autopilot")
-                                },
+                                label,
                                 GOLD,
-                                92.,
-                                a != deliver || !pending.is_empty(),
+                                if is_del && delivering { 104. } else { 96. },
+                                !is_del || (!pending.is_empty() && !delivering),
                             ) {
                                 *close = a != deliver;
                                 cmd = Some(if scan { json!({"cmd":"start_scan"}) } else { a });
@@ -975,10 +1023,17 @@ pub(super) fn explore(
             let data = if i == 0 {
                 ui.horizontal_wrapped(|ui| {
                     title(ui, tr(en, "GEMİDEKİ TARAMA VERİLERİ", "ONBOARD SCANS"));
+                    if delivering {
+                        ui.spinner();
+                    }
                     if act(
                         ui,
                         if research {
-                            tr(en, "Teslim Et", "Deliver")
+                            if delivering {
+                                tr(en, "Çözümleniyor…", "Decoding…")
+                            } else {
+                                tr(en, "Teslim Et", "Deliver")
+                            }
                         } else {
                             tr(
                                 en,
@@ -988,7 +1043,7 @@ pub(super) fn explore(
                         },
                         GOLD,
                         160.,
-                        research && !pending.is_empty(),
+                        research && !pending.is_empty() && !delivering,
                     ) {
                         cmd = Some(deliver.clone());
                     }

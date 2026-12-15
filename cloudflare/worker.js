@@ -1496,60 +1496,79 @@ export default {
         if (!Array.isArray(exp.pending_data) || exp.pending_data.length === 0) {
           return jsonResp({ ok: false, error: "Teslim edilecek keşif verisi yok." }, 400);
         }
-        let total = 0;
-        const unlockedNames = [];
-        const universeaNotes = [];
-        const keptPending = [];
-        for (const pd of exp.pending_data) {
-          const isFrontier = Boolean(pd.frontier_discovery || (pd.id && String(pd.id).startsWith("frontier:")));
-          if (isFrontier) {
-            const parentSysId = pd.parent_system_id || (allBodies[pd.body_id]?.system_id) || "karanlik_kusak";
-            const uRes = await handleFrontierDiscovery(env, db, BASE_WORLD, {
-              pilotName: p.pilot_name,
-              parentSystemId: parentSysId,
-              anomalyId: pd.body_id || pd.id,
-            });
-            if (uRes.ok && uRes.auto_approved) {
-              unlockedNames.push(uRes.system.name);
-            } else if (uRes.ok) {
-              universeaNotes.push(`🌌 Universea "${uRes.system.name}" sistemini çözümledi ve Galaktik Konsey onayına sundu!`);
-            } else if (uRes.skipped && !uRes.already_discovered) {
-              // Keep frontier data on board so pilot can retry delivery when daily limit / pending review clears!
-              keptPending.push(pd);
-              if (uRes.reason) universeaNotes.push(`${uRes.reason} (Veri gemide korundu, sonra tekrar teslim edebilirsiniz.)`);
-              continue;
-            } else if (uRes.reason) {
-              universeaNotes.push(uRes.reason);
+        const deliverTask = (async () => {
+          let total = 0;
+          const unlockedNames = [];
+          const universeaNotes = [];
+          const keptPending = [];
+          for (const pd of exp.pending_data) {
+            const isFrontier = Boolean(pd.frontier_discovery || (pd.id && String(pd.id).startsWith("frontier:")));
+            if (isFrontier) {
+              const parentSysId = pd.parent_system_id || (allBodies[pd.body_id]?.system_id) || "karanlik_kusak";
+              const uRes = await handleFrontierDiscovery(env, db, BASE_WORLD, {
+                pilotName: p.pilot_name,
+                parentSystemId: parentSysId,
+                anomalyId: pd.body_id || pd.id,
+              });
+              if (uRes.ok && uRes.auto_approved) {
+                unlockedNames.push(uRes.system.name);
+              } else if (uRes.ok) {
+                universeaNotes.push(`🌌 Universea "${uRes.system.name}" sistemini çözümledi ve Galaktik Konsey onayına sundu!`);
+              } else if (uRes.skipped && !uRes.already_discovered) {
+                keptPending.push(pd);
+                if (uRes.reason) universeaNotes.push(`${uRes.reason} (Veri gemide korundu, sonra tekrar teslim edebilirsiniz.)`);
+                continue;
+              } else if (uRes.reason) {
+                universeaNotes.push(uRes.reason);
+              }
+            }
+            const ex = await db.prepare("SELECT first_discoverer FROM shared_discoveries WHERE discovery_id = ?1").bind(pd.id).first();
+            const bonus = ex ? 1.0 : 1.5;
+            total += Math.round((pd.reward || 200) * bonus);
+            if (!ex) {
+              await db.prepare("INSERT OR IGNORE INTO shared_discoveries (discovery_id, name, kind, first_discoverer) VALUES (?1,?2,?3,?4)")
+                .bind(pd.id, pd.name, pd.kind || "body", p.pilot_name).run();
+            }
+            if (pd.lane_id) {
+              if (!exp.charted_routes.includes(pd.lane_id)) exp.charted_routes.push(pd.lane_id);
+              const laneRow = await db.prepare("SELECT discovered FROM warp_lanes WHERE lane_id = ?1").bind(pd.lane_id).first();
+              if (!laneRow || !laneRow.discovered) {
+                await db.prepare("INSERT OR REPLACE INTO warp_lanes (lane_id, discovered, discovered_by) VALUES (?1, 1, ?2)")
+                  .bind(pd.lane_id, p.pilot_name).run();
+                unlockedNames.push(pd.name);
+                await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
+                  .bind("discovery", `${p.pilot_name} yeni bir warp rotası açtı: ${pd.name}!`, now).run();
+              }
             }
           }
-          const ex = await db.prepare("SELECT first_discoverer FROM shared_discoveries WHERE discovery_id = ?1").bind(pd.id).first();
-          const bonus = ex ? 1.0 : 1.5;
-          total += Math.round((pd.reward || 200) * bonus);
-          if (!ex) {
-            await db.prepare("INSERT OR IGNORE INTO shared_discoveries (discovery_id, name, kind, first_discoverer) VALUES (?1,?2,?3,?4)")
-              .bind(pd.id, pd.name, pd.kind || "body", p.pilot_name).run();
+          exp.pending_data = keptPending;
+          p.credits += total;
+          const extra = [
+            unlockedNames.length > 0 ? `Yeni rota/sistem açıldı: ${unlockedNames.join(", ")}!` : "",
+            ...universeaNotes,
+          ].filter(Boolean).join(" ");
+          const finalMsg = total > 0
+            ? (extra ? `Keşif verileri teslim edildi (+${total} GPL) — ${extra}` : `Keşif verileri teslim edildi (+${total} GPL)!`)
+            : (extra || "Keşif verisi şu an teslim edilemedi ve gemide korundu.");
+          p.cargo_json = JSON.stringify(cargo);
+          p.active_missions_json = JSON.stringify(missions);
+          p.exploration_json = JSON.stringify(exp);
+          p.last_notice = finalMsg;
+          p.last_seen_unix = now;
+          const syncExp = parseJsonSafe(p.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
+          if (!Array.isArray(syncExp.visited_systems)) syncExp.visited_systems = ["merkez"];
+          if (p.system_id && !syncExp.visited_systems.includes(p.system_id)) {
+            syncExp.visited_systems.push(p.system_id);
+            p.exploration_json = JSON.stringify(syncExp);
           }
-          if (pd.lane_id) {
-            if (!exp.charted_routes.includes(pd.lane_id)) exp.charted_routes.push(pd.lane_id);
-            const laneRow = await db.prepare("SELECT discovered FROM warp_lanes WHERE lane_id = ?1").bind(pd.lane_id).first();
-            if (!laneRow || !laneRow.discovered) {
-              await db.prepare("INSERT OR REPLACE INTO warp_lanes (lane_id, discovered, discovered_by) VALUES (?1, 1, ?2)")
-                .bind(pd.lane_id, p.pilot_name).run();
-              unlockedNames.push(pd.name);
-              await db.prepare("INSERT INTO global_notices (kind, text, ts_unix) VALUES (?1,?2,?3)")
-                .bind("discovery", `${p.pilot_name} yeni bir warp rotası açtı: ${pd.name}!`, now).run();
-            }
-          }
+          await savePilot(db, p);
+          return finalMsg;
+        })();
+        if (ctx && typeof ctx.waitUntil === "function") {
+          ctx.waitUntil(deliverTask.catch(() => {}));
         }
-        exp.pending_data = keptPending;
-        p.credits += total;
-        const extra = [
-          unlockedNames.length > 0 ? `Yeni rota/sistem açıldı: ${unlockedNames.join(", ")}!` : "",
-          ...universeaNotes,
-        ].filter(Boolean).join(" ");
-        msg = total > 0
-          ? (extra ? `Keşif verileri teslim edildi (+${total} GPL) — ${extra}` : `Keşif verileri teslim edildi (+${total} GPL)!`)
-          : (extra || "Keşif verisi şu an teslim edilemedi ve gemide korundu.");
+        msg = await deliverTask;
+        return jsonResp({ ok: true, message: msg, sync: await buildSyncPayload(db, p, true) });
       } else {
         return jsonResp({ ok: false, error: `Bilinmeyen sunucu komutu: ${cmd}` }, 400);
       }

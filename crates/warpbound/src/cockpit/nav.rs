@@ -1,6 +1,110 @@
 use super::*;
 pub(super) mod services;
 use controls::EDGE;
+
+#[derive(Clone, Copy)]
+enum NavIcon {
+    Close,
+    Guide,
+    Sound(bool),
+    Music(bool),
+    Voice(bool),
+    Undock,
+}
+
+fn nav_icon_button(ui: &mut Ui, icon: NavIcon, tint: Color32, tip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(34., 32.), Sense::click());
+    let hovered = resp.hovered();
+    let bg = if hovered {
+        tint.gamma_multiply(0.22)
+    } else {
+        Color32::from_rgb(14, 24, 38)
+    };
+    let border = if hovered {
+        tint
+    } else {
+        tint.gamma_multiply(0.62)
+    };
+    let p = ui.painter();
+    p.rect(rect, 7., bg, Stroke::new(1.2_f32, border), StrokeKind::Inside);
+    let c = rect.center();
+    let st = Stroke::new(1.85_f32, tint);
+    match icon {
+        NavIcon::Close => {
+            let d = 5.2;
+            p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], st);
+            p.line_segment([c + vec2(d, -d), c + vec2(-d, d)], st);
+        }
+        NavIcon::Guide => {
+            p.text(
+                c,
+                Align2::CENTER_CENTER,
+                "?",
+                FontId::proportional(16.5),
+                tint,
+            );
+        }
+        NavIcon::Sound(on) => {
+            let spk = vec![
+                c + vec2(-6.5, -2.5),
+                c + vec2(-3.2, -2.5),
+                c + vec2(0.8, -6.2),
+                c + vec2(0.8, 6.2),
+                c + vec2(-3.2, 2.5),
+                c + vec2(-6.5, 2.5),
+            ];
+            p.add(Shape::convex_polygon(spk, tint, Stroke::NONE));
+            if on {
+                p.line_segment([c + vec2(3.4, -3.2), c + vec2(4.6, 0.)], st);
+                p.line_segment([c + vec2(4.6, 0.), c + vec2(3.4, 3.2)], st);
+                p.line_segment([c + vec2(5.8, -5.4), c + vec2(7.4, 0.)], st);
+                p.line_segment([c + vec2(7.4, 0.), c + vec2(5.8, 5.4)], st);
+            } else {
+                p.line_segment(
+                    [c + vec2(-7., 6.5), c + vec2(7., -6.5)],
+                    Stroke::new(2.0_f32, RED),
+                );
+            }
+        }
+        NavIcon::Music(on) => {
+            p.circle_filled(c + vec2(-3.8, 4.2), 2.5, tint);
+            p.circle_filled(c + vec2(3.2, 2.8), 2.5, tint);
+            p.line_segment([c + vec2(-1.6, 4.2), c + vec2(-1.6, -4.8)], st);
+            p.line_segment([c + vec2(5.4, 2.8), c + vec2(5.4, -6.2)], st);
+            p.line_segment(
+                [c + vec2(-1.6, -4.8), c + vec2(5.4, -6.2)],
+                Stroke::new(2.4_f32, tint),
+            );
+            if !on {
+                p.line_segment(
+                    [c + vec2(-7., 6.5), c + vec2(7., -6.5)],
+                    Stroke::new(2.0_f32, RED),
+                );
+            }
+        }
+        NavIcon::Voice(on) => {
+            for (dx, h) in [(-5.4_f32, 4.5_f32), (-1.8, 9.5), (1.8, 12.0), (5.4, 6.5)] {
+                p.line_segment(
+                    [c + vec2(dx, -h * 0.5), c + vec2(dx, h * 0.5)],
+                    Stroke::new(2.1_f32, tint),
+                );
+            }
+            if !on {
+                p.line_segment(
+                    [c + vec2(-7., 6.5), c + vec2(7., -6.5)],
+                    Stroke::new(2.0_f32, RED),
+                );
+            }
+        }
+        NavIcon::Undock => {
+            p.line_segment([c + vec2(0., 5.2), c + vec2(0., -5.6)], st);
+            p.line_segment([c + vec2(-4.4, -1.2), c + vec2(0., -5.8)], st);
+            p.line_segment([c + vec2(4.4, -1.2), c + vec2(0., -5.8)], st);
+            p.line_segment([c + vec2(-6.2, 6.4), c + vec2(6.2, 6.4)], st);
+        }
+    }
+    resp.on_hover_text(tip).clicked()
+}
 fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -67,9 +171,89 @@ impl Interface {
                         ui.label(RichText::new(txt).size(11.5).strong().color(col));
                     });
             };
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.;
+            let mut actions = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.x = 6.;
+                if nav_icon_button(
+                    ui,
+                    NavIcon::Close,
+                    WHITE,
+                    tr(en, "Kokpite Dön (Esc)", "Back to Cockpit (Esc)"),
+                ) {
+                    close = true;
+                }
+                if nav_icon_button(
+                    ui,
+                    NavIcon::Guide,
+                    GOLD,
+                    tr(en, "Nasıl Oynanır / Pilot El Kitabı", "How to Play / Pilot Handbook"),
+                ) {
+                    self.guide_open = true;
+                }
+                let sound_tip = if self.muted {
+                    tr(en, "Ses: Kapalı — Açmak için tıkla (U)", "Sound: Off — Click to unmute (U)")
+                } else {
+                    tr(en, "Ses: Açık — Kapatmak için tıkla (U)", "Sound: On — Click to mute (U)")
+                };
+                if nav_icon_button(
+                    ui,
+                    NavIcon::Sound(!self.muted),
+                    if self.muted { RED } else { CYAN },
+                    sound_tip,
+                ) {
+                    self.muted = !self.muted;
+                }
+                let music_tip = if self.music_off {
+                    tr(en, "Müzik: Kapalı — Açmak için tıkla (J)", "Music: Off — Click to enable (J)")
+                } else {
+                    tr(en, "Müzik: Açık — Kapatmak için tıkla (J)", "Music: On — Click to mute (J)")
+                };
+                if nav_icon_button(
+                    ui,
+                    NavIcon::Music(!self.music_off),
+                    if self.music_off { DIM } else { CYAN },
+                    music_tip,
+                ) {
+                    self.music_off = !self.music_off;
+                }
+                let tts_tip = if self.tts_off {
+                    tr(
+                        en,
+                        "Sesli Asistan: Kapalı — Açmak için tıkla (K)",
+                        "Voice Assistant: Off — Click to enable (K)",
+                    )
+                } else {
+                    tr(
+                        en,
+                        "Sesli Asistan: Açık — Kapatmak için tıkla (K)",
+                        "Voice Assistant: On — Click to disable (K)",
+                    )
+                };
+                if nav_icon_button(
+                    ui,
+                    NavIcon::Voice(!self.tts_off),
+                    if self.tts_off { DIM } else { CYAN },
+                    tts_tip,
+                ) {
+                    self.tts_off = !self.tts_off;
+                    storage::write(storage::TTS, Some(if self.tts_off { "0" } else { "1" }));
+                    if !self.tts_off && !self.muted {
+                        self.tts_ping =
+                            Some(("Sesli asistan aktif.", "Voice assistant online."));
+                    }
+                }
+                if docked
+                    && nav_icon_button(
+                        ui,
+                        NavIcon::Undock,
+                        Color32::from_rgb(86, 224, 152),
+                        tr(en, "İstasyondan Ayrıl", "Undock from Station"),
+                    )
+                {
+                    command = Some(json!({"cmd":"undock"}));
+                }
+            };
+            if size.x >= 520. {
+                ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
                             .size(18.5)
@@ -77,123 +261,76 @@ impl Interface {
                             .strong()
                             .color(WHITE),
                     );
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.;
-                        pill(
-                            ui,
-                            d["system_name"].as_str().unwrap_or("—").to_string(),
-                            CYAN,
-                            Color32::from_rgb(13, 35, 48),
-                        );
-                        pill(
-                            ui,
-                            if docked {
-                                tr(en, "LİMANDA", "DOCKED").into()
-                            } else {
-                                tr(en, "SERBEST UÇUŞ", "FREE FLIGHT").into()
-                            },
-                            if docked {
-                                Color32::from_rgb(86, 224, 152)
-                            } else {
-                                GOLD
-                            },
-                            Color32::from_rgb(18, 28, 42),
-                        );
-                        pill(
-                            ui,
-                            format!(
-                                "{} {:.0}/{:.0}",
-                                tr(en, "Yakıt", "Fuel"),
-                                s.pilot.fuel,
-                                d["max_fuel"].as_f64().unwrap_or_default()
-                            ),
-                            WHITE,
-                            Color32::from_rgb(18, 28, 42),
-                        );
-                        pill(
-                            ui,
-                            format!(
-                                "Warp {:.1} {}",
-                                d["warp_range"].as_f64().unwrap_or_default(),
-                                tr(en, "IY", "LY")
-                            ),
-                            Color32::from_rgb(168, 198, 240),
-                            Color32::from_rgb(18, 28, 42),
-                        );
-                        pill(
-                            ui,
-                            format!("{} GPL", services::money(s.pilot.credits)),
-                            GOLD,
-                            Color32::from_rgb(42, 31, 16),
-                        );
-                        let (r_icon, r_title) = account::rank_badge(s, &self.net, en);
-                        pill(
-                            ui,
-                            format!("{r_icon} {r_title}"),
-                            Color32::from_rgb(206, 172, 255),
-                            Color32::from_rgb(38, 22, 62),
-                        );
-                    });
-                });
-                let mut actions = |ui: &mut Ui| {
-                    if button(ui, tr(en, "Kokpite Dön", "Back"), "Esc", WHITE).clicked() {
-                        close = true;
-                    }
-                    if button(ui, tr(en, "Nasıl Oynanır", "How to Play"), "", GOLD).clicked() {
-                        self.guide_open = true;
-                    }
-                    let sound_label = if self.muted {
-                        tr(en, "Ses: Kapalı", "Sound: Off")
-                    } else {
-                        tr(en, "Ses: Açık", "Sound: On")
-                    };
-                    if button(ui, sound_label, "U", if self.muted { RED } else { CYAN }).clicked() {
-                        self.muted = !self.muted;
-                    }
-                    let music_label = if self.music_off {
-                        tr(en, "Müzik: Kapalı", "Music: Off")
-                    } else {
-                        tr(en, "Müzik: Açık", "Music: On")
-                    };
-                    if button(
-                        ui,
-                        music_label,
-                        "J",
-                        if self.music_off { DIM } else { CYAN },
-                    )
-                    .clicked()
-                    {
-                        self.music_off = !self.music_off;
-                    }
-                    let tts_label = if self.tts_off {
-                        tr(en, "Sesli Asistan: Kapalı", "Voice: Off")
-                    } else {
-                        tr(en, "Sesli Asistan: Açık", "Voice: On")
-                    };
-                    if button(
-                        ui,
-                        tts_label,
-                        "K",
-                        if self.tts_off { DIM } else { CYAN },
-                    )
-                    .clicked()
-                    {
-                        self.tts_off = !self.tts_off;
-                        storage::write(storage::TTS, Some(if self.tts_off { "0" } else { "1" }));
-                        if !self.tts_off && !self.muted {
-                            self.tts_ping =
-                                Some(("Sesli asistan aktif.", "Voice assistant online."));
-                        }
-                    }
-                    if docked && button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
-                        command = Some(json!({"cmd":"undock"}));
-                    }
-                };
-                if size.x > 760. {
                     ui.with_layout(Layout::right_to_left(Align::Center), &mut actions);
-                } else {
-                    ui.horizontal_wrapped(actions);
-                }
+                });
+            } else {
+                ui.label(
+                    RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
+                        .size(17.)
+                        .extra_letter_spacing(2.0)
+                        .strong()
+                        .color(WHITE),
+                );
+                ui.add_space(4.);
+                ui.horizontal_wrapped(&mut actions);
+            }
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6., 6.);
+                pill(
+                    ui,
+                    d["system_name"].as_str().unwrap_or("—").to_string(),
+                    CYAN,
+                    Color32::from_rgb(13, 35, 48),
+                );
+                pill(
+                    ui,
+                    if docked {
+                        tr(en, "LİMANDA", "DOCKED").into()
+                    } else {
+                        tr(en, "SERBEST UÇUŞ", "FREE FLIGHT").into()
+                    },
+                    if docked {
+                        Color32::from_rgb(86, 224, 152)
+                    } else {
+                        GOLD
+                    },
+                    Color32::from_rgb(18, 28, 42),
+                );
+                pill(
+                    ui,
+                    format!(
+                        "{} {:.0}/{:.0}",
+                        tr(en, "Yakıt", "Fuel"),
+                        s.pilot.fuel,
+                        d["max_fuel"].as_f64().unwrap_or_default()
+                    ),
+                    WHITE,
+                    Color32::from_rgb(18, 28, 42),
+                );
+                pill(
+                    ui,
+                    format!(
+                        "Warp {:.1} {}",
+                        d["warp_range"].as_f64().unwrap_or_default(),
+                        tr(en, "IY", "LY")
+                    ),
+                    Color32::from_rgb(168, 198, 240),
+                    Color32::from_rgb(18, 28, 42),
+                );
+                pill(
+                    ui,
+                    services::money(s.pilot.credits),
+                    GOLD,
+                    Color32::from_rgb(42, 31, 16),
+                );
+                let (r_icon, r_title) = account::rank_badge(s, &self.net, en);
+                pill(
+                    ui,
+                    format!("{r_icon} {r_title}"),
+                    Color32::from_rgb(206, 172, 255),
+                    Color32::from_rgb(38, 22, 62),
+                );
             });
             ui.add_space(10.);
             Frame::NONE
@@ -515,7 +652,17 @@ fn tab_contents(
         }
         3 => command = services::trade(ui, s, d, en),
         4 => command = services::shipyard(ui, s, d, en, ships),
-        5 => command = services::explore(ui, s, d, en, close, &net.data["pending_system_proposals"]),
+        5 => {
+            command = services::explore(
+                ui,
+                s,
+                d,
+                en,
+                close,
+                &net.data["pending_system_proposals"],
+                net.delivering(),
+            )
+        }
         6 => command = services::refuel(ui, s, d, en),
         _ => command = services::comms(ui, d, en, net),
     }

@@ -25,7 +25,11 @@ pub fn server() -> String {
 type Reply = Result<Value, String>;
 fn request(path: &'static str, body: Value) -> Receiver<Reply> {
     let (tx, rx) = mpsc::channel();
-    let timeout = Duration::from_secs(10);
+    let timeout = Duration::from_secs(if body["cmd"] == "deliver_discoveries" {
+        45
+    } else {
+        12
+    });
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let base = server();
@@ -88,6 +92,7 @@ pub(super) struct Network {
     next: f64,
     ore: u32,
     scan: Option<String>,
+    delivering_in_flight: bool,
 }
 impl Network {
     fn sid(&mut self) -> String {
@@ -171,6 +176,13 @@ impl Network {
             .is_some_and(|(p, _)| *p != "guest_sync")
             || !self.queue.is_empty()
     }
+    pub fn delivering(&self) -> bool {
+        self.delivering_in_flight
+            || self
+                .queue
+                .iter()
+                .any(|(_, v)| v["cmd"] == "deliver_discoveries")
+    }
     pub fn route(&mut self, s: &mut Simulation, mut cmd: Value) -> bool {
         let path = match cmd["cmd"].as_str().unwrap_or_default() {
             "login" | "register" => {
@@ -248,7 +260,12 @@ impl Network {
             | "complete_scan"
             | "deliver_discoveries"
             | "mine_ore"
-            | "claim_bounty" => "action",
+            | "claim_bounty" => {
+                if cmd["cmd"] == "deliver_discoveries" && self.delivering() {
+                    return true;
+                }
+                "action"
+            }
             _ => return false,
         };
         self.queue.push_back((path, cmd));
@@ -290,6 +307,7 @@ impl Network {
                 Err(_) => Err("Bağlantı kesildi".into()),
             };
             self.pending = None;
+            self.delivering_in_flight = false;
             self.next = s.time_sec + 2.0;
             self.connected = reply.is_ok();
             let mut data = match reply {
@@ -461,6 +479,7 @@ impl Network {
             };
             body["token"] = json!(self.token);
             body["client_session_id"] = json!(self.sid());
+            self.delivering_in_flight = body["cmd"] == "deliver_discoveries";
             self.pending = Some((path, request(path, body)));
         }
         None
