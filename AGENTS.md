@@ -9,3 +9,7 @@
 - The game client (`crates/warpbound` + `crates/yorunge-core`) is pure Rust (`wgpu` + `winit` + `egui`), targeting WebGPU/WebGL2 (WASM) and native macOS/Windows/Linux.
 - Backend APIs and Universea AI live in `cloudflare/` (`worker.js`, `universea.js`, `admin-worker.js`, `world-data.js`, `schema.sql`).
 - Never commit hardcoded AI system prompts in git; Universea's `system_prompt` lives strictly in D1 `universea_config`.
+
+## Subagent Delegation Workflow
+- **Implementation via Neon:** Delegate all code implementation and file-editing tasks to the **Neon** subagent (`invoke_subagent` with `Model: "flash"`).
+- **Review & Verification via Carbon:** As the primary coordinator (**Carbon**), diagnose issues, design the plan/spec for Neon, and strictly review, test, and verify Neon's changes before deploying.

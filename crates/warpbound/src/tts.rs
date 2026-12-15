@@ -9,6 +9,7 @@ pub enum VoiceRole {
     Computer,
     Kragor,
     Npc,
+    Pilot,
 }
 
 impl VoiceRole {
@@ -17,7 +18,7 @@ impl VoiceRole {
         match self {
             Self::Computer => "computer",
             Self::Kragor => "kragor",
-            Self::Npc => "npc",
+            Self::Npc | Self::Pilot => "npc",
         }
     }
 }
@@ -52,8 +53,24 @@ pub struct Tts {
     next_hail: f64,
     hail_cooldowns: HashMap<String, f64>,
     active_comms: Option<ActiveComms>,
+    recorded_hails: Vec<(VoiceRole, String, String, String)>,
     was_enabled: bool,
     preloaded_lang: Option<bool>,
+}
+
+fn sanitize_speech(raw: &str, max_chars: usize) -> String {
+    let clean: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max_chars {
+        return clean;
+    }
+    let mut out: String = clean.chars().take(max_chars.saturating_sub(1)).collect();
+    if let Some(idx) = out.rfind(' ') {
+        if idx > max_chars / 2 {
+            out.truncate(idx);
+        }
+    }
+    let trimmed = out.trim_end_matches([',', ';', ':', '-', ' ']);
+    format!("{trimmed}…")
 }
 
 impl Tts {
@@ -64,6 +81,10 @@ impl Tts {
 
     pub fn active_comms(&self, now: f64) -> Option<ActiveComms> {
         self.active_comms.as_ref().filter(|c| now < c.until).cloned()
+    }
+
+    pub fn drain_recorded_hails(&mut self) -> Vec<(VoiceRole, String, String, String)> {
+        std::mem::take(&mut self.recorded_hails)
     }
 
     fn emit(&mut self, role: VoiceRole, speaker: String, text: String, en: bool, now: f64) {
@@ -110,132 +131,125 @@ impl Tts {
             return;
         }
 
+        let mut phrase: Option<(VoiceRole, String, String, bool)> = None;
         if !active {
             if self.was_enabled {
                 self.backend.stop();
                 self.active_comms = None;
             }
             self.was_enabled = false;
-            self.was_docked = docked;
-            self.last_status = Some(status);
-            self.was_autopilot = ap;
-            self.last_shield = s.shield;
-            self.was_hull_critical = hull_crit;
-            self.was_fuel_critical = fuel_crit;
-            self.last_hazard = a.hazard_warning.clone();
-            self.last_kills = kills;
-            self.last_cargo_used = cargo_used;
-            self.last_drops = drops;
-            return;
-        }
-        self.was_enabled = true;
+        } else {
+            self.was_enabled = true;
 
-        if self.preloaded_lang != Some(en) {
-            self.preloaded_lang = Some(en);
-            self.backend.preload(en);
-        }
+            if self.preloaded_lang != Some(en) {
+                self.preloaded_lang = Some(en);
+                self.backend.preload(en);
+            }
 
-        let mut phrase: Option<(VoiceRole, String, String, bool)> = None;
-        let comp = if en { "Ship Computer" } else { "Gemi Bilgisayarı" };
+            let comp = if en { "Ship Computer" } else { "Gemi Bilgisayarı" };
 
-        // 1. Docking / Undocking
-        if docked != self.was_docked {
-            let line = if docked {
-                if en { "Docking complete." } else { "İstasyona yanaşıldı." }
-            } else if en {
-                "Undocked. Flight systems online."
-            } else {
-                "İstasyondan ayrılındı. Uçuş sistemleri aktif."
-            };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
-        }
-        // 2. Warp transitions
-        else if self.last_status != Some(status) {
-            let line = match status {
-                FlightStatus::WarpCharging => Some(if en {
-                    "Warp core charging."
+            // 1. Docking / Undocking
+            if docked != self.was_docked {
+                let line = if docked {
+                    if en { "Docking complete." } else { "İstasyona yanaşıldı." }
+                } else if en {
+                    "Undocked. Flight systems online."
                 } else {
-                    "Warp çekirdeği yükleniyor."
-                }),
-                FlightStatus::WarpTransit => Some(if en {
-                    "Warp drive engaged."
+                    "İstasyondan ayrılındı. Uçuş sistemleri aktif."
+                };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+            }
+            // 2. Warp transitions
+            else if self.last_status != Some(status) {
+                let line = match status {
+                    FlightStatus::WarpCharging => Some(if en {
+                        "Warp core charging."
+                    } else {
+                        "Warp çekirdeği yükleniyor."
+                    }),
+                    FlightStatus::WarpTransit => Some(if en {
+                        "Warp drive engaged."
+                    } else {
+                        "Warp atlayışı başladı."
+                    }),
+                    FlightStatus::WarpArrival => Some(if en {
+                        "System arrival complete."
+                    } else {
+                        "Sisteme varıldı."
+                    }),
+                    _ => None,
+                };
+                if let Some(l) = line {
+                    phrase = Some((VoiceRole::Computer, comp.into(), l.into(), true));
+                }
+            }
+            // 3. Combat kill
+            else if kills != self.last_kills {
+                let line = if en { "Target destroyed." } else { "Hedef imha edildi." };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+            }
+            // 4. Loot pickup
+            else if !docked && drops < self.last_drops && cargo_used > self.last_cargo_used {
+                let line = if en { "Loot collected." } else { "Ganimet toplandı." };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), false));
+            }
+            // 5. Shields depleted
+            else if !docked && self.last_shield > 1.0 && s.shield <= 0.1 && now >= self.next_shield_warn {
+                self.next_shield_warn = now + 12.;
+                let line = if en { "Shields depleted!" } else { "Kalkanlar düştü!" };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+            }
+            // 6. Hull critical
+            else if !docked && hull_crit && !self.was_hull_critical && now >= self.next_hull_warn {
+                self.next_hull_warn = now + 18.;
+                let line = if en {
+                    "Warning! Hull critical."
                 } else {
-                    "Warp atlayışı başladı."
-                }),
-                FlightStatus::WarpArrival => Some(if en {
-                    "System arrival complete."
+                    "Uyarı! Gövde kritik seviyede."
+                };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+            }
+            // 7. Fuel critical
+            else if !docked && fuel_crit && !self.was_fuel_critical && now >= self.next_fuel_warn {
+                self.next_fuel_warn = now + 25.;
+                let line = if en {
+                    "Warning! Fuel critical."
                 } else {
-                    "Sisteme varıldı."
-                }),
-                _ => None,
-            };
-            if let Some(l) = line {
-                phrase = Some((VoiceRole::Computer, comp.into(), l.into(), true));
+                    "Uyarı! Yakıt kritik seviyede."
+                };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+            }
+            // 8. Sector hazard entered
+            else if !docked
+                && a.hazard_warning.is_some()
+                && self.last_hazard.is_none()
+                && now >= self.next_hazard_warn
+            {
+                self.next_hazard_warn = now + 20.;
+                let line = if en {
+                    "Warning! Environmental hazard detected."
+                } else {
+                    "Uyarı! Çevresel tehlike bölgesi."
+                };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+            }
+            // 9. Autopilot engaged
+            else if !docked && ap && !self.was_autopilot {
+                let line = if en { "Autopilot engaged." } else { "Otopilot devrede." };
+                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), false));
             }
         }
-        // 3. Combat kill
-        else if kills != self.last_kills {
-            let line = if en { "Target destroyed." } else { "Hedef imha edildi." };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
-        }
-        // 4. Loot pickup
-        else if !docked && drops < self.last_drops && cargo_used > self.last_cargo_used {
-            let line = if en { "Loot collected." } else { "Ganimet toplandı." };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), false));
-        }
-        // 5. Shields depleted
-        else if !docked && self.last_shield > 1.0 && s.shield <= 0.1 && now >= self.next_shield_warn {
-            self.next_shield_warn = now + 12.;
-            let line = if en { "Shields depleted!" } else { "Kalkanlar düştü!" };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
-        }
-        // 6. Hull critical
-        else if !docked && hull_crit && !self.was_hull_critical && now >= self.next_hull_warn {
-            self.next_hull_warn = now + 18.;
-            let line = if en {
-                "Warning! Hull critical."
-            } else {
-                "Uyarı! Gövde kritik seviyede."
-            };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
-        }
-        // 7. Fuel critical
-        else if !docked && fuel_crit && !self.was_fuel_critical && now >= self.next_fuel_warn {
-            self.next_fuel_warn = now + 25.;
-            let line = if en {
-                "Warning! Fuel critical."
-            } else {
-                "Uyarı! Yakıt kritik seviyede."
-            };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
-        }
-        // 8. Sector hazard entered
-        else if !docked
-            && a.hazard_warning.is_some()
-            && self.last_hazard.is_none()
-            && now >= self.next_hazard_warn
-        {
-            self.next_hazard_warn = now + 20.;
-            let line = if en {
-                "Warning! Environmental hazard detected."
-            } else {
-                "Uyarı! Çevresel tehlike bölgesi."
-            };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
-        }
-        // 9. Autopilot engaged
-        else if !docked && ap && !self.was_autopilot {
-            let line = if en { "Autopilot engaged." } else { "Otopilot devrede." };
-            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), false));
-        }
+
         // 10. Dynamic Universea Kragor & NPC Radio Hails when flying in space
-        else if !docked
+        // Always record into Comms stream even when audio/TTS is muted; only speak when active.
+        if phrase.is_none()
+            && !docked
             && !matches!(
                 status,
                 FlightStatus::WarpCharging | FlightStatus::WarpTransit | FlightStatus::WarpArrival
             )
             && now >= self.next_hail
-            && self.active_comms.is_none()
+            && (!active || self.active_comms.is_none())
         {
             // Priority A: nearby Kragor Raider threat hail (within 2,800m)
             if let Some(enemy) = s.raiders.iter().find(|r| {
@@ -245,15 +259,23 @@ impl Tts {
                     && self.hail_cooldowns.get(&r.id).copied().unwrap_or(0.) <= now
             }) {
                 let text = if en { &enemy.hail_en } else { &enemy.hail_tr };
-                if !text.is_empty() {
+                if !enemy.hail_tr.is_empty() || !enemy.hail_en.is_empty() {
                     self.hail_cooldowns.insert(enemy.id.clone(), now + 90.);
                     self.next_hail = now + 14.;
-                    phrase = Some((
+                    self.recorded_hails.push((
                         VoiceRole::Kragor,
                         enemy.name.clone(),
-                        text.clone(),
-                        false,
+                        enemy.hail_tr.clone(),
+                        enemy.hail_en.clone(),
                     ));
+                    if active && !text.is_empty() {
+                        phrase = Some((
+                            VoiceRole::Kragor,
+                            enemy.name.clone(),
+                            text.clone(),
+                            false,
+                        ));
+                    }
                 }
             }
             // Priority B: nearby NPC Convoy friendly hail (within 2,400m)
@@ -263,18 +285,28 @@ impl Tts {
                     && self.hail_cooldowns.get(&n.id).copied().unwrap_or(0.) <= now
             }) {
                 let text = if en { &npc.hail_en } else { &npc.hail_tr };
-                if !text.is_empty() {
+                if !npc.hail_tr.is_empty() || !npc.hail_en.is_empty() {
                     self.hail_cooldowns.insert(npc.id.clone(), now + 120.);
                     self.next_hail = now + 16.;
-                    phrase = Some((VoiceRole::Npc, npc.name.clone(), text.clone(), false));
+                    self.recorded_hails.push((
+                        VoiceRole::Npc,
+                        npc.name.clone(),
+                        npc.hail_tr.clone(),
+                        npc.hail_en.clone(),
+                    ));
+                    if active && !text.is_empty() {
+                        phrase = Some((VoiceRole::Npc, npc.name.clone(), text.clone(), false));
+                    }
                 }
             }
         }
 
-        if let Some((role, speaker, text, urgent)) = phrase {
-            if urgent || now >= self.next_global {
-                self.next_global = now + 1.5;
-                self.emit(role, speaker, text, en, now);
+        if active {
+            if let Some((role, speaker, text, urgent)) = phrase {
+                if urgent || now >= self.next_global {
+                    self.next_global = now + 1.5;
+                    self.emit(role, speaker, text, en, now);
+                }
             }
         }
 
@@ -294,6 +326,26 @@ impl Tts {
         let speaker = if en { "Ship Computer" } else { "Gemi Bilgisayarı" }.into();
         let text = if en { en_text } else { tr_text }.into();
         self.emit(VoiceRole::Computer, speaker, text, en, now);
+    }
+
+    pub fn speak_external(
+        &mut self,
+        role: VoiceRole,
+        speaker: String,
+        text: String,
+        en: bool,
+        now: f64,
+    ) {
+        let spoken_text = sanitize_speech(&text, 160);
+        if spoken_text.is_empty() {
+            return;
+        }
+        if self.preloaded_lang != Some(en) {
+            self.preloaded_lang = Some(en);
+            self.backend.preload(en);
+        }
+        self.next_global = now + 1.5;
+        self.emit(role, speaker, spoken_text, en, now);
     }
 }
 
@@ -342,7 +394,7 @@ impl Backend {
                 u.set_rate(0.90);
                 u.set_pitch(0.65);
             }
-            VoiceRole::Npc => {
+            VoiceRole::Npc | VoiceRole::Pilot => {
                 u.set_rate(1.02);
                 u.set_pitch(0.96);
             }
@@ -393,7 +445,7 @@ fn spawn_local_piper(text: &str, en: bool, role: VoiceRole) -> Option<std::proce
     let wav = std::env::temp_dir().join(format!("warpbound_tts_{}.wav", std::process::id()));
     let length_scale = match role {
         VoiceRole::Kragor => "1.14",
-        VoiceRole::Npc => "1.0",
+        VoiceRole::Npc | VoiceRole::Pilot => "1.0",
         VoiceRole::Computer => "0.94",
     };
     let mut piper = Command::new(bin)
@@ -418,7 +470,7 @@ fn spawn_local_piper(text: &str, en: bool, role: VoiceRole) -> Option<std::proce
     {
         let rate = match role {
             VoiceRole::Kragor => "0.86",
-            VoiceRole::Npc => "1.0",
+            VoiceRole::Npc | VoiceRole::Pilot => "1.0",
             VoiceRole::Computer => "1.04",
         };
         Command::new("/usr/bin/afplay")
@@ -533,7 +585,7 @@ impl Backend {
         self.probe_voices();
         let rate = match role {
             VoiceRole::Kragor => "168",
-            VoiceRole::Npc => "190",
+            VoiceRole::Npc | VoiceRole::Pilot => "190",
             VoiceRole::Computer => "202",
         };
         let mut cmd = std::process::Command::new("/usr/bin/say");
@@ -578,7 +630,7 @@ impl Backend {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let rate = match role {
             VoiceRole::Kragor => "-1",
-            VoiceRole::Npc => "0",
+            VoiceRole::Npc | VoiceRole::Pilot => "0",
             VoiceRole::Computer => "1",
         };
         let script = "Add-Type -AssemblyName System.Speech; \
@@ -633,7 +685,7 @@ impl Backend {
         let lang = if en { "en" } else { "tr" };
         let pitch = match role {
             VoiceRole::Kragor => "-50",
-            VoiceRole::Npc => "0",
+            VoiceRole::Npc | VoiceRole::Pilot => "0",
             VoiceRole::Computer => "10",
         };
         let try_spawn = |bin: &str, args: &[&str]| {

@@ -1724,5 +1724,40 @@ Kurallar:
       .bind("kragor", intel ? `⚔️ ${intel}` : fallbackIntel, intelEn ? `⚔️ ${intelEn}` : fallbackIntelEn, now).run().catch(() => {});
   }
 
+  let radioMsg = null;
+  const pickKragor = nextZones.length > 0 && (nextSig !== prevSig || nextConvoys.length === 0 || Math.floor(now / 300) % 2 === 0);
+  if (pickKragor) {
+    const z = nextZones[0];
+    if (z && (z.hail_tr || z.hail_en)) {
+      radioMsg = {
+        pilot_name: z.label || "Kragor Akıncı Filosu",
+        ship_name: "__kragor__",
+        text: `${z.hail_tr || z.hail_en}  |  EN: ${z.hail_en || z.hail_tr}`,
+      };
+    }
+  } else if (nextConvoys.length > 0) {
+    const c = nextConvoys[0];
+    if (c && (c.hail_tr || c.hail_en)) {
+      radioMsg = {
+        pilot_name: c.name || "Lonca Konvoyu",
+        ship_name: "__npc__",
+        text: `${c.hail_tr || c.hail_en}  |  EN: ${c.hail_en || c.hail_tr}`,
+      };
+    }
+  }
+  if (radioMsg) {
+    const latest = await db
+      .prepare("SELECT pilot_name, text FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 1")
+      .first()
+      .catch(() => null);
+    if (!latest || latest.pilot_name !== radioMsg.pilot_name || latest.text !== radioMsg.text) {
+      await db
+        .prepare("INSERT INTO station_chat (station_id, pilot_name, ship_name, text, ts_unix) VALUES ('__galaxy__', ?1, ?2, ?3, ?4)")
+        .bind(radioMsg.pilot_name, radioMsg.ship_name, radioMsg.text, now)
+        .run()
+        .catch(() => {});
+    }
+  }
+
   return { ok: true, used_ai: Boolean(ai.ok), active_pilots: activePilots.length + activeGuests.length, zones: nextZones };
 }

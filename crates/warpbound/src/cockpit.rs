@@ -188,6 +188,20 @@ impl Cockpit {
     pub fn set_active_comms(&mut self, comms: Option<crate::tts::ActiveComms>) {
         self.ui.comms = comms;
     }
+    pub fn record_local_hails(
+        &mut self,
+        hails: Vec<(crate::tts::VoiceRole, String, String, String)>,
+    ) {
+        self.ui.net.record_local_hails(hails);
+    }
+    pub fn take_incoming_voice(
+        &mut self,
+    ) -> Option<(crate::tts::VoiceRole, String, String, String)> {
+        self.ui.net.incoming_voice.pop_front()
+    }
+    pub fn clear_incoming_voice(&mut self) {
+        self.ui.net.incoming_voice.clear();
+    }
     pub fn menu(&self) -> bool {
         self.ui.menu
             || self.ui.net.auth
@@ -820,6 +834,10 @@ impl Interface {
                         VoiceRole::Npc => (
                             GOLD,
                             tr(en, "KONVOY TELSİZİ", "CONVOY COMMS"),
+                        ),
+                        VoiceRole::Pilot => (
+                            Color32::from_rgb(86, 224, 152),
+                            tr(en, "PİLOT TELSİZİ", "PILOT COMMS"),
                         ),
                         VoiceRole::Computer => (
                             CYAN,

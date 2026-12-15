@@ -389,10 +389,10 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE pilot_name != ?1 AND system_id = ?2").bind(p.pilot_name, p.system_id).all(),
     db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND last_seen_unix >= ?2").bind(p.system_id, now - 20).all(),
     p.docked_station_id
-      ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(p.docked_station_id).all()
+      ? db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(p.docked_station_id).all()
       : Promise.resolve({ results: [] }),
-    db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
-    db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(p.pilot_name).all(),
+    db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
+    db.prepare("SELECT id, from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(p.pilot_name).all(),
     db.prepare("SELECT discovery_id as id, name, kind, first_discoverer FROM shared_discoveries").all(),
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
     loadDynamicUniverse(db, BASE_WORLD),
@@ -746,9 +746,9 @@ export default {
       const [pilotsRes, guestsRes, stChatRes, galChatRes, dmRes, dynWorld, uniCfg] = await Promise.all([
         db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE system_id = ?1").bind(sysId).all(),
         db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - 20).all(),
-        docked ? db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(docked).all() : Promise.resolve({ results: [] }),
-        db.prepare("SELECT pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
-        db.prepare("SELECT from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(gid).all(),
+        docked ? db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(docked).all() : Promise.resolve({ results: [] }),
+        db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT id, from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(gid).all(),
         loadDynamicUniverse(db, BASE_WORLD),
         getUniverseaConfig(db),
       ]);
@@ -771,6 +771,7 @@ export default {
       }
       return jsonResp({
         ok: true,
+        self_name: gid,
         remote_players: remotePlayers,
         docked_pilots: dockedPilots,
         station_chat: (stChatRes.results || []).reverse(),

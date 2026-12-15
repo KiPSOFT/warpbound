@@ -545,6 +545,24 @@ impl ApplicationHandler for App {
                 self.tts
                     .update(&self.sim, muted, r.cockpit.tts(), r.cockpit.en());
                 r.cockpit
+                    .record_local_hails(self.tts.drain_recorded_hails());
+                if muted || !r.cockpit.tts() {
+                    r.cockpit.clear_incoming_voice();
+                } else if self.tts.active_comms(self.sim.time_sec).is_none() {
+                    if let Some((role, speaker, tr_txt, en_txt)) = r.cockpit.take_incoming_voice() {
+                        let en = r.cockpit.en();
+                        let text = if en && !en_txt.is_empty() {
+                            en_txt
+                        } else if !tr_txt.is_empty() {
+                            tr_txt
+                        } else {
+                            en_txt
+                        };
+                        self.tts
+                            .speak_external(role, speaker, text, en, self.sim.time_sec);
+                    }
+                }
+                r.cockpit
                     .set_active_comms(self.tts.active_comms(self.sim.time_sec));
                 match r.draw(&mut self.sim, self.mouse.hover()) {
                     Ok(()) if self.smoke_test => {

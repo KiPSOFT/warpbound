@@ -1153,8 +1153,8 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
             ui,
             tr(
                 en,
-                "GALAKSİ KANALI (TÜM PİLOTLAR)",
-                "GALAXY CHANNEL (ALL PILOTS)",
+                "GALAKSİ & SEKTÖR TELSİZ KANALI",
+                "GALAXY & SECTOR RADIO STREAM",
             ),
         );
         let can_gal = n.can_chat();
@@ -1167,12 +1167,12 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
         ScrollArea::vertical()
             .id_salt("galaxy_chat")
             .stick_to_bottom(true)
-            .min_scrolled_height(120.)
-            .max_height(130.)
+            .min_scrolled_height(150.)
+            .max_height(175.)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let msgs = rows(&n.data["galaxy_chat"]);
-                if msgs.is_empty() {
+                if msgs.is_empty() && n.local_comms.is_empty() {
                     meta(
                         ui,
                         tr(
@@ -1182,11 +1182,98 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                         ),
                     );
                 }
-                for v in msgs {
+                let render_local = |ui: &mut Ui, v: &Value| {
+                    let role = v["role"].as_str().unwrap_or_default();
+                    let pilot = v["pilot_name"].as_str().unwrap_or_default();
+                    let txt = if en {
+                        v["text_en"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| v["text_tr"].as_str())
+                    } else {
+                        v["text_tr"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| v["text_en"].as_str())
+                    }
+                    .unwrap_or_default();
+                    let (col, icon) = if role == "kragor" {
+                        (RED, "⚔")
+                    } else {
+                        (GOLD, "🚢")
+                    };
                     ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(CYAN, v["pilot_name"].as_str().unwrap_or_default());
-                        ui.label(v["text"].as_str().unwrap_or_default());
+                        ui.colored_label(col, format!("{icon} {pilot}"));
+                        ui.label(
+                            RichText::new(tr(en, "[Yakın Telsiz]", "[Local Hail]"))
+                                .size(11.)
+                                .color(DIM),
+                        );
+                        ui.label(txt);
                     });
+                };
+                let mut local_idx = 0usize;
+                if let Some(first_id) = msgs.first().and_then(|v| v["id"].as_i64()) {
+                    while let Some(lv) = n.local_comms.get(local_idx) {
+                        let after = lv["after_id"].as_i64().unwrap_or(0);
+                        if after == 0 || after < first_id {
+                            render_local(ui, lv);
+                            local_idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                for v in msgs {
+                    let ship = v["ship_name"].as_str().unwrap_or_default();
+                    let pilot = v["pilot_name"].as_str().unwrap_or_default();
+                    let raw_text = v["text"].as_str().unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| match ship {
+                        "__kragor__" => {
+                            let txt = if let Some((t_tr, t_en)) = raw_text.split_once("  |  EN: ") {
+                                if en {
+                                    t_en.trim()
+                                } else {
+                                    t_tr.trim()
+                                }
+                            } else {
+                                raw_text
+                            };
+                            ui.colored_label(RED, format!("⚔ {pilot}"));
+                            ui.label(txt);
+                        }
+                        "__npc__" => {
+                            let txt = if let Some((t_tr, t_en)) = raw_text.split_once("  |  EN: ") {
+                                if en {
+                                    t_en.trim()
+                                } else {
+                                    t_tr.trim()
+                                }
+                            } else {
+                                raw_text
+                            };
+                            ui.colored_label(GOLD, format!("🚢 {pilot}"));
+                            ui.label(txt);
+                        }
+                        _ => {
+                            ui.colored_label(CYAN, pilot);
+                            ui.label(raw_text);
+                        }
+                    });
+                    if let Some(vid) = v["id"].as_i64() {
+                        while let Some(lv) = n.local_comms.get(local_idx) {
+                            if lv["after_id"].as_i64().unwrap_or(0) <= vid {
+                                render_local(ui, lv);
+                                local_idx += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+                while let Some(lv) = n.local_comms.get(local_idx) {
+                    render_local(ui, lv);
+                    local_idx += 1;
                 }
             });
         ui.add_enabled_ui(can_gal, |ui| {

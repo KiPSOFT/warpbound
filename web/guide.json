@@ -26,7 +26,7 @@
         { "key": "Boşluk", "tr": "Mavi maden ışını 1.200 m içindeki en yakın cevherli asteroidi izler. Maden hedefi yoksa kilitli Kragor’a ateş eder.", "en": "The blue mining beam tracks the nearest ore-bearing asteroid within 1,200 m. Otherwise fire at the locked Kragor." },
         { "key": "X", "tr": "Savaş lazerini (Fazer) ateşle (basılı tutarak seri atış)", "en": "Fire combat phaser laser (hold for rapid fire)" },
         { "key": "R / Shift+R", "tr": "Kragor hedefini değiştir / Otomatik hedef kilidini aç-kapat", "en": "Cycle Kragor target / Toggle Auto-Target Lock" },
-        { "key": "U / J / K", "tr": "Tüm sesi kapat-aç / Müziği kapat-aç / Türkçe-İngilizce Sesli Asistan (TTS) kapat-aç", "en": "Mute all audio / Toggle background music / Toggle TR-EN Voice Assistant (TTS)" },
+        { "key": "U / J / K", "tr": "Tüm sesi kapat-aç / Müziği kapat-aç / Türkçe-İngilizce Sesli Asistan (TTS) kapat-aç — diğer pilotların gelen mesajlarını ve NPC/Kragor telsiz yayınlarını da okur", "en": "Mute all audio / Toggle background music / Toggle TR-EN Voice Assistant (TTS) — also reads incoming pilot messages and NPC/Kragor hails aloud" },
         { "key": "Esc", "tr": "Açık pencereyi kapat", "en": "Close active overlay window" }
       ]
     },
@@ -106,7 +106,7 @@
       "items": [
         { "key": "Olay & Fiyatlar", "tr": "Universea AI ekonomiyi izler; iyon fırtınaları, kıtlıklar, fiyat çarpanları ve otonom görevler üreterek üst şeritten duyurur.", "en": "Universea AI monitors the economy, launching ion storms, shortages, dynamic price multipliers, and autonomous missions shown on the top HUD banner." },
         { "key": "Hesap & Misafir", "tr": "Misafir olarak hemen oynayabilirsin; kayıt olduğunda tüm misafir ilerlemen (kredi, gemi, keşif) otomatik olarak yeni hesabına aktarılır.", "en": "Play immediately as a guest; when you register, your local guest progress (credits, ship, discoveries) automatically transfers to your account." },
-        { "key": "Çok Oyunculu", "tr": "Aynı yıldız sistemindeki diğer pilotlar 3D uzayda zümrüt elmas işaretiyle ve kokpit radarında görünür; İletişim sekmesinden uzaydayken bile Galaksi Kanalı'na yazabilir, istasyon sohbeti ve özel mesaj atabilirsin.", "en": "Other pilots in your system appear in 3D space with emerald diamond markers and on radar; use Comms for the Galaxy Channel (even in space), station chat, and direct messages." }
+        { "key": "Çok Oyunculu", "tr": "Aynı yıldız sistemindeki diğer pilotlar 3D uzayda zümrüt elmas işaretiyle ve kokpit radarında görünür; İletişim & Evren sekmesinden Galaksi Kanalı'na yazabilir, istasyon sohbeti ve özel mesaj atabilirsin. Kragor ve NPC telsiz yayınları bu akışa kaydedilir; diğer pilotlardan gelen mesajlar da Sesli Asistan [K] tarafından sesli okunur.", "en": "Other pilots in your system appear in 3D space with emerald diamond markers and on radar; use Comms & Galaxy for the Galaxy Channel, station chat, and direct messages. Kragor and NPC radio hails are recorded in this stream, and incoming messages from other pilots are read aloud by the Voice Assistant [K]." }
       ]
     }
   ]

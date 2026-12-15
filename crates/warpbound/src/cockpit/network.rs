@@ -93,8 +93,173 @@ pub(super) struct Network {
     ore: u32,
     scan: Option<String>,
     delivering_in_flight: bool,
+    pub local_comms: VecDeque<Value>,
+    local_comms_seq: u64,
+    last_galaxy_id: Option<i64>,
+    last_station_chat: Option<(String, i64)>,
+    last_dm_id: Option<i64>,
+    pub incoming_voice: VecDeque<(crate::tts::VoiceRole, String, String, String)>,
 }
 impl Network {
+    fn my_handle(&self, s: &Simulation) -> String {
+        if self.online() && !self.name.is_empty() {
+            self.name.clone()
+        } else if let Some(gs) = self.data["self_name"].as_str().filter(|v| !v.is_empty()) {
+            gs.to_string()
+        } else {
+            s.pilot.pilot_name.clone()
+        }
+    }
+
+    fn split_bilingual(raw: &str) -> (String, String) {
+        if let Some((tr_part, en_part)) = raw.split_once("  |  EN: ") {
+            (tr_part.trim().to_string(), en_part.trim().to_string())
+        } else {
+            let clean = raw.trim().to_string();
+            (clean.clone(), clean)
+        }
+    }
+
+    fn push_incoming_voice(
+        &mut self,
+        role: crate::tts::VoiceRole,
+        speaker: String,
+        tr_txt: String,
+        en_txt: String,
+    ) {
+        if tr_txt.is_empty() && en_txt.is_empty() {
+            return;
+        }
+        while self.incoming_voice.len() >= 3 {
+            self.incoming_voice.pop_front();
+        }
+        self.incoming_voice.push_back((role, speaker, tr_txt, en_txt));
+    }
+
+    pub fn record_local_hails(
+        &mut self,
+        hails: Vec<(crate::tts::VoiceRole, String, String, String)>,
+    ) {
+        let after_id = self.data["galaxy_chat"]
+            .as_array()
+            .and_then(|a| a.iter().filter_map(|v| v["id"].as_i64()).max())
+            .or(self.last_galaxy_id)
+            .unwrap_or(0);
+        for (role, speaker, tr_s, en_s) in hails {
+            if tr_s.is_empty() && en_s.is_empty() {
+                continue;
+            }
+            let role_str = match role {
+                crate::tts::VoiceRole::Kragor => "kragor",
+                crate::tts::VoiceRole::Npc => "npc",
+                _ => continue,
+            };
+            if let Some(last) = self.local_comms.back() {
+                if last["pilot_name"].as_str() == Some(&speaker)
+                    && last["text_tr"].as_str() == Some(&tr_s)
+                {
+                    continue;
+                }
+            }
+            self.local_comms_seq += 1;
+            if self.local_comms.len() >= 40 {
+                self.local_comms.pop_front();
+            }
+            self.local_comms.push_back(json!({
+                "local": true,
+                "role": role_str,
+                "pilot_name": speaker,
+                "text_tr": tr_s,
+                "text_en": en_s,
+                "after_id": after_id,
+                "seq": self.local_comms_seq,
+            }));
+        }
+    }
+
+    fn process_incoming_chat(&mut self, s: &Simulation) {
+        use crate::tts::VoiceRole;
+        let me = self.my_handle(s);
+        let role_for = |ship: Option<&str>| match ship {
+            Some("__kragor__") => VoiceRole::Kragor,
+            Some("__npc__") => VoiceRole::Npc,
+            _ => VoiceRole::Pilot,
+        };
+
+        if let Some(msgs) = self.data["galaxy_chat"].as_array().cloned() {
+            let max_id = msgs.iter().filter_map(|v| v["id"].as_i64()).max().unwrap_or(0);
+            if let Some(prev) = self.last_galaxy_id {
+                for v in &msgs {
+                    let id = v["id"].as_i64().unwrap_or(0);
+                    if id <= prev {
+                        continue;
+                    }
+                    let sender = v["pilot_name"].as_str().unwrap_or_default().trim();
+                    if sender.is_empty() || sender.eq_ignore_ascii_case(&me) {
+                        continue;
+                    }
+                    let role = role_for(v["ship_name"].as_str());
+                    let (tr_txt, en_txt) = Self::split_bilingual(v["text"].as_str().unwrap_or(""));
+                    self.push_incoming_voice(role, sender.to_string(), tr_txt, en_txt);
+                }
+                self.last_galaxy_id = Some(prev.max(max_id));
+            } else {
+                self.last_galaxy_id = Some(max_id);
+            }
+        }
+
+        if let Some(st_id) = s.pilot.docked_station_id.as_deref() {
+            if let Some(msgs) = self.data["station_chat"].as_array().cloned() {
+                let max_id = msgs.iter().filter_map(|v| v["id"].as_i64()).max().unwrap_or(0);
+                let prev_id = match &self.last_station_chat {
+                    Some((prev_st, id)) if prev_st == st_id => Some(*id),
+                    _ => None,
+                };
+                if let Some(prev) = prev_id {
+                    for v in &msgs {
+                        let id = v["id"].as_i64().unwrap_or(0);
+                        if id <= prev {
+                            continue;
+                        }
+                        let sender = v["pilot_name"].as_str().unwrap_or_default().trim();
+                        if sender.is_empty() || sender.eq_ignore_ascii_case(&me) {
+                            continue;
+                        }
+                        let role = role_for(v["ship_name"].as_str());
+                        let (tr_txt, en_txt) =
+                            Self::split_bilingual(v["text"].as_str().unwrap_or(""));
+                        self.push_incoming_voice(role, sender.to_string(), tr_txt, en_txt);
+                    }
+                    self.last_station_chat = Some((st_id.to_string(), prev.max(max_id)));
+                } else {
+                    self.last_station_chat = Some((st_id.to_string(), max_id));
+                }
+            }
+        } else {
+            self.last_station_chat = None;
+        }
+
+        if let Some(msgs) = self.data["direct_messages"].as_array().cloned() {
+            let max_id = msgs.iter().filter_map(|v| v["id"].as_i64()).max().unwrap_or(0);
+            if let Some(prev) = self.last_dm_id {
+                for v in &msgs {
+                    let id = v["id"].as_i64().unwrap_or(0);
+                    if id <= prev {
+                        continue;
+                    }
+                    let sender = v["from"].as_str().unwrap_or_default().trim();
+                    if sender.is_empty() || sender.eq_ignore_ascii_case(&me) {
+                        continue;
+                    }
+                    let (tr_txt, en_txt) = Self::split_bilingual(v["text"].as_str().unwrap_or(""));
+                    self.push_incoming_voice(VoiceRole::Pilot, sender.to_string(), tr_txt, en_txt);
+                }
+                self.last_dm_id = Some(prev.max(max_id));
+            } else {
+                self.last_dm_id = Some(max_id);
+            }
+        }
+    }
     fn sid(&mut self) -> String {
         if self.session_id.is_empty() {
             self.session_id = storage::random_session_id();
@@ -351,6 +516,7 @@ impl Network {
                 }
                 s.handle_command_json(&update.to_string());
                 self.data = data;
+                self.process_incoming_chat(s);
                 return None;
             }
             if path == "resume" {
@@ -364,6 +530,10 @@ impl Network {
                 self.token = token.into();
                 self.backup = Some(Box::new(std::mem::replace(s, Simulation::new())));
                 self.data = Value::Null;
+                self.last_galaxy_id = None;
+                self.last_station_chat = None;
+                self.last_dm_id = None;
+                self.incoming_voice.clear();
                 s.online_cargo = true;
                 self.auth = false;
                 self.email = data["email"].as_str().unwrap_or(&self.email).to_owned();
@@ -433,6 +603,7 @@ impl Network {
                 }
                 self.ore = s.pilot.cargo_qty(Commodity::Cevher);
                 self.data = sync;
+                self.process_incoming_chat(s);
             }
             if path.starts_with("chat/") {
                 self.next = 0.;
