@@ -1787,6 +1787,7 @@ impl Simulation {
                     "refinery" => universe::StationKind::Refinery,
                     "mining" | "mining_post" => universe::StationKind::MiningPost,
                     "research" => universe::StationKind::Research,
+                    "shipyard" => universe::StationKind::Shipyard,
                     _ => universe::StationKind::Outpost,
                 };
                 let pos_arr = st.get("pos").and_then(|v| v.as_arr());

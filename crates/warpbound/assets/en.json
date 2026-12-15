@@ -67,7 +67,7 @@
     "Geçersiz JSON": "Invalid JSON.",
     "İsim 2-24 karakter olmalıdır.": "Name must be 2–24 characters.",
     "Geçerli bir e-posta adresi girin.": "Enter a valid email address.",
-    "Şifre en az 4 karakter olmalıdır.": "Password must be at least 4 characters.",
+    "Şifre en az 6 karakter olmalıdır.": "Password must be at least 6 characters.",
     "Bu pilot ismi zaten kullanılıyor.": "This pilot name is already taken.",
     "Bu e-posta adresi zaten kayıtlı.": "This email address is already registered.",
     "E-posta ve şifre gerekli.": "Email and password are required.",
@@ -115,7 +115,13 @@
     "Aktif görev bulunamadı.": "Active mission not found.",
     "Ticaret için bir istasyona yanaşmalısınız.": "You must dock at a station to trade.",
     "Miktar 0 olamaz.": "Amount cannot be 0.",
-    "Maden kazmak için istasyondan ayrılın.": "Undock from the station to mine asteroids."
+    "Maden kazmak için istasyondan ayrılın.": "Undock from the station to mine asteroids.",
+    "İstasyondayken silahlar kilitlidir.": "Weapons are locked while docked.",
+    "Yakında kilitlenecek Kragor gemisi yok.": "No Kragor raiders in lock range.",
+    "🎯 Otomatik hedef kilitleme AÇIK.": "🎯 Auto-target lock ON.",
+    "Otomatik hedef kilitleme KAPALI.": "Auto-target lock OFF.",
+    "Bu hesap başka bir sekmede veya cihazda açıldı.": "This account was opened in another tab or device.",
+    "Zaten bu gemiyi kullanıyorsunuz.": "You are already piloting this ship."
   },
   "replacements": [
     [

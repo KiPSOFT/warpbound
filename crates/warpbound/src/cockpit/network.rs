@@ -345,6 +345,7 @@ impl Network {
                 }
                 self.token = token.into();
                 self.backup = Some(Box::new(std::mem::replace(s, Simulation::new())));
+                self.data = Value::Null;
                 s.online_cargo = true;
                 self.auth = false;
                 self.email = data["email"].as_str().unwrap_or(&self.email).to_owned();

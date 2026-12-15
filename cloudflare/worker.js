@@ -824,12 +824,24 @@ export default {
       if (gsExp && Array.isArray(gsExp.pending_data)) {
         for (const pd of gsExp.pending_data) {
           if (pd && typeof pd.id === "string" && typeof pd.name === "string" && typeof pd.reward === "number") {
+            let pid = pd.id;
+            let frontierDiscovery = Boolean(pd.frontier_discovery || pid.startsWith("frontier:"));
+            let bodyId = pd.body_id || null;
+            if (!frontierDiscovery && pid.startsWith("body:")) {
+              const rawBid = pid.slice(5);
+              if (rawBid.endsWith("_anomali") && rawBid !== "sinir_anomali") {
+                pid = `frontier:${rawBid}`;
+                frontierDiscovery = true;
+                bodyId = rawBid;
+              }
+            }
             pendingMigrated.push({
-              id: pd.id,
+              id: pid,
               name: pd.name,
-              kind: pd.kind || "body",
+              kind: frontierDiscovery ? "route" : (pd.kind || "body"),
               reward: Math.max(0, Math.min(10000, Math.round(pd.reward))),
               lane_id: pd.lane_id || null,
+              ...(frontierDiscovery ? { frontier_discovery: true, body_id: bodyId } : {}),
             });
           }
         }
@@ -1312,7 +1324,12 @@ export default {
         } else if (!st.has_shipyard) {
           return jsonResp({ ok: false, error: "Yeni gemi satın almak için tersaneli bir istasyona yanaşın." }, 400);
         }
-        const targetCaps = shipCaps(target.id, p.cargo_level, p.fuel_level, p.warp_level);
+        const targetCaps = shipCaps({
+          ship_id: target.id,
+          cargo_level: p.cargo_level || 0,
+          fuel_level: p.fuel_level || 0,
+          warp_level: p.warp_level || 0,
+        });
         const targetCap = targetCaps.cargoCap;
         if (cargoUsed(cargo) > targetCap) {
           return jsonResp({ ok: false, error: `Mevcut yük (${cargoUsed(cargo)}t) yeni geminin kapasitesini (${targetCap}t) aşıyor.` }, 400);
@@ -1381,12 +1398,10 @@ export default {
         const inSysDist = ly <= 0.1 ? dist3(startPos, targetPos) : 0;
         const cruiseSpeed = (caps.spec.max_speed || 420) * 1.15;
         const cruiseDist = tSt ? Math.max(0, inSysDist - 480) : inSysDist;
-        const alignSec = 1.2;
-        const dockSec = tSt ? 2.2 : 0;
-        const decelBuffer = 1.5;
+        const dockSec = tSt ? 2.0 : 0;
         const eta = ly > 0.1
           ? Math.max(9, Math.min(18, Math.round(9.4 + ly * 0.4)))
-          : Math.max(3, Math.ceil(alignSec + (cruiseDist / cruiseSpeed) + dockSec + decelBuffer));
+          : Math.max(2, Math.round((cruiseDist / cruiseSpeed) + dockSec));
         const fuelCost = ly > 0.1
           ? Math.ceil(ly * caps.spec.burn + 1.9 * 0.9)
           : Math.ceil(Math.max(1, (inSysDist / 1000) * 0.85));

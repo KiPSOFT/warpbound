@@ -892,10 +892,12 @@ pub(super) fn explore(
             .find(|b| b["id"].as_str().unwrap_or_default().ends_with("_anomali"))?;
         let visited =
             sys["id"] == d["system_id"] || rows(&ex["visited_systems"]).contains(&sys["id"]);
+        let anom_id = anomaly["id"].as_str().unwrap_or_default();
         let delivered = seen(anomaly)
             && !pending.iter().any(|p| {
                 p["body_id"] == anomaly["id"]
-                    || p["id"] == format!("body:{}", anomaly["id"].as_str().unwrap_or_default())
+                    || p["id"] == format!("body:{anom_id}")
+                    || p["id"] == format!("frontier:{anom_id}")
                     || (first && p["lane_id"] == "sinir_karanlik")
             });
         let mut steps=[

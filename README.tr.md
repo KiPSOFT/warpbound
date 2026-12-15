@@ -1,42 +1,46 @@
-# WARPBOUND — Uzay Simülasyonu
+# Warpbound
 
-[English](README.md)
+[English](README.md) · [Canlı Oyna (`warpbound.online`)](https://warpbound.online) · [Galaktik Pano](https://warpbound.online/pano) · [Masaüstü Sürümleri](https://github.com/KiPSOFT/warpbound/releases/latest)
 
-**Warpbound**, Rust + WebAssembly çekirdeği üzerinde çalışan, pilot koltuğundan birinci şahıs kokpitle oynanan özgün bir uzay simülasyonudur.
+Warpbound, saf Rust (`wgpu` + `winit` + `egui`) ile geliştirilmiş, WebGPU/WebGL2 (WebAssembly) tarayıcılarında ve yerel macOS, Windows, Linux masaüstünde çalışan çok oyunculu 3D uzay uçuş simülasyonudur.
 
-## Özellikler
+3D kokpitten veya dış kameradan uzay gemini yönet, önü canlı uzaya açılan 3D istasyon hangarlarına yanaş, asteroitlerden maden çıkar, ortak ekonomide ticaret yap, kalkan ve fazerlerle Kragor akıncılarıyla savaş ve Cloudflare Workers + D1 üzerinde yaşayan **Universea AI** ile yeni yıldız sistemleri keşfet.
 
-- **Birinci Şahıs Kokpit & Serbest Uçuş**: Açılışta doğrudan kokpitten siyah uzay, gölgeli gezegenler, halkalı dünyalar ve 3B yaklaşılabilen istasyonlar. Ok tuşlarıyla itki/yana kayma, fareyle yönelme, dokunmatik mobil uçuş kontrolleri ve kademeli yavaşlama.
-- **Seyrüsefer Ekranı (`M` / `Esc`)**: Sistem Haritası, Yıldız Haritası, Görev Panosu, İstasyon Pazarı, Tersane, Keşif, İkmal ve İletişim.
-- **Otopilot ve Warp Sıçraması**: Süre ve yakıt maliyeti önizlemesi, onay sonrası kokpitten kalkış, warp yükleme, sıçrama, varış ve otomatik yanaşma.
-- **4 Gemi Sınıfı & Ekonomi**: Mekik (*Kırlangıç M-1*), Yük Gemisi (*Kervan Y-4*), Madenci Gemisi (*Kazıcı D-3*), Keşif Gemisi (*Ufuk K-7*); ambar, yakıt deposu ve warp motoru yükseltmeleri; üretim/tüketim temelli dinamik pazarlar, stok ihtiyacından doğan görevler, asteroit madenciliği ve NPC yük trafiği.
-- **Kalıcı Çok Oyunculu Evren (Cloudflare Workers + D1)**: Pilot hesapları, kalıcı disk kaydı, ortak istasyonlarda liman kanalı sohbeti, sunucu doğrulamalı sensör menzili içi özel mesajlaşma ve çevrim dışıyken sunucuda ilerleyen otopilot yolculukları.
-- **Keşif ve Evrenin Genişlemesi**: Gök cismi ve warp anomalisi tarama (`T`), araştırma istasyonuna veri satışı, kişisel/ortak keşif yüzdeleri, ilk keşfeden pilot kaydı ve ortak haritada tüm oyunculara açılan yeni warp rotaları (*Karanlık Kuşak*).
+## Kontroller
 
-## Uçuş kontrolleri
+- **WASD / Ok Tuşları:** İleri/geri itki ve yana kayma (hangarda: etrafa bakma)
+- **Fare / Dokunmatik:** Yönlendirme (hangarda: 3B serbest bakış)
+- **Q / E:** Yuvarlanma (roll)
+- **Shift:** İmpuls Boost / Otopilot Turbo (2.2x)
+- **M / Esc:** Seyrüsefer Merkezi (Haritalar, Görevler, Ticaret, Tersane, Keşif, İkmal, İletişim)
+- **V:** Kokpit / 3. Şahıs Dış Kamera
+- **F:** Yakındaki istasyona yanaşma
+- **T:** Gök cismi veya Sınır Warp İzi taraması
+- **Boşluk:** Asteroit maden lazeri (veya kilitli Kragor'a ateş)
+- **X:** Savaş lazeri (basılı tutarak seri atış) · **R / Shift+R:** Hedef değiştir / Oto-kilit
+- **U / J:** Ses kapat-aç / Müzik kapat-aç
 
-Ok tuşlarıyla itki ve yanal hareketi, fareyle uçuş yönünü kontrol edin. Q ve E gemiyi döndürür. Liman menzilindeyken F ile yanaşın. M seyrüsefer ekranını açar, T yakındaki keşif hedefini tarar.
+## Yerel Çalıştırma
 
-## Yerelde çalıştırma
+### Masaüstü (macOS / Windows / Linux)
+```sh
+cargo run --locked -p warpbound
+```
 
-Rust ve rustup kurulu bir sistemde proje kökünden çalıştırın.
-
+### WebAssembly (Tarayıcı)
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --locked --release -p yorunge-wasm --target wasm32-unknown-unknown
-cp target/wasm32-unknown-unknown/release/yorunge_wasm.wasm web/yorunge.wasm
-python3 -m http.server 8000 --directory web
+cargo build --locked --release -p warpbound --target wasm32-unknown-unknown
+cargo install --locked wasm-bindgen-cli --version 0.2.130
+wasm-bindgen --target web --out-dir web target/wasm32-unknown-unknown/release/warpbound.wasm
 ```
 
-Tek oyunculu uçuş için http://localhost:8000 adresini açın. Çok oyunculu sürümü yerelde denemek için Node.js ile yerel D1 şemasını yükleyip Worker’ı başlatın.
-
+### Yerel Sunucu (Cloudflare Workers + D1)
 ```sh
-npx wrangler@4.171.0 d1 execute warpbound-db --local --file=cloudflare/schema.sql
-npx wrangler@4.171.0 dev
+npx wrangler@4.173.1 d1 execute warpbound-db --local --file=cloudflare/schema.sql
+npx wrangler@4.173.1 dev
 ```
 
-## Cloudflare dağıtımı
-
-Yapılandırma warpbound Worker’ını ve mevcut warpbound-db veritabanını kullanır. Yeni kurulumda D1 veritabanı oluşturun, kimliğini wrangler.toml dosyasına yazın ve cloudflare/schema.sql dosyasını Wrangler D1 execute komutunun --remote seçeneğiyle uygulayın.
-
-GitHub’daki production ortamına CLOUDFLARE_ACCOUNT_ID ve CLOUDFLARE_API_TOKEN secret’larını ekleyin. Token yetkilerini hedef hesap ve Worker dağıtımıyla sınırlayın. Pull request’lerde Rust testleri, WebAssembly derlemesi ve JavaScript sözdizimi kontrolleri çalışır. main üzerindeki kontroller başarılı olduğunda dağıtım işi Worker’ı ve tarayıcı dosyalarını yayımlar. Üretim veritabanının şema değişiklikleri ayrı yönetilir.
+## CI & Masaüstü Yayınları
+- `main` dalına push yapıldığında `cargo test --locked`, `wasm32` derlemesi, JS sözdizimi ve `node --test cloudflare/*.test.mjs` testleri çalışır ve ardından Cloudflare (`warpbound.online`) yayını yapılır.
+- `v*` etiketi (tag) gönderildiğinde `.github/workflows/desktop.yml` otomatik olarak **macOS (`.dmg`)**, **Windows (`.msi`)** ve **Linux (`.AppImage`)** kurulum paketlerini derleyip herkese açık GitHub Release olarak yayınlar.

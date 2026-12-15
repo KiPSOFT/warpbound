@@ -13,6 +13,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: |
           sudo apt-get update && sudo apt-get install -y libasound2-dev
           cargo test --locked
@@ -23,6 +26,7 @@ jobs:
           node --input-type=module --check < cloudflare/worker.js
           node --input-type=module --check < cloudflare/universea.js
           node --input-type=module --check < cloudflare/admin-worker.js
+          node --test cloudflare/kragor.test.mjs cloudflare/sky.test.mjs
   deploy:
     needs: verify
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

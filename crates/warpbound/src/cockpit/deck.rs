@@ -1,6 +1,6 @@
 use super::*;
 use std::f32::consts::PI;
-use yorunge_core::math::Vec3;
+use yorunge_core::{math::Vec3, universe::BodyKind};
 
 pub(super) fn line(p: &Painter, a: Pos2, b: Pos2, width: f32, c: Color32) {
     p.line_segment([a, b], Stroke::new(width, c));
@@ -89,8 +89,12 @@ impl Interface {
             }
             let ray = pos.sub(eye).norm();
             if sys.bodies.iter().any(|b| {
-                let d = b.pos.sub(eye).dot(ray);
-                b.id != id && d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon)
+                    && b.id != id
+                    && {
+                        let d = b.pos.sub(eye).dot(ray);
+                        d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                    }
             }) {
                 return;
             }
@@ -137,8 +141,10 @@ impl Interface {
                 }
                 let ray = rp.pos.sub(eye).norm();
                 if sys.bodies.iter().any(|b| {
-                    let d = b.pos.sub(eye).dot(ray);
-                    d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                    matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon) && {
+                        let d = b.pos.sub(eye).dot(ray);
+                        d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                    }
                 }) {
                     continue;
                 }
@@ -175,8 +181,10 @@ impl Interface {
                 }
                 let ray = npc.pos.sub(eye).norm();
                 if sys.bodies.iter().any(|b| {
-                    let d = b.pos.sub(eye).dot(ray);
-                    d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                    matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon) && {
+                        let d = b.pos.sub(eye).dot(ray);
+                        d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
+                    }
                 }) {
                     continue;
                 }
