@@ -94,7 +94,8 @@ impl Interface {
     pub(super) fn account(&mut self, ctx: &Context, s: &mut Simulation) {
         let en = self.en;
         let n = &mut self.net;
-        let width = (ctx.screen_rect().width() - 60.).clamp(200., 412.);
+        let screen_w = ctx.screen_rect().width();
+        let width = (screen_w - 24.).clamp(240., 412.);
         let mut cmd = None;
         ctx.layer_painter(LayerId::background()).rect_filled(
             ctx.screen_rect(),
@@ -108,7 +109,7 @@ impl Interface {
             .resizable(false)
             .frame(
                 Frame::window(&ctx.style())
-                    .inner_margin(18)
+                    .inner_margin(if screen_w < 460. { 10 } else { 18 })
                     .fill(Color32::from_rgb(12, 16, 25)),
             );
         window.show(ctx, |ui| {

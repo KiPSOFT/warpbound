@@ -24,7 +24,17 @@ impl Default for Orbit {
 }
 impl Orbit {
     pub fn button(&mut self, down: bool) {
+        if down && !self.dragging {
+            self.last = None;
+        }
         self.dragging = down;
+        if !down {
+            self.last = None;
+        }
+    }
+    pub fn touch_start(&mut self, x: f64, y: f64) {
+        self.last = Some((x, y));
+        self.dragging = true;
     }
     pub fn moved(&mut self, x: f64, y: f64) {
         if let Some((px, py)) = self.last.replace((x, y)) {

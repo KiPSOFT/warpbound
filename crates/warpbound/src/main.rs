@@ -6,7 +6,10 @@ mod tts;
 mod world;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 use winit::{
@@ -258,6 +261,7 @@ struct App {
     keys: HashSet<KeyCode>,
     mouse: steering::Steering,
     steer_touch: Option<u64>,
+    touches: HashMap<u64, (f64, f64)>,
     last: Instant,
     acc: f64,
     hidden: bool,
@@ -297,15 +301,17 @@ impl ApplicationHandler for App {
                 self.audio.silence();
                 self.tts.silence();
                 self.keys.clear();
+                self.touches.clear();
+                self.steer_touch = None;
                 if let Some(o) = &mut r.world.orbit {
                     o.button(false)
                 }
-                self.mouse = Default::default();
+                self.mouse.reset();
             }
             WindowEvent::CursorLeft { .. } => self.mouse.leave(),
             WindowEvent::CursorMoved { position, .. } if r.window.has_focus() => {
                 if blocked {
-                    self.mouse = Default::default();
+                    self.mouse.reset();
                     return;
                 }
                 let scale = r.window.scale_factor();
@@ -333,33 +339,61 @@ impl ApplicationHandler for App {
             WindowEvent::Touch(touch) => {
                 use winit::event::TouchPhase::*;
                 r.cockpit.enable_touch();
+                self.mouse.set_touch(true);
                 let scale = r.window.scale_factor();
                 let pos = touch.location.to_logical::<f64>(scale);
                 let size = r.window.inner_size().to_logical::<f64>(scale);
                 match touch.phase {
                     Started => {
                         self.audio.start();
-                        if !blocked && self.steer_touch.is_none() {
-                            self.steer_touch = Some(touch.id);
-                            if let Some(o) = &mut r.world.orbit {
-                                o.button(true);
-                                o.moved(pos.x, pos.y);
-                            } else {
-                                self.mouse.button(true);
-                                self.mouse.moved(pos.x, pos.y, size.width, size.height);
+                        if !blocked {
+                            self.touches.insert(touch.id, (pos.x, pos.y));
+                            if self.touches.len() >= 2 && r.world.orbit.is_some() {
+                                self.steer_touch = None;
+                                if let Some(o) = &mut r.world.orbit {
+                                    o.button(false);
+                                }
+                            } else if self.touches.len() == 1 && self.steer_touch.is_none() {
+                                self.steer_touch = Some(touch.id);
+                                if let Some(o) = &mut r.world.orbit {
+                                    o.touch_start(pos.x, pos.y);
+                                } else {
+                                    self.mouse.touch_start(pos.x, pos.y);
+                                }
                             }
                         }
                     }
                     Moved => {
-                        if !blocked && self.steer_touch == Some(touch.id) {
-                            if let Some(o) = &mut r.world.orbit {
-                                o.moved(pos.x, pos.y);
+                        if self.touches.contains_key(&touch.id) {
+                            let prev_dist = if self.touches.len() == 2 {
+                                let mut it = self.touches.values().copied();
+                                if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                                    Some(((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt())
+                                } else {
+                                    None
+                                }
                             } else {
-                                self.mouse.moved(pos.x, pos.y, size.width, size.height);
+                                None
+                            };
+                            self.touches.insert(touch.id, (pos.x, pos.y));
+                            if let (Some(prev), Some(o)) = (prev_dist, &mut r.world.orbit) {
+                                let mut it = self.touches.values().copied();
+                                if let (Some(a), Some(b)) = (it.next(), it.next()) {
+                                    let new_dist =
+                                        ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+                                    o.zoom((new_dist - prev) * 2.2);
+                                }
+                            } else if !blocked && self.steer_touch == Some(touch.id) {
+                                if let Some(o) = &mut r.world.orbit {
+                                    o.moved(pos.x, pos.y);
+                                } else {
+                                    self.mouse.moved(pos.x, pos.y, size.width, size.height);
+                                }
                             }
                         }
                     }
                     Ended | Cancelled => {
+                        self.touches.remove(&touch.id);
                         if self.steer_touch == Some(touch.id) {
                             self.steer_touch = None;
                             if let Some(o) = &mut r.world.orbit {
@@ -409,7 +443,7 @@ impl ApplicationHandler for App {
                         && (r.cockpit.menu() || key == KeyM)
                     {
                         self.keys.clear();
-                        self.mouse = Default::default();
+                        self.mouse.reset();
                         r.cockpit.key(
                             key,
                             &mut self.sim,
@@ -420,7 +454,7 @@ impl ApplicationHandler for App {
                     if key == Escape && event.state.is_pressed() && !event.repeat {
                         r.cockpit.save(&self.sim);
                         self.keys.clear();
-                        self.mouse = Default::default();
+                        self.mouse.reset();
                         r.cockpit.key(KeyM, &mut self.sim, false);
                     } else if event.state.is_pressed() {
                         if !event.repeat {
@@ -435,7 +469,7 @@ impl ApplicationHandler for App {
                             && !event.repeat
                             && self.sim.pilot.docked_station_id.is_none()
                         {
-                            self.mouse = Default::default();
+                            self.mouse.reset();
                             r.world.orbit = if r.world.orbit.is_some() {
                                 None
                             } else {
@@ -461,14 +495,16 @@ impl ApplicationHandler for App {
                 self.last = now;
                 if r.cockpit.menu() {
                     self.keys.clear();
-                    self.mouse = Default::default();
+                    self.touches.clear();
+                    self.steer_touch = None;
+                    self.mouse.reset();
                 }
                 let held = |key| self.keys.contains(&key);
                 let pair = |a, b| (held(a) || held(b)) as u8 as f64;
-                let (t_fwd, t_strafe, t_boost) = r.cockpit.touch_controls();
+                let (t_fwd, t_strafe, t_roll, t_boost) = r.cockpit.touch_controls();
                 let thrust = (pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS) + t_fwd).clamp(-1., 1.);
                 let strafe = (pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA) + t_strafe).clamp(-1., 1.);
-                let roll = held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64;
+                let roll = (held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64 + t_roll).clamp(-1., 1.);
                 self.sim.set_boost(held(ShiftLeft) || held(ShiftRight) || t_boost);
                 if !r.cockpit.menu() && held(KeyX) && self.sim.pilot.docked_station_id.is_none() {
                     let _ = self.sim.fire_weapon();
@@ -533,6 +569,7 @@ fn main() {
         keys: HashSet::new(),
         mouse: Default::default(),
         steer_touch: None,
+        touches: HashMap::new(),
         last: Instant::now(),
         acc: 0.,
         hidden: false,

@@ -73,7 +73,7 @@ impl Interface {
         let Some(sys) = s.universe.system(&a.system_id) else {
             return 0.;
         };
-        let k = (r.width() / 960.).min(r.height() / 660.).clamp(0.42, 1.);
+        let k = (r.width() / 1040.).min(r.height() / 660.).clamp(0.42, 1.);
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
         let target = a.target_id.as_deref().unwrap_or("");
         let mark = |id: &str, name: &str, pos: Vec3| {
@@ -213,7 +213,11 @@ impl Interface {
                 s,
                 eye,
                 cam,
-                if orbit.is_some() { 64. * k } else { 172. * k },
+                if orbit.is_some() || r.width() < 540. {
+                    64. * k
+                } else {
+                    172. * k
+                },
                 self.en,
             );
         }
@@ -223,7 +227,17 @@ impl Interface {
         if !self.docked {
             effects::warp(p, r, s, boost, self.en);
         }
-        if orbit.is_some() {
+        let compact = orbit.is_some() || r.width() < 540.;
+        if orbit.is_none() {
+            self.sway += (vec2(-hover.0 as f32 * 10., hover.1 as f32 * 7.) - self.sway) * 0.09;
+            p.image(
+                self.canopy.id(),
+                r.expand(16.).translate(self.sway),
+                uv,
+                Color32::WHITE,
+            );
+        }
+        if compact {
             if self.docked || self.entry.is_some() {
                 return 0.;
             }
@@ -339,8 +353,9 @@ impl Interface {
             } else {
                 (tr(self.en, "HEDEF", "TARGET"), "—".to_string(), DIM)
             };
-            let t_short = if t_val.chars().count() > 18 {
-                format!("{}…", t_val.chars().take(17).collect::<String>())
+            let max_chars = if cw < 105. { 11 } else { 18 };
+            let t_short = if t_val.chars().count() > max_chars {
+                format!("{}…", t_val.chars().take(max_chars - 1).collect::<String>())
             } else {
                 t_val
             };
@@ -360,13 +375,6 @@ impl Interface {
             }
             return h + 14.;
         }
-        self.sway += (vec2(-hover.0 as f32 * 10., hover.1 as f32 * 7.) - self.sway) * 0.09;
-        p.image(
-            self.canopy.id(),
-            r.expand(16.).translate(self.sway),
-            uv,
-            Color32::WHITE,
-        );
         let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 172. * k), r.max);
         p.image(
             self.metal.id(),

@@ -88,7 +88,11 @@ struct Interface {
     touch_ui: bool,
     touch_fwd: f64,
     touch_strafe: f64,
+    touch_roll: f64,
     touch_boost: bool,
+    touch_cruise: bool,
+    touch_bay_yaw: f64,
+    touch_bay_pitch: f64,
     guide_open: bool,
     guide_dont_show: bool,
     guide_section: usize,
@@ -127,6 +131,9 @@ impl Cockpit {
         if !self.ui.inspect_bay || !self.ui.docked || self.ui.entry.is_some() {
             return None;
         }
+        if self.ui.touch_ui {
+            return Some((self.ui.touch_bay_yaw, self.ui.touch_bay_pitch));
+        }
         let ctx = self.state.egui_ctx();
         Some(ctx.input(|i| {
             let r = i.screen_rect();
@@ -155,8 +162,13 @@ impl Cockpit {
     pub fn enable_touch(&mut self) {
         self.ui.touch_ui = true;
     }
-    pub fn touch_controls(&self) -> (f64, f64, bool) {
-        (self.ui.touch_fwd, self.ui.touch_strafe, self.ui.touch_boost)
+    pub fn touch_controls(&self) -> (f64, f64, f64, bool) {
+        (
+            self.ui.touch_fwd,
+            self.ui.touch_strafe,
+            self.ui.touch_roll,
+            self.ui.touch_boost,
+        )
     }
     pub fn music(&self) -> bool {
         !self.ui.music_off
@@ -279,6 +291,8 @@ impl Cockpit {
         #[cfg(target_arch = "wasm32")]
         let input = self.paste.drain(&ctx, input);
         let mut out = ctx.run(input, |ctx| self.ui.show(ctx, s, orbit, hover));
+        #[cfg(target_arch = "wasm32")]
+        self.paste.sync_mobile_keyboard(&ctx, self.ui.touch_ui);
         self.state
             .handle_platform_output(w, std::mem::take(&mut out.platform_output));
         paint_output(
@@ -374,7 +388,11 @@ impl Interface {
             touch_ui: false,
             touch_fwd: 0.,
             touch_strafe: 0.,
+            touch_roll: 0.,
             touch_boost: false,
+            touch_cruise: false,
+            touch_bay_yaw: 0.,
+            touch_bay_pitch: 0.,
             guide_open: false,
             guide_dont_show: false,
             guide_section: 0,
@@ -461,26 +479,47 @@ impl Interface {
             self.inspect_bay = false;
             self.bay_yaw = 0.;
             self.bay_pitch = 0.;
-        } else if self.entry.is_none() && !self.menu && !self.net.auth && !self.guide_open && !self.net.session_replaced {
-            let (mut target_yaw, mut target_pitch) = ctx.input(|i| {
-                let r = i.screen_rect();
-                let delta = (i.pointer.hover_pos().unwrap_or(r.center()) - r.center())
-                    / r.size().max(vec2(1., 1.));
-                let mut y = (delta.x as f64 * 1.95).clamp(-0.96, 0.96);
-                let mut p = (-delta.y as f64 * 0.72).clamp(-0.32, 0.34);
-                if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
-                    y = -0.92;
-                } else if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) {
-                    y = 0.92;
-                }
-                if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) {
-                    p = 0.30;
-                } else if i.key_down(egui::Key::S) || i.key_down(egui::Key::ArrowDown) {
-                    p = -0.26;
-                }
-                (y, p)
-            });
-            if !self.inspect_bay {
+            self.touch_bay_yaw = 0.;
+            self.touch_bay_pitch = 0.;
+        } else if self.entry.is_none()
+            && !self.menu
+            && !self.net.auth
+            && !self.guide_open
+            && !self.net.session_replaced
+        {
+            let (mut target_yaw, mut target_pitch) = if self.touch_ui {
+                ctx.input(|i| {
+                    if i.pointer.any_down() {
+                        let r = i.screen_rect().size().max(vec2(1., 1.));
+                        let d = i.pointer.delta();
+                        self.touch_bay_yaw =
+                            (self.touch_bay_yaw + (d.x / r.x) as f64 * 2.4).clamp(-0.92, 0.92);
+                        self.touch_bay_pitch =
+                            (self.touch_bay_pitch - (d.y / r.y) as f64 * 1.1).clamp(-0.28, 0.30);
+                    }
+                });
+                (self.touch_bay_yaw, self.touch_bay_pitch)
+            } else {
+                ctx.input(|i| {
+                    let r = i.screen_rect();
+                    let delta = (i.pointer.hover_pos().unwrap_or(r.center()) - r.center())
+                        / r.size().max(vec2(1., 1.));
+                    let mut y = (delta.x as f64 * 1.95).clamp(-0.96, 0.96);
+                    let mut p = (-delta.y as f64 * 0.72).clamp(-0.32, 0.34);
+                    if i.key_down(egui::Key::A) || i.key_down(egui::Key::ArrowLeft) {
+                        y = -0.92;
+                    } else if i.key_down(egui::Key::D) || i.key_down(egui::Key::ArrowRight) {
+                        y = 0.92;
+                    }
+                    if i.key_down(egui::Key::W) || i.key_down(egui::Key::ArrowUp) {
+                        p = 0.30;
+                    } else if i.key_down(egui::Key::S) || i.key_down(egui::Key::ArrowDown) {
+                        p = -0.26;
+                    }
+                    (y, p)
+                })
+            };
+            if !self.inspect_bay && !self.touch_ui {
                 target_yaw = target_yaw.clamp(-0.88, 0.88);
                 target_pitch = target_pitch.clamp(-0.26, 0.28);
             }
@@ -501,6 +540,7 @@ impl Interface {
             if docked {
                 self.entry = Some(now);
                 self.menu = false;
+                self.touch_cruise = false;
                 self.tab = 2;
                 *orbit = None;
             }
@@ -554,7 +594,15 @@ impl Interface {
             text(
                 &painter,
                 center + vec2(0., 8.),
-                format!("{}  ·  Esc {}", stage, tr(en, "Atla", "Skip")),
+                format!(
+                    "{}  ·  {}",
+                    stage,
+                    if self.touch_ui {
+                        tr(en, "Dokun / Esc Atla", "Tap / Esc Skip")
+                    } else {
+                        tr(en, "Esc Atla", "Esc Skip")
+                    }
+                ),
                 11.,
                 CYAN,
             );
@@ -563,6 +611,9 @@ impl Interface {
                 [left, left + vec2((width - 20.) * t, 0.)],
                 Stroke::new(2_f32, GOLD),
             );
+            if ctx.input(|i| i.pointer.any_click()) {
+                self.entry = None;
+            }
             return;
         }
         if self.net.session_replaced {
@@ -834,10 +885,15 @@ impl Interface {
         if !self.menu && !self.mouse_blocked && !ctx.is_pointer_over_area() {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
-        let camera = false;
-        self.touch_fwd = 0.;
+        let mut camera = false;
+        if self.menu || docked || pilot.autopilot.is_some() {
+            self.touch_cruise = false;
+        }
+        self.touch_fwd = if self.touch_cruise { 1.0 } else { 0. };
         self.touch_strafe = 0.;
+        self.touch_roll = 0.;
         self.touch_boost = false;
+        let comms_active = !self.menu && self.comms.as_ref().is_some_and(|c| s.time_sec < c.until);
         if !self.menu && !docked && pilot.fuel <= 0.5 {
             self.mouse_blocked = true;
             Area::new("fuel-alert-card".into())
@@ -1002,6 +1058,19 @@ impl Interface {
                                         ));
                                     }
                                 }
+                                if !docked && (self.touch_ui || rect.width() < 860.) {
+                                    let cam_lbl = format!("📷 {}", tr(en, "Kamera", "Cam"));
+                                    if button(
+                                        ui,
+                                        &cam_lbl,
+                                        "V",
+                                        if external { GOLD } else { WHITE },
+                                    )
+                                    .clicked()
+                                    {
+                                        camera = true;
+                                    }
+                                }
                                 if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
                                     self.menu = !self.menu;
                                 }
@@ -1020,11 +1089,16 @@ impl Interface {
                         .corner_radius(12.)
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing = vec2(6., 6.);
+                            let btn_sz = if rect.width() < 420. {
+                                vec2(38., 38.)
+                            } else {
+                                vec2(44., 42.)
+                            };
+                            ui.spacing_mut().item_spacing = vec2(5., 5.);
                             let pad_btn = |ui: &mut Ui, txt: &str, col: Color32| {
                                 ui.add(
                                     Button::new(RichText::new(txt).size(16.).strong().color(col))
-                                        .min_size(vec2(44., 42.))
+                                        .min_size(btn_sz)
                                         .fill(Color32::from_rgba_unmultiplied(18, 32, 48, 210))
                                         .stroke(Stroke::new(1_f32, col.gamma_multiply(0.65)))
                                         .corner_radius(8.),
@@ -1032,13 +1106,18 @@ impl Interface {
                                 .is_pointer_button_down_on()
                             };
                             ui.horizontal(|ui| {
-                                ui.add_space(50.);
+                                if pad_btn(ui, "↶", WHITE) {
+                                    self.touch_roll -= 1.;
+                                }
                                 if pad_btn(ui, "▲", CYAN) {
-                                    self.touch_fwd += 1.;
+                                    self.touch_fwd = 1.;
                                 }
                                 if pad_btn(ui, "⚡", GOLD) {
-                                    self.touch_fwd += 1.;
+                                    self.touch_fwd = 1.;
                                     self.touch_boost = true;
+                                }
+                                if pad_btn(ui, "↷", WHITE) {
+                                    self.touch_roll += 1.;
                                 }
                             });
                             ui.horizontal(|ui| {
@@ -1046,10 +1125,34 @@ impl Interface {
                                     self.touch_strafe -= 1.;
                                 }
                                 if pad_btn(ui, "▼", WHITE) {
-                                    self.touch_fwd -= 1.;
+                                    self.touch_cruise = false;
+                                    self.touch_fwd = -1.;
                                 }
                                 if pad_btn(ui, "▶", WHITE) {
                                     self.touch_strafe += 1.;
+                                }
+                                let cruise_col = if self.touch_cruise { GOLD } else { DIM };
+                                let cruise_fill = if self.touch_cruise {
+                                    Color32::from_rgba_unmultiplied(64, 42, 16, 230)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(18, 32, 48, 210)
+                                };
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new("🔒").size(15.).strong().color(cruise_col),
+                                        )
+                                        .min_size(btn_sz)
+                                        .fill(cruise_fill)
+                                        .stroke(Stroke::new(
+                                            1.2_f32,
+                                            cruise_col.gamma_multiply(0.8),
+                                        ))
+                                        .corner_radius(8.),
+                                    )
+                                    .clicked()
+                                {
+                                    self.touch_cruise = !self.touch_cruise;
                                 }
                             });
                         });
@@ -1057,12 +1160,14 @@ impl Interface {
         }
         if !self.menu {
             if let Some(m) = data["active_missions"].get(0) {
+                let mission_y = if comms_active { 142. } else { 65. };
+                let mission_w = if rect.width() < 560. { 195. } else { 245. };
                 Area::new("mission".into())
-                    .fixed_pos(pos2(14., 65.))
+                    .fixed_pos(pos2(14., mission_y))
                     .interactable(false)
                     .show(ctx, |ui| {
                         panel().show(ui, |ui| {
-                            ui.set_max_width(245.);
+                            ui.set_max_width(mission_w);
                             ui.colored_label(GOLD, tr(en, "AKTİF GÖREV", "ACTIVE MISSION"));
                             ui.label(m["title"].as_str().unwrap_or(""));
                             ui.colored_label(

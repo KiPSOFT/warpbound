@@ -4,6 +4,7 @@ pub struct Steering {
     last: Option<(f64, f64)>,
     hover: (f64, f64),
     drag: Option<(f64, f64)>,
+    touch: bool,
 }
 
 fn axis(v: f64) -> f64 {
@@ -15,6 +16,26 @@ impl Steering {
         self.hover
     }
 
+    pub fn set_touch(&mut self, touch: bool) {
+        self.touch = touch;
+        if touch {
+            self.hover = (0., 0.);
+        }
+    }
+
+    pub fn reset(&mut self) {
+        let touch = self.touch;
+        *self = Self::default();
+        self.touch = touch;
+    }
+
+    pub fn touch_start(&mut self, x: f64, y: f64) {
+        self.touch = true;
+        self.last = Some((x, y));
+        self.drag = Some((0., 0.));
+        self.hover = (0., 0.);
+    }
+
     pub fn moved(&mut self, x: f64, y: f64, width: f64, height: f64) {
         let previous = self.last.replace((x, y));
         if let Some(delta) = &mut self.drag {
@@ -24,16 +45,19 @@ impl Steering {
                     ((py - y) * 0.065).clamp(-1., 1.),
                 );
             }
-        } else if width > 0. && height > 0. {
+        } else if !self.touch && width > 0. && height > 0. {
             self.hover = (axis(x / width * 2. - 1.), axis(1. - y / height * 2.));
         }
     }
     pub fn button(&mut self, pressed: bool) {
+        if !pressed {
+            self.last = None;
+        }
         self.drag = pressed.then_some((0., 0.));
     }
     pub fn leave(&mut self) {
         if self.drag.is_none() {
-            *self = Self::default();
+            self.reset();
         }
     }
     pub fn tick(&mut self) -> (f64, f64) {
@@ -70,6 +94,22 @@ mod tests {
         assert_eq!(s.tick(), (1., -0.65));
         assert_eq!(s.tick(), (0.6, -0.39));
         s.button(false);
+        assert_eq!(s.tick(), (0., 0.));
+    }
+    #[test]
+    fn touch_start_no_snap_and_no_hover_drift() {
+        let mut s = Steering::default();
+        s.touch_start(20., 20.);
+        s.moved(30., 25., 400., 800.);
+        assert_ne!(s.tick(), (0., 0.));
+        s.button(false);
+        assert_eq!(s.tick(), (0., 0.));
+        // Synthesized mouse move after finger lift must not cause hover drift
+        s.moved(390., 790., 400., 800.);
+        assert_eq!(s.tick(), (0., 0.));
+        assert_eq!(s.hover(), (0., 0.));
+        // Tapping a distant spot must start with zero delta, no snap
+        s.touch_start(350., 600.);
         assert_eq!(s.tick(), (0., 0.));
     }
 }

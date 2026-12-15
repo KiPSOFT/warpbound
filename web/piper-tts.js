@@ -177,6 +177,12 @@ function getAudioCtx() {
   return audioCtx;
 }
 
+const unlockWebAudio = () => {
+  getAudioCtx();
+};
+window.addEventListener("pointerdown", unlockWebAudio, { once: true, passive: true });
+window.addEventListener("touchstart", unlockWebAudio, { once: true, passive: true });
+
 async function ensureOrt() {
   if (ortMod) return ortMod;
   const m = await import(/* @vite-ignore */ ORT_ESM);

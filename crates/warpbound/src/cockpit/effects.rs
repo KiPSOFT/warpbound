@@ -325,7 +325,14 @@ pub fn targets(
             .iter()
             .any(|r| r.system_id == a.system_id && r.aggro)
     {
-        let at = safe.left_bottom() + vec2(56., -18.);
+        let at = if r.width() < 860. {
+            pos2(
+                r.left() + 64.,
+                (r.bottom() - deck - 176.).max(safe.top() + 24.),
+            )
+        } else {
+            safe.left_bottom() + vec2(56., -18.)
+        };
         let label = if en { "SHIELD" } else { "KALKAN" };
         text(p, at, format!("{} {:.0}/40", label, s.shield), 12., CYAN);
         let start = at + vec2(-50., 11.);

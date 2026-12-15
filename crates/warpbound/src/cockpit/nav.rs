@@ -25,8 +25,10 @@ impl Interface {
         let mut command = None;
         let mut close = false;
         let screen = ctx.screen_rect();
+        let narrow = screen.width() < 640.;
+        let margin_vec = if narrow { vec2(12., 16.) } else { vec2(48., 56.) };
         // Consistent full-modal size across all tabs (matching classic Seyrüsefer modal layout)
-        let size = (screen.size() - vec2(48., 56.))
+        let size = (screen.size() - margin_vec)
             .min(vec2(1100., 760.))
             .max(vec2(280., 220.));
         ctx.layer_painter(LayerId::background()).rect_filled(
@@ -45,7 +47,11 @@ impl Interface {
                 Frame::window(&ctx.style())
                     .fill(Color32::from_rgba_unmultiplied(7, 12, 23, 250))
                     .corner_radius(14.)
-                    .inner_margin(Margin::symmetric(22, 18))
+                    .inner_margin(if narrow {
+                        Margin::symmetric(10, 10)
+                    } else {
+                        Margin::symmetric(22, 18)
+                    })
                     .stroke(Stroke::new(1.2_f32, Color32::from_rgb(42, 68, 98))),
             );
         window.show(ctx, |ui| {
@@ -136,6 +142,29 @@ impl Interface {
                     if button(ui, tr(en, "Nasıl Oynanır", "How to Play"), "", GOLD).clicked() {
                         self.guide_open = true;
                     }
+                    let sound_label = if self.muted {
+                        tr(en, "Ses: Kapalı", "Sound: Off")
+                    } else {
+                        tr(en, "Ses: Açık", "Sound: On")
+                    };
+                    if button(ui, sound_label, "U", if self.muted { RED } else { CYAN }).clicked() {
+                        self.muted = !self.muted;
+                    }
+                    let music_label = if self.music_off {
+                        tr(en, "Müzik: Kapalı", "Music: Off")
+                    } else {
+                        tr(en, "Müzik: Açık", "Music: On")
+                    };
+                    if button(
+                        ui,
+                        music_label,
+                        "J",
+                        if self.music_off { DIM } else { CYAN },
+                    )
+                    .clicked()
+                    {
+                        self.music_off = !self.music_off;
+                    }
                     let tts_label = if self.tts_off {
                         tr(en, "Sesli Asistan: Kapalı", "Voice: Off")
                     } else {
@@ -160,10 +189,10 @@ impl Interface {
                         command = Some(json!({"cmd":"undock"}));
                     }
                 };
-                if size.x > 560. {
+                if size.x > 760. {
                     ui.with_layout(Layout::right_to_left(Align::Center), &mut actions);
                 } else {
-                    actions(ui);
+                    ui.horizontal_wrapped(actions);
                 }
             });
             ui.add_space(10.);
@@ -174,7 +203,7 @@ impl Interface {
                 .inner_margin(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
+                    let render_tabs = |ui: &mut Ui| {
                         ui.spacing_mut().item_spacing = vec2(6., 6.);
                         ui.spacing_mut().button_padding = vec2(12., 7.);
                         for (i, (t, e)) in [
@@ -219,7 +248,17 @@ impl Interface {
                                 self.tab = i;
                             }
                         }
-                    });
+                    };
+                    if size.x < 720. {
+                        ScrollArea::horizontal()
+                            .id_salt("nav-tabs-scroll")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(render_tabs);
+                            });
+                    } else {
+                        ui.horizontal_wrapped(render_tabs);
+                    }
                 });
             ui.add_space(8.);
             if self.until > s.time_sec && !self.toast.is_empty() {

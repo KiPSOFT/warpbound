@@ -22,7 +22,9 @@ impl Interface {
         let en = self.en;
         let data = guide_data();
         let screen = ctx.screen_rect();
-        let size = (screen.size() - vec2(44., 52.))
+        let narrow = screen.width() < 640.;
+        let margin_vec = if narrow { vec2(12., 16.) } else { vec2(44., 52.) };
+        let size = (screen.size() - margin_vec)
             .min(vec2(980., 700.))
             .max(vec2(280., 260.));
 
@@ -43,7 +45,11 @@ impl Interface {
                 Frame::window(&ctx.style())
                     .fill(Color32::from_rgba_unmultiplied(7, 12, 23, 252))
                     .corner_radius(14.)
-                    .inner_margin(Margin::symmetric(22, 18))
+                    .inner_margin(if narrow {
+                        Margin::symmetric(10, 10)
+                    } else {
+                        Margin::symmetric(22, 18)
+                    })
                     .stroke(Stroke::new(1.2_f32, Color32::from_rgb(50, 88, 122))),
             );
 
@@ -100,7 +106,7 @@ impl Interface {
                 .inner_margin(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
+                    let render_pills = |ui: &mut Ui| {
                         ui.spacing_mut().item_spacing = vec2(6., 6.);
                         ui.spacing_mut().button_padding = vec2(10., 6.);
                         let all_sel = self.guide_section == 0;
@@ -161,7 +167,17 @@ impl Interface {
                                 self.guide_section = s_idx;
                             }
                         }
-                    });
+                    };
+                    if size.x < 720. {
+                        ScrollArea::horizontal()
+                            .id_salt("guide-pills-scroll")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(render_pills);
+                            });
+                    } else {
+                        ui.horizontal_wrapped(render_pills);
+                    }
                 });
 
             ui.add_space(10.);

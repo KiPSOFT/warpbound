@@ -67,7 +67,8 @@ pub fn sized_button(
             ..Default::default()
         },
     );
-    if !key.is_empty() {
+    let narrow = ui.ctx().screen_rect().width() < 720.;
+    if !key.is_empty() && !narrow {
         job.append(
             &format!(" {key} "),
             10.,
@@ -93,15 +94,24 @@ pub fn sized_button(
             .fill(bg)
             .stroke(Stroke::new(1_f32, tint.gamma_multiply(0.7)));
     }
+    let min_h = if width > 0. {
+        if narrow { 28. } else { 24. }
+    } else if narrow {
+        36.
+    } else {
+        32.
+    };
     let response = ui
         .scope(|ui| {
             if width > 0. {
-                ui.spacing_mut().button_padding = vec2(6., 4.);
-                ui.spacing_mut().interact_size.y = 24.;
+                ui.spacing_mut().button_padding = vec2(6., if narrow { 5. } else { 4. });
+                ui.spacing_mut().interact_size.y = min_h;
+            } else if narrow {
+                ui.spacing_mut().interact_size.y = min_h;
             }
             ui.add_enabled(
                 enabled,
-                btn.min_size(vec2(width, if width > 0. { 24. } else { 32. }))
+                btn.min_size(vec2(width, min_h))
                     .wrap_mode(TextWrapMode::Extend),
             )
         })
