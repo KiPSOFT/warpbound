@@ -30,6 +30,65 @@ impl Mesh {
             count: (i.len() / 2) as u32,
         }
     }
+    fn quad(d: &Device) -> Self {
+        let verts: [[f32; 10]; 4] = [
+            [-1., -1., 0., 0., 0., 1., 1., 1., 1., 1.],
+            [1., -1., 0., 0., 0., 1., 1., 1., 1., 1.],
+            [1., 1., 0., 0., 0., 1., 1., 1., 1., 1.],
+            [-1., 1., 0., 0., 0., 1., 1., 1., 1., 1.],
+        ];
+        let mut v = Vec::with_capacity(4 * 40);
+        for vert in verts {
+            for f in vert {
+                v.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let mut i = Vec::with_capacity(6 * 2);
+        for idx in [0u16, 1, 2, 0, 2, 3] {
+            i.extend_from_slice(&idx.to_le_bytes());
+        }
+        let upload = |contents: &[u8], usage| {
+            d.create_buffer_init(&util::BufferInitDescriptor {
+                label: None,
+                contents,
+                usage,
+            })
+        };
+        Self {
+            vertices: upload(&v, BufferUsages::VERTEX),
+            indices: upload(&i, BufferUsages::INDEX),
+            count: 6,
+        }
+    }
+}
+fn ship_engines(mesh_id: &str) -> (&'static [(f64, f64, f64)], Vec3) {
+    match mesh_id {
+        "yuk_gemisi" => (
+            &[
+                (-0.61, 0.0, -1.26),
+                (-0.20, 0.0, -1.26),
+                (0.20, 0.0, -1.26),
+                (0.61, 0.0, -1.26),
+            ],
+            Vec3::new(0.32, 0.85, 1.0),
+        ),
+        "madenci" => (
+            &[(-0.206, 0.0, -1.13), (0.206, 0.0, -1.13)],
+            Vec3::new(0.29, 0.84, 1.0),
+        ),
+        "kesif" => (
+            &[(-0.38, 0.22, -0.92), (0.38, 0.22, -0.92)],
+            Vec3::new(0.40, 0.92, 1.0),
+        ),
+        "kragor" => (
+            &[(-0.266, 0.0, -0.96), (0.266, 0.0, -0.96)],
+            Vec3::new(1.0, 0.24, 0.18),
+        ),
+        _ => (
+            &[(-0.165, 0.0, -1.00), (0.165, 0.0, -1.00)],
+            Vec3::new(0.25, 0.89, 1.0),
+        ),
+    }
 }
 pub struct World {
     pub bay_progress: f64,
@@ -37,7 +96,7 @@ pub struct World {
     pub bay_look: (f64, f64),
     pub orbit: Option<crate::orbit::Orbit>,
     meshes: HashMap<&'static str, Mesh>,
-    pipelines: [RenderPipeline; 8],
+    pipelines: [RenderPipeline; 10],
     layout: BindGroupLayout,
     texture: TextureView,
     panorama: TextureView,
@@ -110,7 +169,7 @@ fn bindings(
 impl World {
     pub fn new(d: &Device, q: &Queue, c: &SurfaceConfiguration, target: TextureFormat) -> Self {
         macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")))),)*])}}
-        let meshes = models!(
+        let mut meshes = models!(
             "sphere",
             "bay",
             "shuttlebay",
@@ -136,6 +195,7 @@ impl World {
             "rock1",
             "rock2"
         );
+        meshes.insert("quad", Mesh::quad(d));
         let mut img =
             image::load_from_memory(include_bytes!("../../../web/assets/ship-hull-tex.jpg"))
                 .unwrap()
@@ -269,7 +329,7 @@ impl World {
                     },
                 })
             };
-            let transparent = matches!(name, "RING" | "CORONA" | "SKY");
+            let transparent = matches!(name, "RING" | "CORONA" | "SKY" | "VFX_ADD" | "VFX_ALPHA");
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some(name),
                 layout: Some(&pipeline_layout),
@@ -289,7 +349,7 @@ impl World {
                     compilation_options: Default::default(),
                     targets: &[Some(ColorTargetState {
                         format: target,
-                        blend: if matches!(name, "CORONA" | "SKY") {
+                        blend: if matches!(name, "CORONA" | "SKY" | "VFX_ADD") {
                             Some(BlendState {
                                 color: BlendComponent {
                                     src_factor: BlendFactor::One,
@@ -343,6 +403,16 @@ impl World {
                 include_str!("../assets/BAY.FS"),
             ),
             program!("CREW"),
+            pipeline(
+                "VFX_ADD",
+                include_str!("../assets/VFX.VS"),
+                include_str!("../assets/VFX.FS"),
+            ),
+            pipeline(
+                "VFX_ALPHA",
+                include_str!("../assets/VFX.VS"),
+                include_str!("../assets/VFX.FS"),
+            ),
         ];
         Self {
             bay_progress: 1.,
@@ -918,6 +988,391 @@ impl World {
                 zero,
                 color,
                 identity,
+            );
+        }
+
+        // True 3D depth-tested volumetric VFX: engine plumes, damaged ship smoke, and sparks.
+        let mut smoke_puffs: Vec<(f64, Vec3, f64, f64, Vec3)> = Vec::new();
+        let mut add_vfx: Vec<(Vec3, f64, f64, f64, Vec3, Vec3, Vec3)> = Vec::new();
+        let basis_from_dir = |dir: Vec3| -> (Vec3, Vec3, Vec3) {
+            let f = if dir.len() < 0.001 {
+                z.scale(-1.)
+            } else {
+                dir.norm()
+            };
+            let r = if f.y.abs() > 0.95 { x } else { y }.cross(f).norm();
+            (r, f.cross(r), f)
+        };
+        let emit_engines = |out: &mut Vec<(Vec3, f64, f64, f64, Vec3, Vec3, Vec3)>,
+                            mesh_id: &str,
+                            pos: Vec3,
+                            right: Vec3,
+                            up: Vec3,
+                            fwd: Vec3,
+                            back_dir: Vec3,
+                            scale: f64,
+                            thrust: f64,
+                            is_boost: bool,
+                            seed: f64| {
+            if thrust <= 0.03 {
+                return;
+            }
+            let (nozzles, base_col) = ship_engines(mesh_id);
+            let col = if is_boost {
+                Vec3::new(0.58, 0.96, 1.0)
+            } else {
+                base_col
+            };
+            let length = scale * (1.25 + thrust * if is_boost { 5.0 } else { 3.0 });
+            let nozzle_r = scale * if is_boost { 0.19 } else { 0.145 };
+            let alpha = (0.38 + thrust * 0.62).min(1.0);
+            let boost_f = if is_boost { 1.0 } else { 0.0 };
+            for (idx, &(nx, ny, nz)) in nozzles.iter().enumerate() {
+                let origin = pos
+                    .add(right.scale(nx * scale))
+                    .add(up.scale(ny * scale))
+                    .add(fwd.scale(nz * scale));
+                let phase = seed + idx as f64 * 2.13;
+                // Volumetric plasma beam (kind = 0)
+                out.push((
+                    origin,
+                    nozzle_r * 2.4,
+                    phase,
+                    0.,
+                    col,
+                    back_dir.scale(length),
+                    Vec3::new(alpha, boost_f, thrust),
+                ));
+                // Soft radial nozzle glow (kind = 1)
+                out.push((
+                    origin.add(back_dir.scale(nozzle_r * 0.45)),
+                    nozzle_r * 2.5,
+                    phase,
+                    1.,
+                    col,
+                    zero,
+                    Vec3::new(alpha, boost_f, thrust),
+                ));
+            }
+        };
+        let emit_damage = |smoke_out: &mut Vec<(f64, Vec3, f64, f64, Vec3)>,
+                           add_out: &mut Vec<(Vec3, f64, f64, f64, Vec3, Vec3, Vec3)>,
+                           pos: Vec3,
+                           right: Vec3,
+                           up: Vec3,
+                           fwd: Vec3,
+                           drift: Vec3,
+                           scale: f64,
+                           sev: f64,
+                           hit_flash: f64,
+                           seed: f64| {
+            let breach_offsets = [
+                (0.26, 0.14, -0.18),
+                (-0.30, -0.06, 0.10),
+                (0.08, 0.20, -0.42),
+            ];
+            if sev > 0.02 {
+                let smoke_count = (6. + sev * 10.).round() as usize;
+                let step = 1.0 / smoke_count as f64;
+                for i in 0..smoke_count {
+                    let fi = i as f64;
+                    let age = (time * 0.62 + seed * 0.37 + fi * step).fract();
+                    let (ox, oy, oz) = breach_offsets[i % breach_offsets.len()];
+                    let swirl_a = fi * 2.1 + age * 3.8 + seed;
+                    let spread = scale * (0.10 + age * 0.52);
+                    let world = pos
+                        .add(right.scale(ox * scale + swirl_a.cos() * spread))
+                        .add(up.scale(oy * scale + swirl_a.sin() * spread * 0.85))
+                        .add(fwd.scale(oz * scale))
+                        .add(drift.scale(age * scale * 4.6));
+                    let radius = scale * (0.28 + age * 0.92) * (0.78 + sev * 0.48);
+                    let fade = (age / 0.14).min(1.) * (1. - age).powf(1.35) * (0.46 + sev * 0.48);
+                    let ember = if age < 0.30 && sev > 0.36 {
+                        (1. - age / 0.30) * sev
+                    } else {
+                        0.
+                    };
+                    let d = world.sub(eye);
+                    let dist_sq = d.x * d.x + d.y * d.y + d.z * d.z;
+                    smoke_out.push((
+                        dist_sq,
+                        world,
+                        radius,
+                        seed + fi * 1.618,
+                        Vec3::new(fade, age, ember),
+                    ));
+                }
+            }
+            let spark_intensity = sev.max(hit_flash);
+            if spark_intensity > 0.04 {
+                let spark_count = (5. + sev * 10. + hit_flash * 10.).round() as usize;
+                for i in 0..spark_count {
+                    let fi = i as f64;
+                    let age = (time * 2.45 + seed * 1.7 + fi * 0.137).fract();
+                    let prev = (age - 0.075).max(0.);
+                    let (ox, oy, oz) = breach_offsets[(i + 1) % breach_offsets.len()];
+                    let a1 = fi * 3.71 + seed * 5.1;
+                    let a2 = fi * 2.13 + seed * 2.9;
+                    let burst = right
+                        .scale(a1.cos())
+                        .add(up.scale(a1.sin() * a2.cos()))
+                        .add(drift.scale(0.65 + a2.sin().abs() * 1.35))
+                        .norm();
+                    let base = pos
+                        .add(right.scale(ox * scale))
+                        .add(up.scale(oy * scale))
+                        .add(fwd.scale(oz * scale));
+                    let travel = scale * (1.8 + spark_intensity * 1.9);
+                    let p_head = base
+                        .add(burst.scale(age * travel))
+                        .add(drift.scale(age * age * scale * 2.4));
+                    let p_tail = base
+                        .add(burst.scale(prev * travel))
+                        .add(drift.scale(prev * prev * scale * 2.4));
+                    let seg = p_head.sub(p_tail);
+                    if seg.len() <= 0.05 {
+                        continue;
+                    }
+                    let fade = (1. - age).powf(1.2) * (0.60 + spark_intensity * 0.40);
+                    let spark_col = if i % 3 == 0 {
+                        Vec3::new(1.0, 0.88, 0.50)
+                    } else {
+                        Vec3::new(1.0, 0.52, 0.18)
+                    };
+                    add_out.push((
+                        p_tail,
+                        scale * 0.085,
+                        seed + fi,
+                        2.,
+                        spark_col,
+                        seg,
+                        Vec3::new(fade, age, 0.),
+                    ));
+                }
+            }
+        };
+
+        // 1) Player ship (3rd-person orbit camera)
+        if let Some(orbit) = &self.orbit {
+            let id = pilot.ship.spec().id;
+            let scale = match id {
+                "yuk_gemisi" => 16.,
+                "kesif" => 15.5,
+                "madenci" => 14.5,
+                _ => 12.5,
+            };
+            let b = pilot.basis;
+            let (s, c) = orbit.bank.sin_cos();
+            let right = b.right.scale(c).add(b.up.scale(s));
+            let up = b.up.scale(c).sub(b.right.scale(s));
+            let pos = pilot.pos.add(up.scale((time * 2.2).sin() * 0.28));
+            let boost = (sim.input.boost && sim.input.thrust_fwd > 0.)
+                || pilot.autopilot.as_ref().is_some_and(|ap| ap.turbo);
+            let vel_len = pilot.vel.len();
+            let speed_f = (vel_len / 260.).clamp(0., 1.);
+            let thrust = if boost {
+                1.0
+            } else if sim.input.thrust_fwd > 0. || pilot.autopilot.is_some() {
+                speed_f.max(0.45)
+            } else {
+                (speed_f * 0.78).max(0.14)
+            };
+            let back_dir = if vel_len > 15. {
+                b.forward
+                    .scale(-0.55)
+                    .add(pilot.vel.norm().scale(-0.45))
+                    .norm()
+            } else {
+                b.forward.scale(-1.)
+            };
+            emit_engines(
+                &mut add_vfx,
+                id,
+                pos,
+                right,
+                up,
+                b.forward,
+                back_dir,
+                scale,
+                thrust,
+                boost,
+                0.3,
+            );
+            let hull_ratio = (pilot.hull / pilot.ship.max_hull().max(1.)).clamp(0., 1.);
+            let sev = ((0.72 - hull_ratio) / 0.72).clamp(0., 1.);
+            let flash = pilot.damage_flash.clamp(0., 1.);
+            if sev > 0.02 || flash > 0.05 {
+                emit_damage(
+                    &mut smoke_puffs,
+                    &mut add_vfx,
+                    pos,
+                    right,
+                    up,
+                    b.forward,
+                    back_dir,
+                    scale,
+                    sev,
+                    flash,
+                    0.7,
+                );
+            }
+        }
+
+        // 2) NPC convoys
+        for (i, n) in sim
+            .economy
+            .npcs
+            .iter()
+            .filter(|n| n.system_id == sys.id)
+            .enumerate()
+        {
+            if n.pos.dist(eye) > 14000. {
+                continue;
+            }
+            let (mesh_id, scale) = match n.ship_id.as_str() {
+                "madenci" => ("madenci", 18.),
+                "kesif" => ("kesif", 19.5),
+                "mekik" => ("mekik", 16.5),
+                _ => ("yuk_gemisi", 20.),
+            };
+            let (right, up, fwd) = basis_from_dir(n.target_pos.sub(n.pos));
+            emit_engines(
+                &mut add_vfx,
+                mesh_id,
+                n.pos,
+                right,
+                up,
+                fwd,
+                fwd.scale(-1.),
+                scale,
+                0.78,
+                false,
+                10. + i as f64 * 1.9,
+            );
+        }
+
+        // 3) Kragor raiders (crimson engine trails + damage smoke & sparks)
+        for (i, r) in sim
+            .raiders
+            .iter()
+            .filter(|r| r.system_id == sys.id && r.respawn_timer <= 0.)
+            .enumerate()
+        {
+            let dist = r.pos.dist(eye);
+            if dist > 12000. {
+                continue;
+            }
+            let scale = 26. / r.loadout.class.speed();
+            let (right, up, fwd) = basis_from_dir(r.dir);
+            let back = fwd.scale(-1.);
+            emit_engines(
+                &mut add_vfx,
+                "kragor",
+                r.pos,
+                right,
+                up,
+                fwd,
+                back,
+                scale,
+                if r.aggro { 0.95 } else { 0.68 },
+                false,
+                30. + i as f64 * 2.3,
+            );
+            if dist <= 8000. {
+                let hp_ratio = (r.hp / r.max_hp.max(1.)).clamp(0., 1.);
+                let sev = ((0.72 - hp_ratio) / 0.72).clamp(0., 1.);
+                let flash = (r.hit_flash / 0.25).clamp(0., 1.);
+                if sev > 0.02 || flash > 0.05 {
+                    emit_damage(
+                        &mut smoke_puffs,
+                        &mut add_vfx,
+                        r.pos,
+                        right,
+                        up,
+                        fwd,
+                        back,
+                        scale,
+                        sev,
+                        flash,
+                        40. + i as f64 * 3.1,
+                    );
+                }
+            }
+        }
+
+        // 4) Remote players
+        for (i, p) in sim
+            .remote_players
+            .iter()
+            .filter(|p| p.system_id == sys.id && p.docked_station_id.is_none())
+            .enumerate()
+        {
+            if p.pos.dist(eye) > 14000. {
+                continue;
+            }
+            let name = p.ship_name.to_lowercase();
+            let (id, scale) = if ["kervan", "caravan", "yük", "yuk", "freighter"]
+                .iter()
+                .any(|s| name.contains(s))
+            {
+                ("yuk_gemisi", 20.)
+            } else if ["kazıcı", "driller", "madenci", "mining"]
+                .iter()
+                .any(|s| name.contains(s))
+            {
+                ("madenci", 17.5)
+            } else if ["ufuk", "horizon", "keşif", "kesif", "explorer"]
+                .iter()
+                .any(|s| name.contains(s))
+            {
+                ("kesif", 19.)
+            } else {
+                ("mekik", 16.)
+            };
+            let (right, up, fwd) = basis_from_dir(p.dir);
+            emit_engines(
+                &mut add_vfx,
+                id,
+                p.pos,
+                right,
+                up,
+                fwd,
+                fwd.scale(-1.),
+                scale,
+                0.82,
+                false,
+                60. + i as f64 * 2.7,
+            );
+        }
+
+        // Sort alpha-blended volumetric smoke back-to-front so overlapping puffs composite cleanly.
+        smoke_puffs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let smoke_tint = Vec3::new(0.32, 0.35, 0.41);
+        for (_, pos, radius, spin, params) in smoke_puffs {
+            add(
+                9,
+                "quad",
+                pos,
+                radius,
+                spin,
+                3.,
+                sys.sun_dir,
+                smoke_tint,
+                [zero, params, zero],
+            );
+        }
+        // Submit additive engine plumes, nozzle glows, and spark streaks.
+        for (pos, radius, spin, kind, tint, axis, params) in add_vfx {
+            add(
+                8,
+                "quad",
+                pos,
+                radius,
+                spin,
+                kind,
+                sys.sun_dir,
+                tint,
+                [axis, params, zero],
             );
         }
     }

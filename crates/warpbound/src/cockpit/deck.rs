@@ -213,7 +213,6 @@ impl Interface {
                 s,
                 eye,
                 cam,
-                orbit.map(|o| o.bank),
                 if orbit.is_some() { 64. * k } else { 172. * k },
                 self.en,
             );
