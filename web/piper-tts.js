@@ -1,6 +1,6 @@
 // Client-side Piper ONNX Neural TTS + WebAudio Radio DSP for WARPBOUND (TR + EN).
 // Caches ONNX voices in browser OPFS on first use; falls back cleanly to Web Speech API while loading.
-const PIPER_ESM = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.4/+esm";
+const PIPER_ESM = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/+esm";
 const VOICE_TR = "tr_TR-fettah-medium";
 const VOICE_EN = "en_US-lessac-medium";
 
@@ -31,7 +31,11 @@ async function ensurePiper() {
         piperMod = m;
         return m;
       })
-      .catch(() => null);
+      .catch((err) => {
+        console.warn("[Warpbound TTS] Piper ESM load failed:", err);
+        piperInitPromise = null;
+        return null;
+      });
   }
   return piperInitPromise;
 }
@@ -46,11 +50,14 @@ function ensureVoice(en) {
     try {
       const stored = await m.stored();
       if (!Array.isArray(stored) || !stored.includes(voiceId)) {
+        console.info(`[Warpbound TTS] Downloading Piper voice ${voiceId}...`);
         await m.download(voiceId);
       }
       readyVoices.add(voiceId);
+      console.info(`[Warpbound TTS] Piper voice ${voiceId} ready.`);
       return true;
-    } catch {
+    } catch (err) {
+      console.warn(`[Warpbound TTS] Piper voice ${voiceId} init failed:`, err);
       return false;
     } finally {
       loadingVoices.delete(voiceId);
@@ -227,9 +234,18 @@ window.warpboundTts = {
         const wav = await m.predict({ text, voiceId });
         if (seq !== speakSeq || !wav) return;
         await playWavWithDsp(wav, role, seq);
-      } catch {
+      } catch (err) {
+        console.warn("[Warpbound TTS] Piper predict failed, using fallback:", err);
         if (seq === speakSeq) speakFallback(text, Boolean(en), role);
       }
     })();
   },
 };
+
+// Preload active language Piper model quietly after page boot so neural voice is ready quickly.
+try {
+  if (localStorage.getItem("warpbound_tts") !== "0") {
+    const isEn = localStorage.getItem("warpbound_lang") === "en";
+    setTimeout(() => ensureVoice(isEn), 1200);
+  }
+} catch {}
