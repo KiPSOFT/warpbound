@@ -131,6 +131,7 @@ impl World {
             "kesif",
             "madenci",
             "kragor",
+            "capsule",
             "rock0",
             "rock1",
             "rock2"
@@ -840,6 +841,31 @@ impl World {
                 ("mekik", 16.)
             };
             ship(id, p.pos, scale, p.dir);
+        }
+        for (i, d) in sim
+            .drops
+            .iter()
+            .filter(|d| d.system == sys.id)
+            .enumerate()
+        {
+            let phase = i as f64 * 1.7;
+            let (s, c) = (time * 1.15 + phase).sin_cos();
+            let (st, ct) = (0.42 + (time * 0.65 + phase).sin() * 0.25).sin_cos();
+            add(
+                2,
+                "capsule",
+                d.pos,
+                12.,
+                0.,
+                0.,
+                sys.sun_dir,
+                zero,
+                [
+                    Vec3::new(c, 0., -s),
+                    Vec3::new(s * st, ct, c * st),
+                    Vec3::new(s * ct, -st, c * ct),
+                ],
+            );
         }
         for (i, a) in sys
             .asteroids
