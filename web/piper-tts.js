@@ -1,6 +1,7 @@
 // Client-side Piper ONNX Neural TTS + WebAudio Radio DSP for WARPBOUND (TR + EN).
 // Caches ONNX voices in browser OPFS on first use; falls back cleanly to Web Speech API while loading.
 const PIPER_ESM = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/+esm";
+const ORT_WASM_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/";
 const VOICE_TR = "tr_TR-fettah-medium";
 const VOICE_EN = "en_US-lessac-medium";
 
@@ -8,6 +9,7 @@ let piperMod = null;
 let piperInitPromise = null;
 const readyVoices = new Set();
 const loadingVoices = new Map();
+const sessions = new Map();
 let audioCtx = null;
 let currentSource = null;
 let speakSeq = 0;
@@ -53,8 +55,19 @@ function ensureVoice(en) {
         console.info(`[Warpbound TTS] Downloading Piper voice ${voiceId}...`);
         await m.download(voiceId);
       }
+      if (!sessions.has(voiceId)) {
+        const session = await m.TtsSession.create({
+          voiceId,
+          wasmPaths: {
+            onnxWasm: ORT_WASM_BASE,
+            piperData: `${m.WASM_BASE}.data`,
+            piperWasm: `${m.WASM_BASE}.wasm`,
+          },
+        });
+        sessions.set(voiceId, session);
+      }
       readyVoices.add(voiceId);
-      console.info(`[Warpbound TTS] Piper voice ${voiceId} ready.`);
+      console.info(`[Warpbound TTS] Piper neural session ${voiceId} ready.`);
       return true;
     } catch (err) {
       console.warn(`[Warpbound TTS] Piper voice ${voiceId} init failed:`, err);
@@ -229,9 +242,12 @@ window.warpboundTts = {
 
     (async () => {
       try {
-        const m = await ensurePiper();
-        if (!m || seq !== speakSeq) return;
-        const wav = await m.predict({ text, voiceId });
+        const session = sessions.get(voiceId);
+        if (!session || seq !== speakSeq) {
+          if (seq === speakSeq) speakFallback(text, Boolean(en), role);
+          return;
+        }
+        const wav = await session.predict(text);
         if (seq !== speakSeq || !wav) return;
         await playWavWithDsp(wav, role, seq);
       } catch (err) {
