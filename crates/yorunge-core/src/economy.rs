@@ -144,6 +144,8 @@ pub struct NpcShip {
     pub commodity: Commodity,
     pub amount: u32,
     pub speed: f64,
+    pub hail_tr: String,
+    pub hail_en: String,
 }
 
 #[derive(Clone, Debug)]
@@ -531,6 +533,8 @@ impl EconomyState {
                         commodity: m.commodity,
                         amount: partial_amt,
                         speed: 240.0,
+                        hail_tr: "Lonca teslimatına gidiyoruz kaptan, iyi uçuşlar!".into(),
+                        hail_en: "Heading out on a guild delivery captain, fly safe!".into(),
                     });
                 }
             }
@@ -583,6 +587,16 @@ impl EconomyState {
                 commodity: t.3,
                 amount: 14,
                 speed: t.4,
+                hail_tr: match i % 3 {
+                    0 => "İkmal konvoyundan selam kaptan, rotamız açık!".into(),
+                    1 => "Asteroit kuşağında cevher damarları bereketli, dikkatli uç.".into(),
+                    _ => "Acil tıbbi kurye geçişte, koridoru açık tut kaptan.".into(),
+                },
+                hail_en: match i % 3 {
+                    0 => "Supply convoy hailing captain, our lane is clear!".into(),
+                    1 => "Rich ore veins in the belt today, fly safe out there.".into(),
+                    _ => "Urgent medical courier passing through, keep the lane clear captain.".into(),
+                },
             });
         }
     }

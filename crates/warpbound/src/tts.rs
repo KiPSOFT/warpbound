@@ -1,7 +1,34 @@
-// Client-side multilingual (TR + EN) Ship Computer TTS.
-// Browser (WASM): Web Speech API (`window.speechSynthesis`).
-// Native: macOS `say`, Windows `System.Speech`, Linux `spd-say` / `espeak-ng` / `espeak`.
+// Client-side multilingual (TR + EN) Neural TTS & Radio Comms Director.
+// Browser (WASM): Piper ONNX (`web/piper-tts.js` + WebAudio Radio DSP) with Web Speech fallback.
+// Native: Local Piper ONNX (`~/.warpbound/voices/`) when present, else OS TTS (macOS/Windows/Linux).
+use std::collections::HashMap;
 use yorunge_core::{flight::FlightStatus, Simulation};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceRole {
+    Computer,
+    Kragor,
+    Npc,
+}
+
+impl VoiceRole {
+    #[cfg(target_arch = "wasm32")]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Computer => "computer",
+            Self::Kragor => "kragor",
+            Self::Npc => "npc",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ActiveComms {
+    pub role: VoiceRole,
+    pub speaker: String,
+    pub text: String,
+    pub until: f64,
+}
 
 #[derive(Default)]
 pub struct Tts {
@@ -22,12 +49,32 @@ pub struct Tts {
     next_hull_warn: f64,
     next_fuel_warn: f64,
     next_hazard_warn: f64,
+    next_hail: f64,
+    hail_cooldowns: HashMap<String, f64>,
+    active_comms: Option<ActiveComms>,
     was_enabled: bool,
+    preloaded_lang: Option<bool>,
 }
 
 impl Tts {
     pub fn silence(&mut self) {
         self.backend.stop();
+        self.active_comms = None;
+    }
+
+    pub fn active_comms(&self, now: f64) -> Option<ActiveComms> {
+        self.active_comms.as_ref().filter(|c| now < c.until).cloned()
+    }
+
+    fn emit(&mut self, role: VoiceRole, speaker: String, text: String, en: bool, now: f64) {
+        let dur = (2.6 + (text.chars().count() as f64) * 0.068).clamp(3.2, 8.5);
+        self.active_comms = Some(ActiveComms {
+            role,
+            speaker,
+            text: text.clone(),
+            until: now + dur,
+        });
+        self.backend.speak(&text, en, role);
     }
 
     pub fn update(&mut self, s: &Simulation, muted: bool, enabled: bool, en: bool) {
@@ -42,6 +89,10 @@ impl Tts {
         let drops = s.drops.len();
         let kills = s.combat_events[2];
         let now = s.time_sec;
+
+        if self.active_comms.as_ref().is_some_and(|c| now >= c.until) {
+            self.active_comms = None;
+        }
 
         if !self.initialized {
             self.initialized = true;
@@ -62,6 +113,7 @@ impl Tts {
         if !active {
             if self.was_enabled {
                 self.backend.stop();
+                self.active_comms = None;
             }
             self.was_enabled = false;
             self.was_docked = docked;
@@ -78,71 +130,84 @@ impl Tts {
         }
         self.was_enabled = true;
 
-        let mut phrase: Option<(&'static str, &'static str, bool)> = None;
+        if self.preloaded_lang != Some(en) {
+            self.preloaded_lang = Some(en);
+            self.backend.preload(en);
+        }
+
+        let mut phrase: Option<(VoiceRole, String, String, bool)> = None;
+        let comp = if en { "Ship Computer" } else { "Gemi Bilgisayarı" };
 
         // 1. Docking / Undocking
         if docked != self.was_docked {
-            phrase = Some(if docked {
-                ("İstasyona yanaşıldı.", "Docking complete.", true)
+            let line = if docked {
+                if en { "Docking complete." } else { "İstasyona yanaşıldı." }
+            } else if en {
+                "Undocked. Flight systems online."
             } else {
-                (
-                    "İstasyondan ayrılındı. Uçuş sistemleri aktif.",
-                    "Undocked. Flight systems online.",
-                    true,
-                )
-            });
+                "İstasyondan ayrılındı. Uçuş sistemleri aktif."
+            };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
         }
         // 2. Warp transitions
         else if self.last_status != Some(status) {
-            phrase = match status {
-                FlightStatus::WarpCharging => Some((
-                    "Warp çekirdeği yükleniyor.",
-                    "Warp core charging.",
-                    true,
-                )),
-                FlightStatus::WarpTransit => Some((
-                    "Warp atlayışı başladı.",
-                    "Warp drive engaged.",
-                    true,
-                )),
-                FlightStatus::WarpArrival => Some((
-                    "Sisteme varıldı.",
-                    "System arrival complete.",
-                    true,
-                )),
+            let line = match status {
+                FlightStatus::WarpCharging => Some(if en {
+                    "Warp core charging."
+                } else {
+                    "Warp çekirdeği yükleniyor."
+                }),
+                FlightStatus::WarpTransit => Some(if en {
+                    "Warp drive engaged."
+                } else {
+                    "Warp atlayışı başladı."
+                }),
+                FlightStatus::WarpArrival => Some(if en {
+                    "System arrival complete."
+                } else {
+                    "Sisteme varıldı."
+                }),
                 _ => None,
             };
+            if let Some(l) = line {
+                phrase = Some((VoiceRole::Computer, comp.into(), l.into(), true));
+            }
         }
         // 3. Combat kill
         else if kills != self.last_kills {
-            phrase = Some(("Hedef imha edildi.", "Target destroyed.", true));
+            let line = if en { "Target destroyed." } else { "Hedef imha edildi." };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
         }
         // 4. Loot pickup
         else if !docked && drops < self.last_drops && cargo_used > self.last_cargo_used {
-            phrase = Some(("Ganimet toplandı.", "Loot collected.", false));
+            let line = if en { "Loot collected." } else { "Ganimet toplandı." };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), false));
         }
         // 5. Shields depleted
         else if !docked && self.last_shield > 1.0 && s.shield <= 0.1 && now >= self.next_shield_warn {
             self.next_shield_warn = now + 12.;
-            phrase = Some(("Kalkanlar düştü!", "Shields depleted!", true));
+            let line = if en { "Shields depleted!" } else { "Kalkanlar düştü!" };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
         }
         // 6. Hull critical
         else if !docked && hull_crit && !self.was_hull_critical && now >= self.next_hull_warn {
             self.next_hull_warn = now + 18.;
-            phrase = Some((
-                "Uyarı! Gövde kritik seviyede.",
-                "Warning! Hull critical.",
-                true,
-            ));
+            let line = if en {
+                "Warning! Hull critical."
+            } else {
+                "Uyarı! Gövde kritik seviyede."
+            };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
         }
         // 7. Fuel critical
         else if !docked && fuel_crit && !self.was_fuel_critical && now >= self.next_fuel_warn {
             self.next_fuel_warn = now + 25.;
-            phrase = Some((
-                "Uyarı! Yakıt kritik seviyede.",
-                "Warning! Fuel critical.",
-                true,
-            ));
+            let line = if en {
+                "Warning! Fuel critical."
+            } else {
+                "Uyarı! Yakıt kritik seviyede."
+            };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
         }
         // 8. Sector hazard entered
         else if !docked
@@ -151,21 +216,65 @@ impl Tts {
             && now >= self.next_hazard_warn
         {
             self.next_hazard_warn = now + 20.;
-            phrase = Some((
-                "Uyarı! Çevresel tehlike bölgesi.",
-                "Warning! Environmental hazard detected.",
-                true,
-            ));
+            let line = if en {
+                "Warning! Environmental hazard detected."
+            } else {
+                "Uyarı! Çevresel tehlike bölgesi."
+            };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
         }
         // 9. Autopilot engaged
         else if !docked && ap && !self.was_autopilot {
-            phrase = Some(("Otopilot devrede.", "Autopilot engaged.", false));
+            let line = if en { "Autopilot engaged." } else { "Otopilot devrede." };
+            phrase = Some((VoiceRole::Computer, comp.into(), line.into(), false));
+        }
+        // 10. Dynamic Universea Kragor & NPC Radio Hails when flying in space
+        else if !docked
+            && !matches!(
+                status,
+                FlightStatus::WarpCharging | FlightStatus::WarpTransit | FlightStatus::WarpArrival
+            )
+            && now >= self.next_hail
+            && self.active_comms.is_none()
+        {
+            // Priority A: nearby Kragor Raider threat hail (within 2,800m)
+            if let Some(enemy) = s.raiders.iter().find(|r| {
+                r.system_id == a.system_id
+                    && r.respawn_timer <= 0.
+                    && r.pos.dist(a.pos) <= 2800.
+                    && self.hail_cooldowns.get(&r.id).copied().unwrap_or(0.) <= now
+            }) {
+                let text = if en { &enemy.hail_en } else { &enemy.hail_tr };
+                if !text.is_empty() {
+                    self.hail_cooldowns.insert(enemy.id.clone(), now + 90.);
+                    self.next_hail = now + 14.;
+                    phrase = Some((
+                        VoiceRole::Kragor,
+                        enemy.name.clone(),
+                        text.clone(),
+                        false,
+                    ));
+                }
+            }
+            // Priority B: nearby NPC Convoy friendly hail (within 2,400m)
+            else if let Some(npc) = s.economy.npcs.iter().find(|n| {
+                n.system_id == a.system_id
+                    && n.pos.dist(a.pos) <= 2400.
+                    && self.hail_cooldowns.get(&n.id).copied().unwrap_or(0.) <= now
+            }) {
+                let text = if en { &npc.hail_en } else { &npc.hail_tr };
+                if !text.is_empty() {
+                    self.hail_cooldowns.insert(npc.id.clone(), now + 120.);
+                    self.next_hail = now + 16.;
+                    phrase = Some((VoiceRole::Npc, npc.name.clone(), text.clone(), false));
+                }
+            }
         }
 
-        if let Some((tr_text, en_text, urgent)) = phrase {
+        if let Some((role, speaker, text, urgent)) = phrase {
             if urgent || now >= self.next_global {
                 self.next_global = now + 1.5;
-                self.backend.speak(if en { en_text } else { tr_text }, en);
+                self.emit(role, speaker, text, en, now);
             }
         }
 
@@ -181,8 +290,27 @@ impl Tts {
         self.last_drops = drops;
     }
 
-    pub fn speak_now(&mut self, tr_text: &str, en_text: &str, en: bool) {
-        self.backend.speak(if en { en_text } else { tr_text }, en);
+    pub fn speak_now(&mut self, tr_text: &str, en_text: &str, en: bool, now: f64) {
+        let speaker = if en { "Ship Computer" } else { "Gemi Bilgisayarı" }.into();
+        let text = if en { en_text } else { tr_text }.into();
+        self.emit(VoiceRole::Computer, speaker, text, en, now);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod js_tts {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_namespace = ["window", "warpboundTts"], js_name = preload, catch)]
+        pub fn preload(en: bool) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "warpboundTts"], js_name = speak, catch)]
+        pub fn speak(text: &str, en: bool, role: &str) -> Result<(), JsValue>;
+
+        #[wasm_bindgen(js_namespace = ["window", "warpboundTts"], js_name = stop, catch)]
+        pub fn stop() -> Result<(), JsValue>;
     }
 }
 
@@ -192,8 +320,15 @@ struct Backend;
 
 #[cfg(target_arch = "wasm32")]
 impl Backend {
-    fn speak(&mut self, text: &str, en: bool) {
-        use wasm_bindgen::JsCast;
+    fn preload(&mut self, en: bool) {
+        let _ = js_tts::preload(en);
+    }
+
+    fn speak(&mut self, text: &str, en: bool, role: VoiceRole) {
+        if js_tts::speak(text, en, role.as_str()).is_ok() {
+            return;
+        }
+        // Direct Web Speech fallback if piper-tts.js bridge is not loaded
         let Some(synth) = web_sys::window().and_then(|w| w.speech_synthesis().ok()) else {
             return;
         };
@@ -201,37 +336,140 @@ impl Backend {
         let Ok(u) = web_sys::SpeechSynthesisUtterance::new_with_text(text) else {
             return;
         };
-        let target = if en { "en" } else { "tr" };
         u.set_lang(if en { "en-US" } else { "tr-TR" });
-        u.set_rate(1.06);
-        u.set_pitch(0.96);
+        match role {
+            VoiceRole::Kragor => {
+                u.set_rate(0.90);
+                u.set_pitch(0.65);
+            }
+            VoiceRole::Npc => {
+                u.set_rate(1.02);
+                u.set_pitch(0.96);
+            }
+            VoiceRole::Computer => {
+                u.set_rate(1.06);
+                u.set_pitch(1.02);
+            }
+        }
         u.set_volume(0.85);
-        let voices = synth.get_voices();
-        let mut fallback: Option<web_sys::SpeechSynthesisVoice> = None;
-        for i in 0..voices.length() {
-            let Ok(v) = voices.get(i).dyn_into::<web_sys::SpeechSynthesisVoice>() else {
-                continue;
-            };
-            let lang = v.lang().to_ascii_lowercase();
-            if lang == if en { "en-us" } else { "tr-tr" } {
-                u.set_voice(Some(&v));
-                fallback = None;
-                break;
-            }
-            if fallback.is_none() && lang.starts_with(target) {
-                fallback = Some(v);
-            }
-        }
-        if let Some(v) = fallback {
-            u.set_voice(Some(&v));
-        }
         synth.speak(&u);
     }
 
     fn stop(&mut self) {
+        if js_tts::stop().is_ok() {
+            return;
+        }
         if let Some(synth) = web_sys::window().and_then(|w| w.speech_synthesis().ok()) {
             synth.cancel();
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn find_local_piper(en: bool) -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let home = std::env::home_dir()?;
+    let model_name = if en {
+        "en_US-lessac-medium.onnx"
+    } else {
+        "tr_TR-fettah-medium.onnx"
+    };
+    let model = home.join(".warpbound").join("voices").join(model_name);
+    if !model.is_file() {
+        return None;
+    }
+    let bin_name = if cfg!(target_os = "windows") { "piper.exe" } else { "piper" };
+    let local_bin = home.join(".warpbound").join("piper").join(bin_name);
+    if local_bin.is_file() {
+        return Some((local_bin, model));
+    }
+    Some((std::path::PathBuf::from(bin_name), model))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_local_piper(text: &str, en: bool, role: VoiceRole) -> Option<std::process::Child> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let (bin, model) = find_local_piper(en)?;
+    let wav = std::env::temp_dir().join(format!("warpbound_tts_{}.wav", std::process::id()));
+    let length_scale = match role {
+        VoiceRole::Kragor => "1.14",
+        VoiceRole::Npc => "1.0",
+        VoiceRole::Computer => "0.94",
+    };
+    let mut piper = Command::new(bin)
+        .arg("--model")
+        .arg(&model)
+        .arg("--length_scale")
+        .arg(length_scale)
+        .arg("--output_file")
+        .arg(&wav)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    if let Some(mut stdin) = piper.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    if !piper.wait().ok()?.success() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let rate = match role {
+            VoiceRole::Kragor => "0.86",
+            VoiceRole::Npc => "1.0",
+            VoiceRole::Computer => "1.04",
+        };
+        Command::new("/usr/bin/afplay")
+            .arg("-r")
+            .arg(rate)
+            .arg(&wav)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "(New-Object Media.SoundPlayer $env:WARPBOUND_TTS_WAV).PlaySync()",
+            ])
+            .env("WARPBOUND_TTS_WAV", wav)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        Command::new("paplay")
+            .arg(&wav)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .or_else(|_| {
+                Command::new("aplay")
+                    .arg("-q")
+                    .arg(&wav)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+            })
+            .ok()
     }
 }
 
@@ -246,6 +484,8 @@ struct Backend {
 
 #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
 impl Backend {
+    fn preload(&mut self, _en: bool) {}
+
     fn probe_voices(&mut self) {
         if self.probed {
             return;
@@ -264,7 +504,6 @@ impl Backend {
             if trimmed.is_empty() {
                 continue;
             }
-            // Format: "Yelda               tr_TR    # Merhaba..."
             let before_hash = trimmed.split('#').next().unwrap_or("").trim_end();
             let Some((raw_name, locale)) = before_hash.rsplit_once(char::is_whitespace) else {
                 continue;
@@ -285,11 +524,20 @@ impl Backend {
         }
     }
 
-    fn speak(&mut self, text: &str, en: bool) {
+    fn speak(&mut self, text: &str, en: bool, role: VoiceRole) {
         self.stop();
+        if let Some(child) = spawn_local_piper(text, en, role) {
+            self.child = Some(child);
+            return;
+        }
         self.probe_voices();
+        let rate = match role {
+            VoiceRole::Kragor => "168",
+            VoiceRole::Npc => "190",
+            VoiceRole::Computer => "202",
+        };
         let mut cmd = std::process::Command::new("/usr/bin/say");
-        cmd.arg("-r").arg("195");
+        cmd.arg("-r").arg(rate);
         if let Some(voice) = if en { &self.en_voice } else { &self.tr_voice } {
             cmd.arg("-v").arg(voice);
         }
@@ -318,18 +566,30 @@ struct Backend {
 
 #[cfg(all(not(target_arch = "wasm32"), target_os = "windows"))]
 impl Backend {
-    fn speak(&mut self, text: &str, en: bool) {
+    fn preload(&mut self, _en: bool) {}
+
+    fn speak(&mut self, text: &str, en: bool, role: VoiceRole) {
         use std::os::windows::process::CommandExt;
         self.stop();
+        if let Some(child) = spawn_local_piper(text, en, role) {
+            self.child = Some(child);
+            return;
+        }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let rate = match role {
+            VoiceRole::Kragor => "-1",
+            VoiceRole::Npc => "0",
+            VoiceRole::Computer => "1",
+        };
         let script = "Add-Type -AssemblyName System.Speech; \
             $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
             try { $s.SelectVoiceByHints(0,0,0,[Globalization.CultureInfo]::GetCultureInfo($env:WARPBOUND_TTS_LANG)) } catch {}; \
-            $s.Rate = 1; $s.Volume = 85; $s.Speak($env:WARPBOUND_TTS_TEXT)";
+            $s.Rate = [int]$env:WARPBOUND_TTS_RATE; $s.Volume = 85; $s.Speak($env:WARPBOUND_TTS_TEXT)";
         self.child = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
             .env("WARPBOUND_TTS_TEXT", text)
             .env("WARPBOUND_TTS_LANG", if en { "en-US" } else { "tr-TR" })
+            .env("WARPBOUND_TTS_RATE", rate)
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -362,9 +622,20 @@ struct Backend {
     not(target_os = "windows")
 ))]
 impl Backend {
-    fn speak(&mut self, text: &str, en: bool) {
+    fn preload(&mut self, _en: bool) {}
+
+    fn speak(&mut self, text: &str, en: bool, role: VoiceRole) {
         self.stop();
+        if let Some(child) = spawn_local_piper(text, en, role) {
+            self.child = Some(child);
+            return;
+        }
         let lang = if en { "en" } else { "tr" };
+        let pitch = match role {
+            VoiceRole::Kragor => "-50",
+            VoiceRole::Npc => "0",
+            VoiceRole::Computer => "10",
+        };
         let try_spawn = |bin: &str, args: &[&str]| {
             std::process::Command::new(bin)
                 .args(args)
@@ -374,7 +645,7 @@ impl Backend {
                 .spawn()
                 .ok()
         };
-        self.child = try_spawn("spd-say", &["-l", lang, "--", text])
+        self.child = try_spawn("spd-say", &["-l", lang, "-p", pitch, "--", text])
             .or_else(|| try_spawn("espeak-ng", &["-v", lang, "--", text]))
             .or_else(|| try_spawn("espeak", &["-v", lang, "--", text]));
     }

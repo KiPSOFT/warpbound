@@ -185,6 +185,8 @@ pub struct RaiderShip {
     pub respawn_timer: f64,
     pub orbit_phase: f64,
     pub aggro: bool,
+    pub hail_tr: String,
+    pub hail_en: String,
 }
 
 #[derive(Clone, Debug)]
@@ -212,6 +214,7 @@ pub struct Simulation {
     pub remote_players: Vec<RemotePlayer>,
     pub raiders: Vec<RaiderShip>,
     pub kragor_zones: Vec<(String, usize, f64, i64)>, // (system_id, count, hp, bounty) decided by Universea
+    pub kragor_hails: BTreeMap<String, (String, String)>,
     pub kragor_zones_from_server: bool,
     pub stars: Vec<StarPoint>,
     pub completed_missions: Vec<(String, i64)>,
@@ -238,6 +241,7 @@ impl Simulation {
             fleets: BTreeMap::new(),
             raiders: Vec::new(),
             kragor_zones: Vec::new(),
+            kragor_hails: BTreeMap::new(),
             kragor_zones_from_server: false,
             stars: generate_starfield(),
             completed_missions: Vec::new(),
@@ -373,6 +377,14 @@ impl Simulation {
             return;
         };
         let loadout = self.fleets.get(sys_id).copied().unwrap_or_default();
+        let (default_hail_tr, default_hail_en) = self
+            .kragor_hails
+            .get(sys_id)
+            .cloned()
+            .unwrap_or_else(|| (
+                "Motorlarını kapat pilot, bu sektör artık Kragor toprağı!".into(),
+                "Cut your engines pilot, this sector belongs to the Kragor!".into(),
+            ));
         if self.raiders.iter().filter(|r| r.system_id == sys_id).count() == count {
             for (i, r) in self.raiders.iter_mut().filter(|r| r.system_id == sys_id).enumerate() {
                 if r.loadout.class != loadout.class {
@@ -383,6 +395,8 @@ impl Simulation {
                 r.max_hp = hp;
                 r.bounty = base_bounty + i as i64 * 50;
                 r.loadout = loadout;
+                r.hail_tr = default_hail_tr.clone();
+                r.hail_en = default_hail_en.clone();
             }
             return;
         }
@@ -437,6 +451,8 @@ impl Simulation {
                 respawn_timer: 0.0,
                 orbit_phase: (i as f64) * 2.1,
                 aggro: false,
+                hail_tr: default_hail_tr.clone(),
+                hail_en: default_hail_en.clone(),
             });
         }
     }
@@ -1824,6 +1840,7 @@ impl Simulation {
         if let Some(kz_arr) = data.get("kragor_zones").and_then(|v| v.as_arr()) {
             self.kragor_zones_from_server = true;
             self.kragor_zones.clear();
+            self.kragor_hails.clear();
             self.fleets.clear();
             for z in kz_arr {
                 if let Some(z_sys) = z.get("system_id").and_then(|v| v.as_str()) {
@@ -1837,7 +1854,10 @@ impl Simulation {
                     };
                     let item = z.get("loot").and_then(|v| v.as_str()).and_then(Commodity::from_id).unwrap_or(Commodity::Cevher);
                     let tons = z.get("tons").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as u32;
+                    let h_tr = z.get("hail_tr").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("Motorlarını kapat pilot, bu sektör artık Kragor toprağı!");
+                    let h_en = z.get("hail_en").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("Cut your engines pilot, this sector belongs to the Kragor!");
                     self.fleets.insert(z_sys.into(), Loadout { class, item, tons });
+                    self.kragor_hails.insert(z_sys.to_string(), (h_tr.to_string(), h_en.to_string()));
                     self.kragor_zones.push((z_sys.to_string(), cnt, hp, bounty));
                 }
             }
@@ -2144,6 +2164,8 @@ impl Simulation {
                         "mekik" => ("Kırlangıç M-1 (NPC)", 275.0),
                         _ => ("Kervan Y-4 (NPC)", 215.0),
                     };
+                    let hail_tr = c.get("hail_tr").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("Selam kaptan, rotamız açık. İyi uçuşlar!");
+                    let hail_en = c.get("hail_en").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or("Greetings captain, our lane is clear. Safe travels!");
                     self.economy.npcs.push(economy::NpcShip {
                         id: cid.to_string(),
                         name: cname.to_string(),
@@ -2157,6 +2179,8 @@ impl Simulation {
                         commodity: comm,
                         amount,
                         speed,
+                        hail_tr: hail_tr.to_string(),
+                        hail_en: hail_en.to_string(),
                     });
                 }
             }
@@ -3603,6 +3627,8 @@ mod tests {
             respawn_timer: 0.0,
             orbit_phase: 0.0,
             aggro: false,
+            hail_tr: String::new(),
+            hail_en: String::new(),
         });
         sim.pilot.locked_raider_id = Some("test_kragor".into());
         assert!(

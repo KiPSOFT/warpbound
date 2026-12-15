@@ -64,6 +64,7 @@ struct Interface {
     music_off: bool,
     tts_off: bool,
     tts_ping: Option<(&'static str, &'static str)>,
+    comms: Option<crate::tts::ActiveComms>,
     action_width: f32,
     tab: usize,
     ships: std::collections::HashMap<&'static str, TextureHandle>,
@@ -171,6 +172,9 @@ impl Cockpit {
     }
     pub fn take_tts_ping(&mut self) -> Option<(&'static str, &'static str)> {
         self.ui.tts_ping.take()
+    }
+    pub fn set_active_comms(&mut self, comms: Option<crate::tts::ActiveComms>) {
+        self.ui.comms = comms;
     }
     pub fn menu(&self) -> bool {
         self.ui.menu
@@ -317,6 +321,7 @@ impl Interface {
             music_off: false,
             tts_off: storage::read(storage::TTS).as_deref() == Some("0"),
             tts_ping: None,
+            comms: None,
             action_width: 0.,
             tab: 0,
             ships: std::collections::HashMap::from([
@@ -751,6 +756,77 @@ impl Interface {
                         );
                     });
                 });
+        }
+        if !self.menu {
+            if let Some(c) = &self.comms {
+                if s.time_sec < c.until {
+                    use crate::tts::VoiceRole;
+                    let (accent, tag) = match c.role {
+                        VoiceRole::Kragor => (
+                            RED,
+                            tr(en, "KRAGOR TELSİZİ", "KRAGOR COMMS"),
+                        ),
+                        VoiceRole::Npc => (
+                            GOLD,
+                            tr(en, "KONVOY TELSİZİ", "CONVOY COMMS"),
+                        ),
+                        VoiceRole::Computer => (
+                            CYAN,
+                            tr(en, "GEMİ BİLGİSAYARI", "SHIP COMPUTER"),
+                        ),
+                    };
+                    Area::new("incoming-comms".into())
+                        .order(Order::Foreground)
+                        .interactable(false)
+                        .anchor(Align2::LEFT_TOP, [14., 56.])
+                        .show(ctx, |ui| {
+                            Frame::NONE
+                                .fill(Color32::from_rgba_unmultiplied(8, 15, 28, 224))
+                                .stroke(Stroke::new(1.2_f32, accent.gamma_multiply(0.85)))
+                                .corner_radius(8.)
+                                .inner_margin(Margin::symmetric(11, 8))
+                                .show(ui, |ui| {
+                                    ui.set_max_width(rect.width().min(330.) - 28.);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.;
+                                        // Animated 7-bar radio waveform
+                                        let (wave_rect, _) = ui.allocate_exact_size(
+                                            vec2(28., 14.),
+                                            Sense::hover(),
+                                        );
+                                        let wp = ui.painter();
+                                        let wt = s.time_sec as f32;
+                                        for i in 0..7 {
+                                            let fi = i as f32;
+                                            let h = (0.28
+                                                + 0.72
+                                                    * ((wt * 11. + fi * 1.35).sin() * 0.5 + 0.5))
+                                                * 12.;
+                                            let x = wave_rect.left() + fi * 4. + 1.5;
+                                            let cy = wave_rect.center().y;
+                                            wp.line_segment(
+                                                [pos2(x, cy - h * 0.5), pos2(x, cy + h * 0.5)],
+                                                Stroke::new(2.2_f32, accent),
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new(format!("{tag} · {}", c.speaker))
+                                                .size(10.5)
+                                                .strong()
+                                                .color(accent),
+                                        );
+                                    });
+                                    ui.add_space(3.);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&c.text).size(12.).color(WHITE),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                        });
+                }
+            }
         }
         let data = &self.snapshot;
         let bottom = rect.bottom() - height;

@@ -502,11 +502,14 @@ impl ApplicationHandler for App {
                 );
                 if let Some((tr_text, en_text)) = r.cockpit.take_tts_ping() {
                     if !muted && r.cockpit.tts() {
-                        self.tts.speak_now(tr_text, en_text, r.cockpit.en());
+                        self.tts
+                            .speak_now(tr_text, en_text, r.cockpit.en(), self.sim.time_sec);
                     }
                 }
                 self.tts
                     .update(&self.sim, muted, r.cockpit.tts(), r.cockpit.en());
+                r.cockpit
+                    .set_active_comms(self.tts.active_comms(self.sim.time_sec));
                 match r.draw(&mut self.sim, self.mouse.hover()) {
                     Ok(()) if self.smoke_test => {
                         eprintln!("First frame presented");

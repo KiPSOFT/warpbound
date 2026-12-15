@@ -1568,7 +1568,9 @@ Kurallar:
       "bounty": 450,
       "class": "scout", "loot": "tibbi", "tons": 1,
       "next_target_system_id": "hedef_sistem_id",
-      "label": "Kısa filo adı/durumu"
+      "label": "Kısa filo adı/durumu",
+      "hail_tr": "Kragor korsanından pilota 1 kısa tehdit/telsiz repliği (en fazla 12 kelime)",
+      "hail_en": "1 short Kragor raider radio threat to the pilot (max 12 words)"
     }
   ],
   "npc_convoys": [
@@ -1577,7 +1579,9 @@ Kurallar:
       "ship_id": "yuk_gemisi|madenci|kesif|mekik",
       "system_id": "merkez|kusak|sinir|...",
       "commodity": "cevher|metal|gida|teknoloji|yakit_hucresi|tibbi",
-      "amount": 18
+      "amount": 18,
+      "hail_tr": "Konvoy kaptanından pilota 1 kısa dostane telsiz repliği (en fazla 12 kelime)",
+      "hail_en": "1 short friendly convoy captain radio hail to the pilot (max 12 words)"
     }
   ],
   "intel_notice": "Filolar sektör değiştirdiyse 1 kısa Türkçe cümlelik radar istihbaratı (değişmediyse boş bırak)",
@@ -1607,6 +1611,8 @@ Kurallar:
         bounty: Math.max(280, Math.min(700, Math.round(Number(z.bounty) || 440))),
         next_target_system_id: world.allSystems[nextSid] && nextSid !== "merkez" ? nextSid : null,
         label: String(z.label || "Kragor Akıncı Filosu").slice(0, 64),
+        hail_tr: String(z.hail_tr || "Motorlarını kapat pilot, bu sektör artık Kragor toprağı!").slice(0, 140),
+        hail_en: String(z.hail_en || "Cut your engines pilot, this sector belongs to the Kragor!").slice(0, 140),
         expires_unix: now + 3600,
       });
       if (nextZones.length >= 3) break;
@@ -1619,10 +1625,10 @@ Kurallar:
     const s1 = nonMerkezIds[idx];
     const s2 = nonMerkezIds[(idx + 1) % nonMerkezIds.length];
     nextZones = [
-      { ...fleetLoadout(prevZones.find(z => z.system_id === s1) || {class:"scout", loot:"metal"}), system_id: s1, count: 2, hp: 100, bounty: 420, next_target_system_id: s2, label: "Kragor Akıncı Devriyesi", expires_unix: now + 3600 },
+      { ...fleetLoadout(prevZones.find(z => z.system_id === s1) || {class:"scout", loot:"metal"}), system_id: s1, count: 2, hp: 100, bounty: 420, next_target_system_id: s2, label: "Kragor Akıncı Devriyesi", hail_tr: "Kargonu bırak ya da kalkanlarınla vedalaş pilot!", hail_en: "Drop your cargo or say goodbye to your shields, pilot!", expires_unix: now + 3600 },
     ];
     if (s2 !== s1) {
-      nextZones.push({ ...fleetLoadout(prevZones.find(z => z.system_id === s2) || {class:"raider", loot:"yakit_hucresi"}), system_id: s2, count: 2, hp: 115, bounty: 480, next_target_system_id: nonMerkezIds[(idx + 2) % nonMerkezIds.length], label: "Kragor Öncü Filosu", expires_unix: now + 3600 });
+      nextZones.push({ ...fleetLoadout(prevZones.find(z => z.system_id === s2) || {class:"raider", loot:"yakit_hucresi"}), system_id: s2, count: 2, hp: 115, bounty: 480, next_target_system_id: nonMerkezIds[(idx + 2) % nonMerkezIds.length], label: "Kragor Öncü Filosu", hail_tr: "Kragor öncü filosu menzilde. Kaçacak yerin yok!", hail_en: "Kragor vanguard in range. Nowhere to run!", expires_unix: now + 3600 });
     }
   }
 
@@ -1643,6 +1649,8 @@ Kurallar:
         system_id: sid,
         commodity: comm,
         amount: Math.max(6, Math.min(40, Math.round(Number(c?.amount) || 16))),
+        hail_tr: String(c?.hail_tr || "Selam kaptan, rotamız açık. İyi uçuşlar!").slice(0, 140),
+        hail_en: String(c?.hail_en || "Greetings captain, our lane is clear. Safe travels!").slice(0, 140),
         expires_unix: now + 3600,
       });
     }
@@ -1655,10 +1663,10 @@ Kurallar:
       "kusak",
     ])].filter((sid) => world.allSystems[sid]);
     const templates = [
-      { name: "Lonca İkmal Konvoyu", ship_id: "yuk_gemisi", commodity: "yakit_hucresi", amount: 22 },
-      { name: "Sektör Maden Taşıyıcısı", ship_id: "madenci", commodity: "cevher", amount: 18 },
-      { name: "Hızlı Tıbbi Kurye", ship_id: "mekik", commodity: "tibbi", amount: 10 },
-      { name: "Sınır Keşif Eskortu", ship_id: "kesif", commodity: "teknoloji", amount: 12 },
+      { name: "Lonca İkmal Konvoyu", ship_id: "yuk_gemisi", commodity: "yakit_hucresi", amount: 22, hail_tr: "İkmal konvoyundan selam kaptan, yakıt hücreleri yolda!", hail_en: "Supply convoy hailing, captain. Fuel cells are on the way!" },
+      { name: "Sektör Maden Taşıyıcısı", ship_id: "madenci", commodity: "cevher", amount: 18, hail_tr: "Kuşakta cevher damarları bereketli, dikkatli uç kaptan.", hail_en: "Rich ore veins in the belt today, fly safe captain." },
+      { name: "Hızlı Tıbbi Kurye", ship_id: "mekik", commodity: "tibbi", amount: 10, hail_tr: "Acil tıbbi kargo taşıyoruz, koridoru açık tut kaptan.", hail_en: "Carrying urgent medical supplies, keep the lane clear captain." },
+      { name: "Sınır Keşif Eskortu", ship_id: "kesif", commodity: "teknoloji", amount: 12, hail_tr: "Sınır sensörleri temiz görünüyor, iyi yolculuklar pilot.", hail_en: "Frontier sensors look clear, safe journey pilot." },
     ];
     for (let i = 0; i < activeSysIds.length && nextConvoys.length < 6; i++) {
       const sid = activeSysIds[i];
@@ -1670,6 +1678,8 @@ Kurallar:
         system_id: sid,
         commodity: t.commodity,
         amount: t.amount,
+        hail_tr: t.hail_tr,
+        hail_en: t.hail_en,
         expires_unix: now + 3600,
       });
     }
