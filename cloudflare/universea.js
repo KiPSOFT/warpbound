@@ -1724,36 +1724,39 @@ Kurallar:
       .bind("kragor", intel ? `⚔️ ${intel}` : fallbackIntel, intelEn ? `⚔️ ${intelEn}` : fallbackIntelEn, now).run().catch(() => {});
   }
 
-  let radioMsg = null;
-  const pickKragor = nextZones.length > 0 && (nextSig !== prevSig || nextConvoys.length === 0 || Math.floor(now / 300) % 2 === 0);
-  if (pickKragor) {
-    const z = nextZones[0];
-    if (z && (z.hail_tr || z.hail_en)) {
+  const activeSysSet = new Set([
+    ...activePilots.map((p) => p.system_id),
+    ...activeGuests.map((g) => g.system_id),
+  ].filter(Boolean));
+  const preferKragor = nextSig !== prevSig || Math.floor(now / 300) % 2 === 0;
+  for (const sid of activeSysSet) {
+    const z = nextZones.find((zone) => zone.system_id === sid);
+    const c = nextConvoys.find((conv) => conv.system_id === sid);
+    let radioMsg = null;
+    if (z && (preferKragor || !c) && (z.hail_tr || z.hail_en)) {
       radioMsg = {
         pilot_name: z.label || "Kragor Akıncı Filosu",
         ship_name: "__kragor__",
         text: `${z.hail_tr || z.hail_en}  |  EN: ${z.hail_en || z.hail_tr}`,
       };
-    }
-  } else if (nextConvoys.length > 0) {
-    const c = nextConvoys[0];
-    if (c && (c.hail_tr || c.hail_en)) {
+    } else if (c && (c.hail_tr || c.hail_en)) {
       radioMsg = {
         pilot_name: c.name || "Lonca Konvoyu",
         ship_name: "__npc__",
         text: `${c.hail_tr || c.hail_en}  |  EN: ${c.hail_en || c.hail_tr}`,
       };
     }
-  }
-  if (radioMsg) {
+    if (!radioMsg) continue;
+    const chanId = `__system__:${sid}`;
     const latest = await db
-      .prepare("SELECT pilot_name, text FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 1")
+      .prepare("SELECT pilot_name, text FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 1")
+      .bind(chanId)
       .first()
       .catch(() => null);
     if (!latest || latest.pilot_name !== radioMsg.pilot_name || latest.text !== radioMsg.text) {
       await db
-        .prepare("INSERT INTO station_chat (station_id, pilot_name, ship_name, text, ts_unix) VALUES ('__galaxy__', ?1, ?2, ?3, ?4)")
-        .bind(radioMsg.pilot_name, radioMsg.ship_name, radioMsg.text, now)
+        .prepare("INSERT INTO station_chat (station_id, pilot_name, ship_name, text, ts_unix) VALUES (?1, ?2, ?3, ?4, ?5)")
+        .bind(chanId, radioMsg.pilot_name, radioMsg.ship_name, radioMsg.text, now)
         .run()
         .catch(() => {});
     }

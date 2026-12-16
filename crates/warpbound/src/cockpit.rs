@@ -159,6 +159,9 @@ impl Cockpit {
     pub fn on_resume(&mut self) {
         self.ui.net.force_resync();
     }
+    pub fn background_tick(&mut self, s: &mut Simulation) {
+        self.ui.tick_network(s);
+    }
     pub fn enable_touch(&mut self) {
         self.ui.touch_ui = true;
     }
@@ -190,9 +193,10 @@ impl Cockpit {
     }
     pub fn record_local_hails(
         &mut self,
+        current_system_id: &str,
         hails: Vec<(crate::tts::VoiceRole, String, String, String)>,
     ) {
-        self.ui.net.record_local_hails(hails);
+        self.ui.net.record_local_hails(current_system_id, hails);
     }
     pub fn take_incoming_voice(
         &mut self,
@@ -450,6 +454,27 @@ impl Interface {
             self.menu = false;
         }
     }
+    fn tick_network(&mut self, s: &mut Simulation) {
+        if !self.net.initialized && self.net.persistent {
+            self.net.boot(s);
+            self.docked = s.pilot.docked_station_id.is_some();
+        }
+        if let Some(result) = self.net.tick(s) {
+            self.refresh = 0.;
+            let msg = match result {
+                Ok(v) => v.as_str().map(str::to_owned),
+                Err(e) => Some(e),
+            };
+            if let Some(msg) = msg {
+                self.toast = if self.en {
+                    english::message(&msg)
+                } else {
+                    msg
+                };
+                self.until = s.time_sec + 4.;
+            }
+        }
+    }
     fn show(
         &mut self,
         ctx: &Context,
@@ -458,22 +483,8 @@ impl Interface {
         hover: (f64, f64),
     ) {
         let en = self.en;
-        if !self.net.initialized && self.net.persistent {
-            self.net.boot(s);
-            self.docked = s.pilot.docked_station_id.is_some();
-        }
         let was_online = self.net.online();
-        if let Some(result) = self.net.tick(s) {
-            self.refresh = 0.;
-            let msg = match result {
-                Ok(v) => v.as_str().map(str::to_owned),
-                Err(e) => Some(e),
-            };
-            if let Some(msg) = msg {
-                self.toast = if en { english::message(&msg) } else { msg };
-                self.until = s.time_sec + 4.;
-            }
-        }
+        self.tick_network(s);
         let rect = ctx.screen_rect();
         let docked = s.pilot.docked_station_id.is_some();
         let pilot = &s.pilot;

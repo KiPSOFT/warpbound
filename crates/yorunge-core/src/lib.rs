@@ -195,7 +195,11 @@ pub struct RemotePlayer {
     pub ship_name: String,
     pub system_id: String,
     pub pos: Vec3,
+    pub target_pos: Vec3,
+    pub last_server_pos: Vec3,
+    pub vel: Vec3,
     pub dir: Vec3,
+    pub last_sync_sec: f64,
     pub docked_station_id: Option<String>,
 }
 
@@ -273,6 +277,18 @@ impl Simulation {
         // Tick background economy & NPC freighters
         self.economy.step(&self.universe, dt);
         self.economy.ensure_ambient_convoys(&self.universe, &self.pilot.system_id);
+
+        // Smoothly extrapolate & blend undocked remote players between server polls
+        for rp in &mut self.remote_players {
+            if rp.docked_station_id.is_some() {
+                continue;
+            }
+            if self.time_sec - rp.last_sync_sec <= 3.5 {
+                rp.target_pos = rp.target_pos.add(rp.vel.scale(dt));
+            }
+            let alpha = 1.0 - (-dt * 6.5).exp();
+            rp.pos = rp.pos.add(rp.target_pos.sub(rp.pos).scale(alpha));
+        }
 
         // Tick player active mission timers & apply timeout penalty when expired
         let mut expired_missions = Vec::new();
@@ -1998,7 +2014,7 @@ impl Simulation {
                 && !sys_changed
                 && server_ap_stage == "cruising"
                 && incoming_pos
-                    .map(|sp| self.pilot.pos.dist(sp) > 18000.0)
+                    .map(|sp| self.pilot.pos.dist(sp) > 2500.0)
                     .unwrap_or(false);
             if force_pose
                 || sys_changed
@@ -2227,10 +2243,27 @@ impl Simulation {
         }
 
         if let Some(rp_arr) = data.get("remote_players").and_then(|v| v.as_arr()) {
-            let prev: std::collections::HashMap<String, (Vec3, Vec3)> = self
+            let parse_vec3 = |val: Option<&json::Json>| -> Option<Vec3> {
+                let a = val.and_then(|v| v.as_arr())?;
+                if a.len() == 3 {
+                    Some(Vec3::new(
+                        a[0].as_f64().unwrap_or(0.0),
+                        a[1].as_f64().unwrap_or(0.0),
+                        a[2].as_f64().unwrap_or(0.0),
+                    ))
+                } else {
+                    None
+                }
+            };
+            let prev: std::collections::HashMap<String, (String, Vec3, Vec3, Vec3, f64)> = self
                 .remote_players
                 .iter()
-                .map(|r| (r.pilot_name.clone(), (r.pos, r.dir)))
+                .map(|r| {
+                    (
+                        r.pilot_name.clone(),
+                        (r.system_id.clone(), r.pos, r.last_server_pos, r.dir, r.last_sync_sec),
+                    )
+                })
                 .collect();
             self.remote_players.clear();
             for rp in rp_arr {
@@ -2238,37 +2271,73 @@ impl Simulation {
                 if name.is_empty() || name == self.pilot.pilot_name {
                     continue;
                 }
-                let pos_arr = rp.get("pos").and_then(|v| v.as_arr());
-                let pos = if let Some(a) = pos_arr {
-                    if a.len() == 3 {
-                        Vec3::new(
-                            a[0].as_f64().unwrap_or(0.0),
-                            a[1].as_f64().unwrap_or(0.0),
-                            a[2].as_f64().unwrap_or(0.0),
-                        )
-                    } else {
-                        Vec3::ZERO
+                let sys_id = rp.get("system_id").and_then(|v| v.as_str()).unwrap_or("merkez");
+                let docked_station_id = rp
+                    .get("docked_station_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                let incoming_pos = parse_vec3(rp.get("pos")).unwrap_or(Vec3::ZERO);
+                let server_vel = parse_vec3(rp.get("vel"));
+                let server_dir = parse_vec3(rp.get("dir"))
+                    .filter(|d| d.len() > 1e-4)
+                    .map(|d| d.norm());
+                let (pos, target_pos, vel, dir) = match prev.get(name) {
+                    Some((old_sys, old_rendered_pos, old_server_pos, old_dir, old_sync_sec))
+                        if old_sys == sys_id && incoming_pos.dist(*old_rendered_pos) < 8000.0 =>
+                    {
+                        let server_delta = incoming_pos.sub(*old_server_pos);
+                        let vel = if docked_station_id.is_some() {
+                            Vec3::ZERO
+                        } else if let Some(sv) = server_vel.filter(|v| v.len() > 1e-3) {
+                            sv
+                        } else if server_delta.len() <= 0.5 {
+                            Vec3::ZERO
+                        } else {
+                            let dt_sync = (self.time_sec - *old_sync_sec).clamp(0.5, 6.0);
+                            let est = server_delta.scale(1.0 / dt_sync);
+                            let spd = est.len();
+                            if spd > 1200.0 {
+                                est.scale(1200.0 / spd)
+                            } else {
+                                est
+                            }
+                        };
+                        let dir = if let Some(sd) = server_dir {
+                            sd
+                        } else if server_delta.len() > 2.0 {
+                            server_delta.norm()
+                        } else {
+                            *old_dir
+                        };
+                        (*old_rendered_pos, incoming_pos, vel, dir)
                     }
-                } else {
-                    Vec3::ZERO
-                };
-                let dir = if let Some((old_pos, old_dir)) = prev.get(name) {
-                    let delta = pos.sub(*old_pos);
-                    if delta.len() > 2.0 {
-                        delta.norm()
-                    } else {
-                        *old_dir
+                    _ => {
+                        let vel = if docked_station_id.is_some() {
+                            Vec3::ZERO
+                        } else {
+                            server_vel.unwrap_or(Vec3::ZERO)
+                        };
+                        let dir = server_dir.unwrap_or_else(|| {
+                            if vel.len() > 1.0 {
+                                vel.norm()
+                            } else {
+                                Vec3::new(0.0, 0.0, 1.0)
+                            }
+                        });
+                        (incoming_pos, incoming_pos, vel, dir)
                     }
-                } else {
-                    Vec3::new(0.0, 0.0, 1.0)
                 };
                 self.remote_players.push(RemotePlayer {
                     pilot_name: name.into(),
                     ship_name: rp.get("ship_name").and_then(|v| v.as_str()).unwrap_or("Mekik").into(),
-                    system_id: rp.get("system_id").and_then(|v| v.as_str()).unwrap_or("merkez").into(),
+                    system_id: sys_id.into(),
                     pos,
+                    target_pos,
+                    last_server_pos: incoming_pos,
+                    vel,
                     dir,
-                    docked_station_id: rp.get("docked_station_id").and_then(|v| v.as_str()).map(str::to_string),
+                    last_sync_sec: self.time_sec,
+                    docked_station_id,
                 });
             }
         }
@@ -3641,5 +3710,36 @@ mod tests {
             sim.fire_weapon().is_ok(),
             "Player should be able to shoot when line of sight is clear"
         );
+    }
+
+    #[test]
+    fn remote_player_stops_without_ping_pong_or_flip() {
+        let mut sim = Simulation::new();
+        sim.handle_command_json(
+            r#"{"cmd":"sync_from_server","remote_players":[{"pilot_name":"Peer","ship_name":"Mekik","system_id":"merkez","pos":[0,0,0]}]}"#,
+        );
+        for _ in 0..40 {
+            sim.step(0.05);
+        }
+        sim.handle_command_json(
+            r#"{"cmd":"sync_from_server","remote_players":[{"pilot_name":"Peer","ship_name":"Mekik","system_id":"merkez","pos":[200,0,0]}]}"#,
+        );
+        for _ in 0..40 {
+            sim.step(0.05);
+        }
+        sim.handle_command_json(
+            r#"{"cmd":"sync_from_server","remote_players":[{"pilot_name":"Peer","ship_name":"Mekik","system_id":"merkez","pos":[200,0,0]}]}"#,
+        );
+        assert_eq!(sim.remote_players[0].vel, Vec3::ZERO);
+        assert!(sim.remote_players[0].dir.x > 0.9);
+        for _ in 0..40 {
+            sim.step(0.05);
+        }
+        assert!(
+            sim.remote_players[0].pos.dist(Vec3::new(200.0, 0.0, 0.0)) < 1.0,
+            "Remote player should converge cleanly to (200, 0, 0), got {:?}",
+            sim.remote_players[0].pos
+        );
+        assert!(sim.remote_players[0].dir.x > 0.9);
     }
 }

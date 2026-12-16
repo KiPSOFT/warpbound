@@ -11,6 +11,7 @@ import {
 } from "./universea.js";
 
 const APP_VERSION = "0.2.1";
+const PRESENCE_TTL_SEC = 180;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -372,6 +373,52 @@ async function savePilot(db, p, create = false) {
   ).run();
 }
 
+function projectRemotePilotPose(op, dynWorld, now) {
+  let sysId = op.system_id;
+  let docked = op.docked_station_id || null;
+  let pos = [op.pos_x, op.pos_y, op.pos_z];
+  let vel = [0, 0, 0];
+  let dir = null;
+  const oap = parseJsonSafe(op.autopilot_json, null);
+  if (oap) {
+    if (now >= (oap.arrive_unix || 0)) {
+      sysId = oap.target_system_id || sysId;
+      if (oap.target_station_id && dynWorld.allStations[oap.target_station_id]) {
+        const st = dynWorld.allStations[oap.target_station_id];
+        sysId = st.system_id;
+        docked = st.id;
+        pos = [...st.pos];
+      } else if (oap.target_body_id && dynWorld.allBodies[oap.target_body_id]) {
+        const tb = dynWorld.allBodies[oap.target_body_id];
+        pos = Array.isArray(oap.target_pos) && oap.target_pos.length === 3
+          ? [...oap.target_pos]
+          : [tb.pos[0], tb.pos[1], tb.pos[2] - (tb.radius + 950)];
+        docked = null;
+      } else {
+        pos = Array.isArray(oap.target_pos) && oap.target_pos.length === 3
+          ? [...oap.target_pos]
+          : [0, 45, 450];
+        docked = null;
+      }
+    } else if (oap.stage_code === "cruising" && Array.isArray(oap.start_pos) && Array.isArray(oap.target_pos)) {
+      const dur = Math.max(1, (oap.arrive_unix || now) - (oap.start_unix || now));
+      const frac = Math.max(0, Math.min(1, (now - (oap.start_unix || now)) / dur));
+      const dx = oap.target_pos[0] - oap.start_pos[0];
+      const dy = oap.target_pos[1] - oap.start_pos[1];
+      const dz = oap.target_pos[2] - oap.start_pos[2];
+      pos = [
+        oap.start_pos[0] + dx * frac,
+        oap.start_pos[1] + dy * frac,
+        oap.start_pos[2] + dz * frac,
+      ];
+      vel = [dx / dur, dy / dur, dz / dur];
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1) dir = [dx / len, dy / len, dz / len];
+    }
+  }
+  return { system_id: sysId, docked_station_id: docked, pos, vel, dir };
+}
+
 async function buildSyncPayload(db, p, forcePose = false) {
   const now = nowUnix();
   const caps = shipCaps(p);
@@ -386,12 +433,12 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
-    db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE pilot_name != ?1 AND system_id = ?2").bind(p.pilot_name, p.system_id).all(),
-    db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND last_seen_unix >= ?2").bind(p.system_id, now - 20).all(),
+    db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE pilot_name != ?1 AND (system_id = ?2 OR autopilot_json IS NOT NULL)").bind(p.pilot_name, p.system_id).all(),
+    db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND last_seen_unix >= ?2").bind(p.system_id, now - PRESENCE_TTL_SEC).all(),
     p.docked_station_id
       ? db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(p.docked_station_id).all()
       : Promise.resolve({ results: [] }),
-    db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
+    db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE (station_id = '__galaxy__' AND ship_name NOT IN ('__kragor__', '__npc__')) OR station_id = ?1 ORDER BY id DESC LIMIT 30").bind(`__system__:${p.system_id}`).all().catch(() => ({ results: [] })),
     db.prepare("SELECT id, from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(p.pilot_name).all(),
     db.prepare("SELECT discovery_id as id, name, kind, first_discoverer FROM shared_discoveries").all(),
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
@@ -416,17 +463,19 @@ async function buildSyncPayload(db, p, forcePose = false) {
     dockedPilots.push({ pilot_name: p.pilot_name, ship_name: caps.spec.name });
   }
   for (const op of otherPilotsRes.results || []) {
-    const active = now - (op.last_seen_unix || 0) <= 20 || Boolean(op.autopilot_json);
+    const active = now - (op.last_seen_unix || 0) <= PRESENCE_TTL_SEC || Boolean(op.autopilot_json);
+    const proj = projectRemotePilotPose(op, dynWorld, now);
+    if (proj.system_id !== p.system_id) continue;
     const sp = SHIPS[op.ship_id] || SHIPS.mekik;
-    if (p.docked_station_id && op.docked_station_id === p.docked_station_id) {
+    if (p.docked_station_id && proj.docked_station_id === p.docked_station_id) {
       dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name });
     }
     if (!active) continue;
-    const pos = [op.pos_x, op.pos_y, op.pos_z];
-    const d = dist3(myPos, pos);
+    const d = dist3(myPos, proj.pos);
     remotePlayers.push({
-      pilot_name: op.pilot_name, ship_name: sp.name, system_id: op.system_id,
-      pos, docked_station_id: op.docked_station_id || null, dist_m: Math.round(d),
+      pilot_name: op.pilot_name, ship_name: sp.name, system_id: proj.system_id,
+      pos: proj.pos, vel: proj.vel, dir: proj.dir,
+      docked_station_id: proj.docked_station_id, dist_m: Math.round(d),
       in_sensor_range: d <= caps.spec.sensor_range,
     });
   }
@@ -474,7 +523,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
       ship_id: row.ship_id,
       ship_name: sp.name,
       system_id: row.system_id,
-      online: now - (row.last_seen_unix || 0) <= 60,
+      online: now - (row.last_seen_unix || 0) <= PRESENCE_TTL_SEC,
       rank: computePilotRank(row.credits, 0, scannedCnt),
     };
   });
@@ -738,16 +787,16 @@ export default {
       const docked = body.docked_station_id ? String(body.docked_station_id) : null;
       const pos = Array.isArray(body.pos) && body.pos.length === 3 ? body.pos.map(Number) : [0, 20, 1120];
 
-      await db.prepare("DELETE FROM guests WHERE last_seen_unix < ?1").bind(now - 20).run();
+      await db.prepare("DELETE FROM guests WHERE last_seen_unix < ?1").bind(now - PRESENCE_TTL_SEC).run();
       await db.prepare(
         "INSERT OR REPLACE INTO guests (guest_id, system_id, pos_x, pos_y, pos_z, ship_name, docked_station_id, last_seen_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)"
       ).bind(gid, sysId, pos[0], pos[1], pos[2], shipName, docked, now).run();
 
       const [pilotsRes, guestsRes, stChatRes, galChatRes, dmRes, dynWorld, uniCfg] = await Promise.all([
-        db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE system_id = ?1").bind(sysId).all(),
-        db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - 20).all(),
+        db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE system_id = ?1 OR autopilot_json IS NOT NULL").bind(sysId).all(),
+        db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND guest_id != ?2 AND last_seen_unix >= ?3").bind(sysId, gid, now - PRESENCE_TTL_SEC).all(),
         docked ? db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(docked).all() : Promise.resolve({ results: [] }),
-        db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = '__galaxy__' ORDER BY id DESC LIMIT 30").all().catch(() => ({ results: [] })),
+        db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE (station_id = '__galaxy__' AND ship_name NOT IN ('__kragor__', '__npc__')) OR station_id = ?1 ORDER BY id DESC LIMIT 30").bind(`__system__:${sysId}`).all().catch(() => ({ results: [] })),
         db.prepare("SELECT id, from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(gid).all(),
         loadDynamicUniverse(db, BASE_WORLD),
         getUniverseaConfig(db),
@@ -756,12 +805,17 @@ export default {
       const remotePlayers = [];
       const dockedPilots = [];
       for (const op of pilotsRes.results || []) {
+        const proj = projectRemotePilotPose(op, dynWorld, now);
+        if (proj.system_id !== sysId) continue;
         const sp = SHIPS[op.ship_id] || SHIPS.mekik;
-        if (docked && op.docked_station_id === docked) dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name });
-        if (now - (op.last_seen_unix || 0) > 20 && !op.autopilot_json) continue;
-        const opos = [op.pos_x, op.pos_y, op.pos_z];
-        const d = dist3(pos, opos);
-        remotePlayers.push({ pilot_name: op.pilot_name, ship_name: sp.name, system_id: op.system_id, pos: opos, docked_station_id: op.docked_station_id || null, dist_m: Math.round(d), in_sensor_range: d <= 15000 });
+        if (docked && proj.docked_station_id === docked) dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name });
+        if (now - (op.last_seen_unix || 0) > PRESENCE_TTL_SEC && !op.autopilot_json) continue;
+        const d = dist3(pos, proj.pos);
+        remotePlayers.push({
+          pilot_name: op.pilot_name, ship_name: sp.name, system_id: proj.system_id,
+          pos: proj.pos, vel: proj.vel, dir: proj.dir,
+          docked_station_id: proj.docked_station_id, dist_m: Math.round(d), in_sensor_range: d <= 15000,
+        });
       }
       for (const g of guestsRes.results || []) {
         if (docked && g.docked_station_id === docked) dockedPilots.push({ pilot_name: g.guest_id, ship_name: g.ship_name });
@@ -960,7 +1014,7 @@ export default {
       const tLow = targetRaw.toLowerCase();
       let tInfo = await db.prepare("SELECT pilot_name as name, system_id as sys, pos_x, pos_y, pos_z FROM pilots WHERE lower(pilot_name) = ?1").bind(tLow).first();
       if (!tInfo) {
-        tInfo = await db.prepare("SELECT guest_id as name, system_id as sys, pos_x, pos_y, pos_z FROM guests WHERE lower(guest_id) = ?1 AND last_seen_unix >= ?2").bind(tLow, now - 35).first();
+        tInfo = await db.prepare("SELECT guest_id as name, system_id as sys, pos_x, pos_y, pos_z FROM guests WHERE lower(guest_id) = ?1 AND last_seen_unix >= ?2").bind(tLow, now - PRESENCE_TTL_SEC).first();
       }
       if (!tInfo) return jsonResp({ ok: false, error: "Hedef pilot bulunamadı." }, 404);
       if (tInfo.sys !== sender.sys) return jsonResp({ ok: false, error: "Özel mesaj gönderilemedi: Hedef pilot farklı bir yıldız sisteminde." }, 400);
@@ -1002,9 +1056,10 @@ export default {
 
     if (path === "/api/sync") {
       const isInitial = Boolean(body.initial);
+      const isResuming = Boolean(body.resuming);
       const apJustArrived = Boolean(p._apArrived);
       let posUpdated = false;
-      if (!isInitial && !apJustArrived && !p.docked_station_id && !p.autopilot_json) {
+      if (!isInitial && !isResuming && !apJustArrived && !p.docked_station_id && !p.autopilot_json) {
         if (Array.isArray(body.pos) && body.pos.length === 3) {
           p.pos_x = Number(body.pos[0]) || p.pos_x;
           p.pos_y = Number(body.pos[1]) || p.pos_y;
@@ -1058,7 +1113,7 @@ export default {
         p.exploration_json = JSON.stringify(syncExp);
         await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2").bind(p.exploration_json, p.pilot_name).run();
       }
-      return jsonResp(await buildSyncPayload(db, p, isInitial || apJustArrived));
+      return jsonResp(await buildSyncPayload(db, p, isInitial || isResuming || apJustArrived));
     }
 
     if (path === "/api/action") {

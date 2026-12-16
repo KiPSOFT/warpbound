@@ -1171,8 +1171,12 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
             .max_height(175.)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                let cur_sys = d["system_id"].as_str().unwrap_or_default();
+                let local_matches = |lv: &Value| {
+                    lv["system_id"].as_str().is_none_or(|sid| sid == cur_sys)
+                };
                 let msgs = rows(&n.data["galaxy_chat"]);
-                if msgs.is_empty() && n.local_comms.is_empty() {
+                if msgs.is_empty() && !n.local_comms.iter().any(local_matches) {
                     meta(
                         ui,
                         tr(
@@ -1215,6 +1219,10 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                 let mut local_idx = 0usize;
                 if let Some(first_id) = msgs.first().and_then(|v| v["id"].as_i64()) {
                     while let Some(lv) = n.local_comms.get(local_idx) {
+                        if !local_matches(lv) {
+                            local_idx += 1;
+                            continue;
+                        }
                         let after = lv["after_id"].as_i64().unwrap_or(0);
                         if after == 0 || after < first_id {
                             render_local(ui, lv);
@@ -1262,6 +1270,10 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                     });
                     if let Some(vid) = v["id"].as_i64() {
                         while let Some(lv) = n.local_comms.get(local_idx) {
+                            if !local_matches(lv) {
+                                local_idx += 1;
+                                continue;
+                            }
                             if lv["after_id"].as_i64().unwrap_or(0) <= vid {
                                 render_local(ui, lv);
                                 local_idx += 1;
@@ -1272,7 +1284,9 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                     }
                 }
                 while let Some(lv) = n.local_comms.get(local_idx) {
-                    render_local(ui, lv);
+                    if local_matches(lv) {
+                        render_local(ui, lv);
+                    }
                     local_idx += 1;
                 }
             });

@@ -95,6 +95,7 @@ pub(super) struct Network {
     delivering_in_flight: bool,
     pub local_comms: VecDeque<Value>,
     local_comms_seq: u64,
+    last_galaxy_sys: Option<String>,
     last_galaxy_id: Option<i64>,
     last_station_chat: Option<(String, i64)>,
     last_dm_id: Option<i64>,
@@ -138,6 +139,7 @@ impl Network {
 
     pub fn record_local_hails(
         &mut self,
+        current_system_id: &str,
         hails: Vec<(crate::tts::VoiceRole, String, String, String)>,
     ) {
         let after_id = self.data["galaxy_chat"]
@@ -157,6 +159,7 @@ impl Network {
             if let Some(last) = self.local_comms.back() {
                 if last["pilot_name"].as_str() == Some(&speaker)
                     && last["text_tr"].as_str() == Some(&tr_s)
+                    && last["system_id"].as_str() == Some(current_system_id)
                 {
                     continue;
                 }
@@ -171,6 +174,7 @@ impl Network {
                 "pilot_name": speaker,
                 "text_tr": tr_s,
                 "text_en": en_s,
+                "system_id": current_system_id,
                 "after_id": after_id,
                 "seq": self.local_comms_seq,
             }));
@@ -188,7 +192,10 @@ impl Network {
 
         if let Some(msgs) = self.data["galaxy_chat"].as_array().cloned() {
             let max_id = msgs.iter().filter_map(|v| v["id"].as_i64()).max().unwrap_or(0);
-            if let Some(prev) = self.last_galaxy_id {
+            if self.last_galaxy_sys.as_deref() != Some(s.pilot.system_id.as_str()) {
+                self.last_galaxy_sys = Some(s.pilot.system_id.clone());
+                self.last_galaxy_id = Some(self.last_galaxy_id.unwrap_or(0).max(max_id));
+            } else if let Some(prev) = self.last_galaxy_id {
                 for v in &msgs {
                     let id = v["id"].as_i64().unwrap_or(0);
                     if id <= prev {
@@ -310,11 +317,14 @@ impl Network {
             return;
         }
         self.next = 0.;
-        if self.online() && !self.token.is_empty() {
+        if self.online()
+            && !self.token.is_empty()
+            && !self.pending.as_ref().is_some_and(|(p, _)| *p != "sync")
+        {
             let sid = self.sid();
             self.pending = Some((
                 "sync",
-                request("sync", json!({"token":self.token,"initial":false,"client_session_id":sid})),
+                request("sync", json!({"token":self.token,"initial":false,"resuming":true,"client_session_id":sid})),
             ));
         }
     }
@@ -530,6 +540,7 @@ impl Network {
                 self.token = token.into();
                 self.backup = Some(Box::new(std::mem::replace(s, Simulation::new())));
                 self.data = Value::Null;
+                self.last_galaxy_sys = None;
                 self.last_galaxy_id = None;
                 self.last_station_chat = None;
                 self.last_dm_id = None;

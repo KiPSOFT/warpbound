@@ -265,7 +265,32 @@ struct App {
     last: Instant,
     acc: f64,
     hidden: bool,
+    backgrounded: bool,
     smoke_test: bool,
+}
+impl App {
+    fn background_step(&mut self) {
+        let Some(r) = self.renderer.as_mut() else {
+            return;
+        };
+        let now = Instant::now();
+        let elapsed = (now - self.last).as_secs_f64();
+        if elapsed < 2.0 {
+            return;
+        }
+        self.last = now;
+        self.backgrounded = true;
+        if !r.cockpit.guide_active() {
+            let mut rem = elapsed.min(12.0);
+            while rem > 0.0 {
+                let dt = rem.min(0.05);
+                self.sim.set_input(0., 0., 0., 0., 0.);
+                self.sim.step(dt);
+                rem -= dt;
+            }
+        }
+        r.cockpit.background_tick(&mut self.sim);
+    }
 }
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -418,7 +443,9 @@ impl ApplicationHandler for App {
                 if hidden {
                     self.audio.silence();
                     self.tts.silence();
-                } else if (Instant::now() - self.last).as_secs_f64() > 2.5 {
+                } else if (Instant::now() - self.last).as_secs_f64() > 2.5
+                    || std::mem::take(&mut self.backgrounded)
+                {
                     r.cockpit.on_resume();
                 }
                 self.hidden = hidden;
@@ -428,7 +455,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(true) => {
-                if (Instant::now() - self.last).as_secs_f64() > 2.5 {
+                if (Instant::now() - self.last).as_secs_f64() > 2.5
+                    || std::mem::take(&mut self.backgrounded)
+                {
                     r.cockpit.on_resume();
                 }
             }
@@ -488,7 +517,7 @@ impl ApplicationHandler for App {
                 }
                 let now = Instant::now();
                 let elapsed = (now - self.last).as_secs_f64();
-                if elapsed > 2.5 {
+                if elapsed > 2.5 || std::mem::take(&mut self.backgrounded) {
                     r.cockpit.on_resume();
                 }
                 self.acc += elapsed.min(0.1);
@@ -545,7 +574,7 @@ impl ApplicationHandler for App {
                 self.tts
                     .update(&self.sim, muted, r.cockpit.tts(), r.cockpit.en());
                 r.cockpit
-                    .record_local_hails(self.tts.drain_recorded_hails());
+                    .record_local_hails(&self.sim.pilot.system_id, self.tts.drain_recorded_hails());
                 if muted || !r.cockpit.tts() {
                     r.cockpit.clear_incoming_voice();
                 } else if self.tts.active_comms(self.sim.time_sec).is_none() {
@@ -577,6 +606,27 @@ impl ApplicationHandler for App {
             _ => {}
         }
     }
+    fn user_event(&mut self, _el: &ActiveEventLoop, _: ()) {
+        if (Instant::now() - self.last).as_secs_f64() >= 2.2 {
+            self.background_step();
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let hidden = self.hidden
+            || self
+                .renderer
+                .as_ref()
+                .is_some_and(|r| r.window.is_minimized() == Some(true));
+        if hidden {
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                Instant::now() + std::time::Duration::from_secs(2),
+            ));
+            self.background_step();
+        } else {
+            el.set_control_flow(winit::event_loop::ControlFlow::Wait);
+        }
+    }
 }
 fn main() {
     let mut app = App {
@@ -591,16 +641,20 @@ fn main() {
         last: Instant::now(),
         acc: 0.,
         hidden: false,
+        backgrounded: false,
         smoke_test: !cfg!(target_arch = "wasm32") && std::env::args().any(|a| a == "--smoke-test"),
     };
-    let event_loop = EventLoop::new().unwrap();
+    let event_loop = EventLoop::<()>::with_user_event().build().unwrap();
+    #[cfg(target_arch = "wasm32")]
+    let proxy = event_loop.create_proxy();
     #[cfg(not(target_arch = "wasm32"))]
     event_loop.run_app(&mut app).unwrap();
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {
-        use wasm_bindgen::JsCast;
+        use wasm_bindgen::{closure::Closure, JsCast};
         use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
-        let doc = web_sys::window().unwrap().document().unwrap();
+        let win = web_sys::window().unwrap();
+        let doc = win.document().unwrap();
         let canvas = doc.get_element_by_id("game").unwrap().dyn_into().unwrap();
         #[allow(deprecated)]
         let window = event_loop
@@ -608,6 +662,14 @@ fn main() {
             .unwrap();
         app.renderer = Some(Renderer::new(Arc::new(window), app.sim.stars.len()).await);
         app.last = Instant::now();
+        let interval_cb = Closure::<dyn FnMut()>::new(move || {
+            let _ = proxy.send_event(());
+        });
+        let _ = win.set_interval_with_callback_and_timeout_and_arguments_0(
+            interval_cb.as_ref().unchecked_ref(),
+            3000,
+        );
+        interval_cb.forget();
         if let Some(el) = doc.get_element_by_id("loading") {
             el.remove();
         }
