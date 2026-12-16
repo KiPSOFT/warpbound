@@ -1264,6 +1264,28 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                             ui.label(txt);
                         }
                         _ => {
+                            let sys_id = v["system_id"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| ship.strip_prefix("__sys__:"));
+                            if let Some(sid) = sys_id.filter(|s| !s.is_empty()) {
+                                let sys_tr = v["system_name"]
+                                    .as_str()
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or(sid);
+                                let sys_label = if en {
+                                    v["system_name_en"]
+                                        .as_str()
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| english::name(true, sid, sys_tr))
+                                } else {
+                                    sys_tr
+                                };
+                                ui.colored_label(
+                                    Color32::from_rgb(142, 176, 218),
+                                    format!("[{sys_label}]"),
+                                );
+                            }
                             ui.colored_label(CYAN, pilot);
                             ui.label(raw_text);
                         }

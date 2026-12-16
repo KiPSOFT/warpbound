@@ -455,6 +455,7 @@ impl Interface {
         }
     }
     fn tick_network(&mut self, s: &mut Simulation) {
+        self.net.en = self.en;
         if !self.net.initialized && self.net.persistent {
             self.net.boot(s);
             self.docked = s.pilot.docked_station_id.is_some();

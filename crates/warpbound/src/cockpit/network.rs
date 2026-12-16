@@ -83,6 +83,7 @@ pub(super) struct Network {
     pub initialized: bool,
     pub storage_error: bool,
     pub connected: bool,
+    pub en: bool,
     guest: Option<(String, String)>,
     save_at: f64,
 
@@ -206,8 +207,30 @@ impl Network {
                         continue;
                     }
                     let role = role_for(v["ship_name"].as_str());
+                    let speaker = if role == VoiceRole::Pilot {
+                        let sys_id = v["system_id"]
+                            .as_str()
+                            .filter(|x| !x.is_empty())
+                            .or_else(|| v["ship_name"].as_str().and_then(|s| s.strip_prefix("__sys__:")));
+                        if let Some(sid) = sys_id.filter(|x| !x.is_empty()) {
+                            let sys_tr = v["system_name"].as_str().filter(|x| !x.is_empty()).unwrap_or(sid);
+                            let sys_disp = if self.en {
+                                v["system_name_en"]
+                                    .as_str()
+                                    .filter(|x| !x.is_empty())
+                                    .unwrap_or_else(|| english::name(true, sid, sys_tr))
+                            } else {
+                                sys_tr
+                            };
+                            format!("[{sys_disp}] {sender}")
+                        } else {
+                            sender.to_string()
+                        }
+                    } else {
+                        sender.to_string()
+                    };
                     let (tr_txt, en_txt) = Self::split_bilingual(v["text"].as_str().unwrap_or(""));
-                    self.push_incoming_voice(role, sender.to_string(), tr_txt, en_txt);
+                    self.push_incoming_voice(role, speaker, tr_txt, en_txt);
                 }
                 self.last_galaxy_id = Some(prev.max(max_id));
             } else {
@@ -399,6 +422,7 @@ impl Network {
                     initialized: self.initialized,
                     guest: self.guest.take(),
                     storage_error: self.storage_error,
+                    en: self.en,
                     ..Self::default()
                 };
                 return true;

@@ -419,6 +419,22 @@ function projectRemotePilotPose(op, dynWorld, now) {
   return { system_id: sysId, docked_station_id: docked, pos, vel, dir };
 }
 
+function enrichGalaxyChat(rows, dynWorld) {
+  return (rows || []).slice().reverse().map((row) => {
+    if (typeof row.ship_name === "string" && row.ship_name.startsWith("__sys__:")) {
+      const sid = row.ship_name.slice(8);
+      const sysObj = dynWorld?.allSystems?.[sid];
+      return {
+        ...row,
+        system_id: sid,
+        system_name: sysObj?.name || sid,
+        system_name_en: sysObj?.name_en || "",
+      };
+    }
+    return row;
+  });
+}
+
 async function buildSyncPayload(db, p, forcePose = false) {
   const now = nowUnix();
   const caps = shipCaps(p);
@@ -567,7 +583,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     remote_players: remotePlayers,
     docked_pilots: dockedPilots,
     station_chat: (stChatRes.results || []).reverse(),
-    galaxy_chat: (galChatRes.results || []).reverse(),
+    galaxy_chat: enrichGalaxyChat(galChatRes.results, dynWorld),
     direct_messages: (dmRes.results || []).reverse(),
     pending_system_proposals: pendingSysRes.results || [],
     credits_leaderboard: creditsLeaderboard,
@@ -829,7 +845,7 @@ export default {
         remote_players: remotePlayers,
         docked_pilots: dockedPilots,
         station_chat: (stChatRes.results || []).reverse(),
-        galaxy_chat: (galChatRes.results || []).reverse(),
+        galaxy_chat: enrichGalaxyChat(galChatRes.results, dynWorld),
         direct_messages: (dmRes.results || []).reverse(),
         dynamic_systems: dynWorld.dynamicSystems,
         dynamic_stations: dynWorld.dynamicStations,
@@ -996,7 +1012,7 @@ export default {
 
       if (path === "/api/chat/galaxy") {
         await db.prepare("INSERT INTO station_chat (station_id, pilot_name, ship_name, text, ts_unix) VALUES ('__galaxy__',?1,?2,?3,?4)")
-          .bind(sender.name, sender.ship, text, now).run();
+          .bind(sender.name, `__sys__:${sender.sys}`, text, now).run();
         if (isReg) return jsonResp({ ok: true, sync: await buildSyncPayload(db, sender.row, false) });
         return jsonResp({ ok: true, guest_sent: true });
       }
