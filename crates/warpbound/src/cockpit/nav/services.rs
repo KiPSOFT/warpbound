@@ -103,7 +103,7 @@ pub(super) fn row(
             }
         });
 }
-fn station(d: &Value) -> Option<&Value> {
+pub(super) fn station(d: &Value) -> Option<&Value> {
     rows(&d["systems"])
         .iter()
         .flat_map(|sys| rows(&sys["stations"]))
@@ -157,6 +157,10 @@ pub(super) fn trade(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option<
                 .unwrap_or(tr(en, "Yanaşma gerekli", "Docking required"))
                 .into(),
         );
+        if st.is_some_and(|v| v["under_construction"] == true) {
+            meta(ui, tr(en, "Şantiyede pazar yok. Malzemeleri Görevler sekmesinden teslim edin.", "There is no market at the construction site. Deliver materials in Missions."));
+            return;
+        }
         if st.is_none() {
             meta(
                 ui,
@@ -593,10 +597,29 @@ pub(super) fn shipyard(
     });
     cmd
 }
-pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option<Value> {
+fn service_cost(missing: f64, rate: f64, perk: f64) -> i64 {
+    if missing < 0.5 {
+        return 0;
+    }
+    let cost = (missing * rate).ceil();
+    if perk > 0. {
+        (cost * (1. - perk)).round().max(1.) as i64
+    } else {
+        cost as i64
+    }
+}
+
+pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool, perk: f64) -> Option<Value> {
     let mut cmd = None;
     let a = &s.pilot;
     let st = station(d);
+    if st.is_some_and(|v| v["under_construction"] == true) {
+        card(ui, |ui| {
+            title(ui, tr(en, "İSTASYON İNŞAATI", "STATION CONSTRUCTION"));
+            meta(ui, tr(en, "Yakıt ve tamir hizmetleri istasyon tamamlandığında açılır.", "Fuel and repair services open when construction is complete."));
+        });
+        return None;
+    }
     pair(ui, |ui, side| {
         card(ui, |ui| {
             let fuel = side == 0;
@@ -611,11 +634,15 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option
             } else {
                 4. * d["repair_multiplier"].as_f64().unwrap_or(1.0)
             };
-            let cost = if missing < 0.5 {
-                0
-            } else {
-                (missing * rate).ceil() as i64
-            };
+            let cost = service_cost(missing, rate, perk);
+            if perk > 0. && cost > 0 {
+                meta(ui, format!(
+                    "{} {:.1}% · {}",
+                    tr(en, "Kurucu indirimi", "Founder discount"),
+                    perk * 100.,
+                    money(cost),
+                ));
+            }
             title(
                 ui,
                 if fuel {

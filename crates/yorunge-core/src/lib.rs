@@ -1605,8 +1605,10 @@ impl Simulation {
     }
 
     pub fn repair_hull(&mut self) -> Result<String, String> {
-        if self.pilot.docked_station_id.is_none() {
-            return Err("Gövde tamiri için bir istasyona yanaşmış olmalısınız.".into());
+        let st_id = self.pilot.docked_station_id.as_deref()
+            .ok_or_else(|| "Gövde tamiri için bir istasyona yanaşmış olmalısınız.".to_owned())?;
+        if self.universe.find_station(st_id).is_some_and(|(_, st)| st.under_construction) {
+            return Err("Şantiyede tamir hizmeti verilmiyor.".into());
         }
         let max_hull = self.pilot.ship.max_hull();
         let missing = (max_hull - self.pilot.hull).max(0.0);
@@ -1633,6 +1635,9 @@ impl Simulation {
             .universe
             .find_station(&st_id)
             .ok_or_else(|| "İstasyon bulunamadı.".to_string())?;
+        if st.under_construction {
+            return Err("Şantiyede yakıt ikmali yapılamıyor.".into());
+        }
         let max_fuel = self.pilot.ship.max_fuel();
         let missing = (max_fuel - self.pilot.fuel).max(0.0);
         if missing < 0.5 {
@@ -1724,6 +1729,7 @@ impl Simulation {
                         bodies.push(universe::CelestialBody {
                             id: bid.clone(),
                             name: b.get("name").and_then(|v| v.as_str()).unwrap_or(&bid).to_string(),
+                            name_en: b.get("name_en").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_owned),
                             kind: bkind,
                             planet_type: b.get("planet_type").and_then(|v| v.as_str()).unwrap_or("terran").to_string(),
                             pos,
@@ -1740,47 +1746,11 @@ impl Simulation {
 
                 let mut stations = Vec::new();
                 if let Some(st_arr) = ds.get("stations").and_then(|v| v.as_arr()) {
-                    for st in st_arr {
-                        let st_id = match st.get("id").and_then(|v| v.as_str()) {
-                            Some(s) if !s.is_empty() => s.to_string(),
-                            _ => continue,
-                        };
-                        let st_kind = match st.get("kind").and_then(|v| v.as_str()).unwrap_or("outpost") {
-                            "hub" | "trade_hub" => universe::StationKind::TradeHub,
-                            "refinery" => universe::StationKind::Refinery,
-                            "mining" | "mining_post" => universe::StationKind::MiningPost,
-                            "research" => universe::StationKind::Research,
-                            "shipyard" => universe::StationKind::Shipyard,
-                            _ => universe::StationKind::Outpost,
-                        };
-                        let pos_arr = st.get("pos").and_then(|v| v.as_arr());
-                        let pos = if let Some(a) = pos_arr {
-                            if a.len() == 3 {
-                                Vec3::new(
-                                    a[0].as_f64().unwrap_or(0.0),
-                                    a[1].as_f64().unwrap_or(0.0),
-                                    a[2].as_f64().unwrap_or(2400.0),
-                                )
-                            } else {
-                                Vec3::new(0.0, 0.0, 2400.0)
-                            }
-                        } else {
-                            Vec3::new(0.0, 0.0, 2400.0)
-                        };
-                        self.economy.ensure_station_market(&st_id);
-                        stations.push(universe::Station {
-                            id: st_id.clone(),
-                            name: st.get("name").and_then(|v| v.as_str()).unwrap_or(&st_id).to_string(),
-                            system_id: id.clone(),
-                            kind: st_kind,
-                            pos,
-                            radius: st.get("radius").and_then(|v| v.as_f64()).unwrap_or(220.0),
-                            dock_radius: st.get("dock_r").and_then(|v| v.as_f64()).unwrap_or(580.0),
-                            has_shipyard: st.get("has_shipyard").and_then(|v| v.as_bool()).unwrap_or(false),
-                            has_research: st.get("has_research").and_then(|v| v.as_bool()).unwrap_or(false),
-                            fuel_price_per_unit: st.get("fuel_price").and_then(|v| v.as_f64()).unwrap_or(2.0),
-                            description: st.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                        });
+                    for st in st_arr.iter().filter_map(|st| universe::Station::from_server(st, &id)) {
+                        if !st.under_construction {
+                            self.economy.ensure_station_market(&st.id);
+                        }
+                        stations.push(st);
                     }
                 }
 
@@ -1806,50 +1776,18 @@ impl Simulation {
         }
         if let Some(dst_arr) = data.get("dynamic_stations").and_then(|v| v.as_arr()) {
             for st in dst_arr {
-                let st_id = match st.get("id").and_then(|v| v.as_str()) {
-                    Some(s) if !s.is_empty() => s.to_string(),
-                    _ => continue,
+                let Some(sys_id) = st.get("system_id").and_then(|v| v.as_str()).filter(|id| !id.is_empty()) else {
+                    continue;
                 };
-                let sys_id = match st.get("system_id").and_then(|v| v.as_str()) {
-                    Some(s) if !s.is_empty() => s.to_string(),
-                    _ => continue,
+                let Some(station) = universe::Station::from_server(st, sys_id) else {
+                    continue;
                 };
-                let st_kind = match st.get("kind").and_then(|v| v.as_str()).unwrap_or("outpost") {
-                    "hub" | "trade_hub" => universe::StationKind::TradeHub,
-                    "refinery" => universe::StationKind::Refinery,
-                    "mining" | "mining_post" => universe::StationKind::MiningPost,
-                    "research" => universe::StationKind::Research,
-                    "shipyard" => universe::StationKind::Shipyard,
-                    _ => universe::StationKind::Outpost,
-                };
-                let pos_arr = st.get("pos").and_then(|v| v.as_arr());
-                let pos = if let Some(a) = pos_arr {
-                    if a.len() == 3 {
-                        Vec3::new(
-                            a[0].as_f64().unwrap_or(0.0),
-                            a[1].as_f64().unwrap_or(0.0),
-                            a[2].as_f64().unwrap_or(3200.0),
-                        )
-                    } else {
-                        Vec3::new(2600.0, 120.0, 3800.0)
-                    }
+                if station.under_construction {
+                    self.economy.markets.remove(&station.id);
                 } else {
-                    Vec3::new(2600.0, 120.0, 3800.0)
-                };
-                self.economy.ensure_station_market(&st_id);
-                self.universe.upsert_dynamic_station(universe::Station {
-                    id: st_id.clone(),
-                    name: st.get("name").and_then(|v| v.as_str()).unwrap_or(&st_id).to_string(),
-                    system_id: sys_id,
-                    kind: st_kind,
-                    pos,
-                    radius: st.get("radius").and_then(|v| v.as_f64()).unwrap_or(220.0),
-                    dock_radius: st.get("dock_r").and_then(|v| v.as_f64()).unwrap_or(580.0),
-                    has_shipyard: st.get("has_shipyard").and_then(|v| v.as_bool()).unwrap_or(false),
-                    has_research: st.get("has_research").and_then(|v| v.as_bool()).unwrap_or(false),
-                    fuel_price_per_unit: st.get("fuel_price").and_then(|v| v.as_f64()).unwrap_or(2.0),
-                    description: st.get("description").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-                });
+                    self.economy.ensure_station_market(&station.id);
+                }
+                self.universe.upsert_dynamic_station(station);
             }
         }
 
@@ -3001,9 +2939,10 @@ impl Simulation {
                     0.0
                 };
                 out.push_str(&format!(
-                    "{{\"id\":{},\"name\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"fuel_price\":{:.2},\"has_shipyard\":{},\"has_research\":{},\"desc\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"name_en\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"fuel_price\":{},\"has_shipyard\":{},\"has_research\":{},\"under_construction\":{},\"desc\":{}}}",
                     escape_json(&st.id),
                     escape_json(&st.name),
+                    st.name_en.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
                     st.pos.x,
                     st.pos.y,
                     st.pos.z,
@@ -3011,6 +2950,7 @@ impl Simulation {
                     st.fuel_price_per_unit,
                     if st.has_shipyard { "true" } else { "false" },
                     if st.has_research { "true" } else { "false" },
+                    st.under_construction,
                     escape_json(&st.description),
                 ));
             }
@@ -3032,9 +2972,10 @@ impl Simulation {
                     universe::BodyKind::Anomaly => "anomaly",
                 };
                 out.push_str(&format!(
-                    "{{\"id\":{},\"name\":{},\"kind\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"name_en\":{},\"kind\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
                     escape_json(&b.id),
                     escape_json(&b.name),
+                    b.name_en.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
                     escape_json(bkind),
                     b.pos.x,
                     b.pos.y,
@@ -3506,6 +3447,60 @@ mod tests {
             sim.apply_server_sync(&json::parse_json(&payload).unwrap());
             assert_eq!(sim.universe.system("new_sector").unwrap().sky, expected);
         }
+    }
+
+    #[test]
+    fn frontier_site_can_be_docked_and_updates_in_place() {
+        use universe::StationKind;
+        let mut sim = Simulation::new();
+        let site = r#"{
+            "dynamic_systems":[{"id":"frontier","bodies":[
+                {"id":"frontier_p1","kind":"planet","name":"İsimsiz","name_en":"Uncharted","pos":[0, 0, 90000]}
+            ]}],
+            "dynamic_stations":[{
+                "id":"frontier_station","system_id":"frontier","name":"Şantiye","name_en":"Construction site",
+                "kind":"research","pos":[120, 0, 2450],"dock_r":620,
+                "under_construction":true,"has_shipyard":true,"has_research":true
+            }]
+        }"#;
+        sim.apply_server_sync(&json::parse_json(site).unwrap());
+        let station = sim.universe.find_station("frontier_station").unwrap().1;
+        assert!(station.under_construction);
+        assert_eq!(station.kind, StationKind::Research);
+        assert!(!station.has_shipyard && !station.has_research);
+        assert!(!sim.economy.markets.contains_key("frontier_station"));
+        sim.pilot.system_id = "frontier".into();
+        sim.pilot.pos = station.pos;
+        sim.try_dock_nearby().unwrap();
+        assert_eq!(sim.pilot.docked_station_id.as_deref(), Some("frontier_station"));
+        assert!(sim.refuel().is_err());
+        assert!(sim.repair_hull().is_err());
+
+        // A rename can arrive in a system-only update while the pilot stays docked.
+        let renamed = r#"{"dynamic_systems":[{"id":"frontier","bodies":[
+            {"id":"frontier_p1","kind":"planet","name":"Yeni Dünya","name_en":"Yeni Dünya","pos":[0,0,90000]}
+        ]}]}"#;
+        sim.apply_server_sync(&json::parse_json(renamed).unwrap());
+        let system = sim.universe.system("frontier").unwrap();
+        assert_eq!(system.bodies[0].name, "Yeni Dünya");
+        assert_eq!(system.bodies[0].name_en.as_deref(), Some("Yeni Dünya"));
+        assert_eq!(system.stations.len(), 1);
+        assert!(system.stations[0].under_construction);
+
+        let commissioned = r#"{"dynamic_stations":[{
+            "id":"frontier_station","system_id":"frontier","kind":"research","pos":[120,0,2450],
+            "name":"Araştırma Üssü","name_en":"Research Base","has_research":true,"has_shipyard":true
+        }]}"#;
+        sim.apply_server_sync(&json::parse_json(commissioned).unwrap());
+        let system = sim.universe.system("frontier").unwrap();
+        assert_eq!(system.stations.len(), 1);
+        let station = &system.stations[0];
+        assert!(!station.under_construction);
+        assert!(station.has_shipyard && station.has_research);
+        assert_eq!(station.name_en.as_deref(), Some("Research Base"));
+        assert_eq!(sim.pilot.docked_station_id.as_deref(), Some("frontier_station"));
+        assert!(sim.economy.markets.contains_key("frontier_station"));
+        assert!(sim.refuel().is_ok());
     }
 
     #[test]

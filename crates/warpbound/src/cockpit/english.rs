@@ -30,7 +30,13 @@ pub fn message(text: &str) -> String {
 }
 pub fn translate(d: &mut Value) {
     if let Some(id) = d["system_id"].as_str() {
-        d["system_name"] = name(true, id, "").into();
+        let dynamic_name = d["systems"].as_array()
+            .and_then(|systems| systems.iter().find(|sys| sys["id"] == id))
+            .and_then(|sys| sys["name_en"].as_str())
+            .filter(|s| !s.is_empty());
+        d["system_name"] = dynamic_name
+            .unwrap_or_else(|| name(true, id, d["system_name"].as_str().unwrap_or(id)))
+            .into();
     }
     for key in [
         "systems",
@@ -47,7 +53,9 @@ pub fn translate(d: &mut Value) {
                     v["desc"] = t.into();
                     v["role"] = EN["ships"][&id]["role"].clone();
                 }
-                v["name"] = name(true, &id, v["name"].as_str().unwrap_or_default()).into();
+                v["name"] = v["name_en"].as_str().filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| name(true, &id, v["name"].as_str().unwrap_or_default()))
+                    .into();
                 if key == "systems" {
                     translate(v);
                 }

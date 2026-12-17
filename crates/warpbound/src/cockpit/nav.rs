@@ -1,4 +1,5 @@
 use super::*;
+mod frontier;
 pub(super) mod services;
 use controls::EDGE;
 
@@ -286,7 +287,11 @@ impl Interface {
                 pill(
                     ui,
                     if docked {
-                        tr(en, "LİMANDA", "DOCKED").into()
+                        if services::station(d).is_some_and(|st| st["under_construction"] == true) {
+                            tr(en, "ŞANTİYEDE", "AT CONSTRUCTION SITE").into()
+                        } else {
+                            tr(en, "LİMANDA", "DOCKED").into()
+                        }
                     } else {
                         tr(en, "SERBEST UÇUŞ", "FREE FLIGHT").into()
                     },
@@ -508,13 +513,15 @@ fn tab_contents(
                         continue;
                     }
                     let selected = v["id"] == d["target_id"];
+                    let site = v["under_construction"] == true;
                     services::row(
                         ui,
                         if stars { 98. } else { 149. },
                         |ui| {
-                            ui.label(RichText::new(name_localized(v, en)).size(13.).strong().color(if stars {
+                            let name = name_localized(v, en);
+                            ui.label(RichText::new(name.strip_prefix("🏗️ ").unwrap_or(name)).size(13.).strong().color(if stars {
                                 object_color(v)
-                            } else if selected {
+                            } else if selected || site {
                                 GOLD
                             } else {
                                 WHITE
@@ -534,7 +541,9 @@ fn tab_contents(
                                 format!(
                                     "{:.2} km  {}",
                                     v["dist_m"].as_f64().unwrap_or_default() / 1000.,
-                                    if en {
+                                    if site {
+                                        tr(en, "· Şantiye", "· Construction site")
+                                    } else if en {
                                         ""
                                     } else {
                                         v["desc"].as_str().unwrap_or("")
@@ -639,6 +648,7 @@ fn tab_contents(
                     )
                 })
                 .collect();
+            let project_command = frontier::projects(ui, s, net, en);
             command = services::missions(
                 ui,
                 d,
@@ -648,11 +658,12 @@ fn tab_contents(
                 } else {
                     &s.completed_missions
                 },
-            );
+            ).or(project_command);
         }
         3 => command = services::trade(ui, s, d, en),
         4 => command = services::shipyard(ui, s, d, en, ships),
         5 => {
+            let naming_command = frontier::name_planets(ui, d, net, en);
             command = services::explore(
                 ui,
                 s,
@@ -661,9 +672,9 @@ fn tab_contents(
                 close,
                 &net.data["pending_system_proposals"],
                 net.delivering(),
-            )
+            ).or(naming_command)
         }
-        6 => command = services::refuel(ui, s, d, en),
+        6 => command = services::refuel(ui, s, d, en, frontier::founder_perk(net, s)),
         _ => command = services::comms(ui, d, en, net),
     }
     command

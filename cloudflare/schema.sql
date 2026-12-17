@@ -151,6 +151,32 @@ CREATE TABLE IF NOT EXISTS dynamic_stations (
   created_unix INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS station_projects (
+  id TEXT PRIMARY KEY,
+  system_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  name_en TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL DEFAULT 'outpost',
+  pos_x REAL NOT NULL,
+  pos_y REAL NOT NULL,
+  pos_z REAL NOT NULL,
+  radius REAL NOT NULL DEFAULT 225.0,
+  dock_r REAL NOT NULL DEFAULT 620.0,
+  fuel_price REAL NOT NULL DEFAULT 2.0,
+  has_shipyard INTEGER NOT NULL DEFAULT 0,
+  has_research INTEGER NOT NULL DEFAULT 0,
+  description TEXT NOT NULL DEFAULT '',
+  requirements_json TEXT NOT NULL DEFAULT '{}',
+  delivered_json TEXT NOT NULL DEFAULT '{}',
+  contributions_json TEXT NOT NULL DEFAULT '{}',
+  max_perk_pct REAL NOT NULL DEFAULT 0.25,
+  unit_pay_mult REAL NOT NULL DEFAULT 1.25,
+  status TEXT NOT NULL DEFAULT 'active',
+  founders_json TEXT NOT NULL DEFAULT '[]',
+  created_unix INTEGER NOT NULL DEFAULT 0,
+  completed_unix INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS universea_proposals (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

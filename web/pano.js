@@ -20,6 +20,22 @@
     madenci: "Driller D-3 (Mining Rig)",
     kesif: "Horizon K-7 (Explorer)",
   };
+  const COMMODITY_LABELS = {
+    cevher: { tr: "Ham Cevher", en: "Raw Ore" },
+    metal: { tr: "İşlenmiş Metal", en: "Refined Metal" },
+    gida: { tr: "Gıda Erzakı", en: "Food Rations" },
+    teknoloji: { tr: "Teknoloji Modülü", en: "Tech Module" },
+    yakit_hucresi: { tr: "Yakıt Hücresi", en: "Fuel Cell" },
+    tibbi: { tr: "Tıbbi Malzeme", en: "Medical Supplies" },
+  };
+  const STATION_KIND_LABELS = {
+    hub: { tr: "Ticaret Merkezi", en: "Trade Hub" },
+    refinery: { tr: "Rafineri", en: "Refinery" },
+    research: { tr: "Araştırma", en: "Research" },
+    outpost: { tr: "İleri Karakol", en: "Outpost" },
+    mining: { tr: "Maden İstasyonu", en: "Mining Station" },
+    shipyard: { tr: "Tersane", en: "Shipyard" },
+  };
 
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, (c) => ({
@@ -129,6 +145,11 @@
     $("lb-btn-discoveries").textContent = isEn() ? "🔭 First Explorers" : "🔭 İlk Kaşifler";
     if ($("lb-btn-bounties")) {
       $("lb-btn-bounties").textContent = isEn() ? "⚔️ Kragor Hunters" : "⚔️ Kragor Avcıları";
+    }
+    if ($("station-projects-title")) {
+      $("station-projects-title").textContent = isEn()
+        ? "🏗️ Station Construction & Founder Shares"
+        : "🏗️ İstasyon İnşaatları & Kurucu Ortaklar";
     }
     $("dyn-sys-title").textContent = isEn()
       ? "🪐 Discovered Star Systems (Universea History)"
@@ -316,6 +337,8 @@
       }
     }
 
+    renderStationProjects();
+
     const dynList = $("dyn-systems-list");
     const dynSys = (panoData && panoData.dynamic_systems) || [];
     if (dynSys.length === 0) {
@@ -336,6 +359,74 @@
         `;
       }).join("");
     }
+  }
+
+  function renderStationProjects() {
+    const el = $("station-projects-list");
+    if (!el) return;
+    const projects = (panoData && panoData.station_projects) || [];
+    if (projects.length === 0) {
+      el.innerHTML = `<div class="muted">${isEn()
+        ? "No station construction projects recorded yet. Discover a new frontier system to start the first cooperative build!"
+        : "Henüz istasyon inşaat projesi yok. İlk işbirlikçi istasyon şantiyesini başlatmak için yeni bir sınır sistemi keşfedin!"}</div>`;
+      return;
+    }
+
+    const active = projects.filter((pr) => pr.status === "active");
+    const completed = projects.filter((pr) => pr.status !== "active");
+    const ordered = [...active, ...completed];
+
+    el.innerHTML = ordered.map((pr) => {
+      const isDone = pr.status === "completed";
+      const stName = isEn() ? (pr.name_en || pr.name) : pr.name;
+      const sysName = trSystemName(pr.system_id, isEn() ? (pr.system_name_en || pr.system_name) : pr.system_name);
+      const kindLbl = (STATION_KIND_LABELS[pr.kind] && (isEn() ? STATION_KIND_LABELS[pr.kind].en : STATION_KIND_LABELS[pr.kind].tr)) || pr.kind;
+      const maxPerk = Math.round((Number(pr.max_perk_pct) || 0.25) * 100);
+      const pct = isDone ? 100 : (Number(pr.progress_pct) || 0);
+
+      const reqChips = Object.entries(pr.requirements || {}).map(([cid, need]) => {
+        const have = Math.min(Number(need) || 0, Number((pr.delivered || {})[cid]) || 0);
+        const cLabel = (COMMODITY_LABELS[cid] && (isEn() ? COMMODITY_LABELS[cid].en : COMMODITY_LABELS[cid].tr)) || cid;
+        const satisfied = have >= (Number(need) || 0);
+        return `<span class="chip ${satisfied ? "done" : ""}">${esc(cLabel)}: ${fmtNum(have)}/${fmtNum(need)}t</span>`;
+      }).join("");
+
+      const founders = Array.isArray(pr.founders) ? pr.founders : [];
+      const foundersHtml = founders.length > 0
+        ? founders.map((f) => `<span class="founder-pill">🏛️ ${esc(f.pilot_name)} · %${Number(f.share_pct).toFixed(1)} (${isEn() ? "perk" : "ayrıcalık"} +%${Number(f.perk_pct).toFixed(1)})</span>`).join("")
+        : `<span class="muted" style="font-size:12.5px;">${isEn() ? "No cargo delivered yet — be the first Founder!" : "Henüz malzeme teslim edilmedi — ilk Kurucu Ortak sen ol!"}</span>`;
+
+      const statusBadge = isDone
+        ? `<span class="badge" style="color:var(--green);border-color:rgba(72,187,120,0.45);background:rgba(72,187,120,0.12);">✅ ${isEn() ? "Operational" : "Hizmette"}</span>`
+        : `<span class="badge event">🏗️ ${isEn() ? "Under Construction" : "İnşaat Halinde"} (${pct}%)</span>`;
+
+      const metaRight = isDone && pr.completed_unix
+        ? `${isEn() ? "Completed" : "Tamamlandı"}: ${fmtTime(pr.completed_unix)}`
+        : `${isEn() ? "Max Founder Perk" : "Maks Kurucu Payı"}: +%${maxPerk}`;
+
+      return `
+        <div class="notice-card ${isDone ? "economy" : "event"}">
+          <div class="notice-meta">
+            <div>
+              ${statusBadge}
+              <span class="badge">${esc(sysName)}</span>
+              <span class="badge system">${esc(kindLbl)}</span>
+            </div>
+            <span>${esc(metaRight)}</span>
+          </div>
+          <div class="notice-text">
+            <strong>${esc(stName)}</strong>
+            ${pr.description ? `<span class="muted"> — ${esc(pr.description)}</span>` : ""}
+          </div>
+          ${!isDone ? `
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+            <div style="font-size:12px;color:var(--muted);">${fmtNum(pr.total_delivered)} / ${fmtNum(pr.total_required)} t (${pct}%)</div>
+            <div class="chip-row">${reqChips}</div>
+          ` : ""}
+          <div class="chip-row" style="margin-top:6px;">${foundersHtml}</div>
+        </div>
+      `;
+    }).join("");
   }
 
   async function loadPano() {

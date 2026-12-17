@@ -66,6 +66,40 @@ fn request(path: &'static str, body: Value) -> Receiver<Reply> {
     });
     rx
 }
+#[derive(Clone, Copy)]
+enum FrontierAction {
+    Contribution,
+    Naming,
+}
+
+impl FrontierAction {
+    fn from_body(body: &Value) -> Option<Self> {
+        match body["cmd"].as_str()? {
+            "contribute_station" => Some(Self::Contribution),
+            "name_planet" => Some(Self::Naming),
+            _ => None,
+        }
+    }
+
+    fn success_en(self, sync: &Value) -> &'static str {
+        match self {
+            Self::Contribution => {
+                let site_id = &sync["pilot"]["docked_station_id"];
+                let completed = sync["station_projects"].as_array().is_some_and(|projects| {
+                    projects.iter().any(|p| p["id"] == *site_id && p["status"] == "completed")
+                });
+                if completed {
+                    "Materials delivered. The station is now operational."
+                } else {
+                    "Construction materials delivered."
+                }
+            }
+            Self::Naming => "Planet name registered.",
+        }
+    }
+
+}
+
 #[derive(Default)]
 pub(super) struct Network {
     pub email: String,
@@ -94,6 +128,8 @@ pub(super) struct Network {
     ore: u32,
     scan: Option<String>,
     delivering_in_flight: bool,
+    frontier_in_flight: Option<FrontierAction>,
+    pub planet_names: std::collections::HashMap<String, String>,
     pub local_comms: VecDeque<Value>,
     local_comms_seq: u64,
     last_galaxy_sys: Option<String>,
@@ -381,6 +417,16 @@ impl Network {
                 .iter()
                 .any(|(_, v)| v["cmd"] == "deliver_discoveries")
     }
+    pub fn frontier_busy(&self) -> bool {
+        self.frontier_in_flight.is_some()
+            || self.queue.iter().any(|(_, body)| FrontierAction::from_body(body).is_some())
+    }
+    pub fn can_name_planets(&self) -> bool {
+        self.online()
+            && self.data["exploration"]["namable_bodies"]
+                .as_array()
+                .is_some_and(|bodies| !bodies.is_empty())
+    }
     pub fn route(&mut self, s: &mut Simulation, mut cmd: Value) -> bool {
         let path = match cmd["cmd"].as_str().unwrap_or_default() {
             "login" | "register" => {
@@ -458,9 +504,13 @@ impl Network {
             | "buy_ship"
             | "complete_scan"
             | "deliver_discoveries"
+            | "contribute_station"
+            | "name_planet"
             | "mine_ore"
             | "claim_bounty" => {
-                if cmd["cmd"] == "deliver_discoveries" && self.delivering() {
+                if (cmd["cmd"] == "deliver_discoveries" && self.delivering())
+                    || (FrontierAction::from_body(&cmd).is_some() && self.frontier_busy())
+                {
                     return true;
                 }
                 "action"
@@ -507,12 +557,16 @@ impl Network {
             };
             self.pending = None;
             self.delivering_in_flight = false;
+            let frontier_action = self.frontier_in_flight.take();
             self.next = s.time_sec + 2.0;
             self.connected = reply.is_ok();
             let mut data = match reply {
                 Ok(v) if v["ok"] == true => v,
                 Ok(v) => {
                     let msg = v["error"].as_str().unwrap_or("İşlem başarısız");
+                    if v["conflict"] == true {
+                        self.next = 0.;
+                    }
                     if v["_session_replaced"] == true {
                         self.session_replaced = true;
                         self.queue.clear();
@@ -522,6 +576,11 @@ impl Network {
                         && (v["_unauthorized"] == true || msg.contains("Oturum geçersiz"))
                     {
                         self.route(s, json!({"cmd":"logout"}));
+                    }
+                    if self.en {
+                        if let Some(msg) = v["error_en"].as_str() {
+                            return Some(Err(msg.into()));
+                        }
                     }
                     return Some(Err(msg.into()));
                 }
@@ -615,11 +674,18 @@ impl Network {
                         "completed_missions",
                         "docked_pilots",
                         "pending_system_proposals",
+                        "station_projects",
                     ] {
                         obj.remove(ui_only);
                     }
                 }
+                if let Some(exploration) = update["exploration"].as_object_mut() {
+                    exploration.remove("namable_bodies");
+                }
                 s.handle_command_json(&update.to_string());
+                if let Some(namable) = sync["exploration"]["namable_bodies"].as_array() {
+                    self.planet_names.retain(|id, _| namable.iter().any(|body| body["body_id"] == *id));
+                }
                 // Do not replay an older snapshot while a kill or pickup is queued.
                 if let Some(drops) = sync["kragor_drops"].as_array().filter(|_| {
                     !self.queue.iter().any(|(_, v)| v["drop_id"].is_string())
@@ -648,6 +714,11 @@ impl Network {
                     _ => 0,
                 };
                 self.messages[idx].clear();
+            }
+            if self.en {
+                if let Some(action) = frontier_action {
+                    return Some(Ok(json!(action.success_en(&self.data))));
+                }
             }
             return Some(Ok(data["message"].take()));
         }
@@ -686,6 +757,7 @@ impl Network {
             body["token"] = json!(self.token);
             body["client_session_id"] = json!(self.sid());
             self.delivering_in_flight = body["cmd"] == "deliver_discoveries";
+            self.frontier_in_flight = FrontierAction::from_body(&body);
             self.pending = Some((path, request(path, body)));
         }
         None

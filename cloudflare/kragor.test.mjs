@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "./worker.js";
-import { fleetLoadout } from "./universea.js";
+import { fleetLoadout, computeFoundersList } from "./universea.js";
 
 test("Universea limits unknown classes, goods and quantities", () => {
   assert.deepEqual(fleetLoadout({class:"bad", loot:"unknown", tons:100}),
@@ -47,5 +47,168 @@ test("pickup uses the fleet at destruction, checks range and cannot be repeated"
   assert.equal((await action("collect_loot",pos)).ok,true);
   assert.equal((await action("collect_loot",pos)).ok,false);
   assert.deepEqual(JSON.parse(sql.prepare("SELECT cargo_json FROM pilots").get().cargo_json),[{id:"metal",amount:2}]);
+  sql.close();
+});
+
+test("computeFoundersList enforces strict 0.30 cap and proportional scaling", () => {
+  const soloOverCap = computeFoundersList({ SoloPilot: 120 }, 120, 0.75);
+  assert.equal(soloOverCap.length, 1);
+  assert.equal(soloOverCap[0].share_pct, 100.0);
+  assert.equal(soloOverCap[0].perk_ratio, 0.30);
+  assert.equal(soloOverCap[0].perk_pct, 30.0);
+
+  const multi = computeFoundersList({ Alpha: 60, Beta: 40 }, 100, 0.30);
+  assert.equal(multi.length, 2);
+  assert.equal(multi[0].pilot_name, "Alpha");
+  assert.equal(multi[0].share_pct, 60.0);
+  assert.equal(multi[0].perk_pct, 18.0);
+  assert.ok(multi[0].perk_ratio <= 0.30);
+  assert.equal(multi[1].pilot_name, "Beta");
+  assert.equal(multi[1].share_pct, 40.0);
+  assert.equal(multi[1].perk_pct, 12.0);
+  assert.ok(multi[1].perk_ratio <= 0.30);
+
+  const partial = computeFoundersList({ Alpha: 25 }, 100, 0.25);
+  assert.equal(partial[0].share_pct, 25.0);
+  assert.equal(partial[0].perk_pct, 6.3);
+});
+
+test("station construction, founder perks (<=30%), and planet naming end-to-end", async () => {
+  const sql = new DatabaseSync(":memory:");
+  sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const tokenA = "b".repeat(64);
+  const tokenB = "c".repeat(64);
+
+  sql.prepare(
+    `INSERT INTO dynamic_systems
+     (id, name, subtitle, lore, map_x, map_y, sun_color, parent_system_id, lane_id, distance_ly, discovered_by, discovered_unix, bodies_json, stations_json)
+     VALUES ('test_sys','Test Sistemi','Sub','Lore',30,2,'#ffdca8','karanlik_kusak','karanlik_kusak_test_sys',9.0,'PilotA',1000,?,'[]')`
+  ).run(JSON.stringify([
+    { id: "test_sys_yildizi", name: "Test Yıldızı", kind: "star", planet_type: "star", pos: [0, 0, -28000], radius: 4200, namable: false },
+    { id: "test_sys_p1", name: "TS-1 (İsimsiz Gezegen)", name_en: "TS-1 (Uncharted Planet)", suggested_name: "Aurelia", kind: "planet", planet_type: "terran", pos: [45000, 1200, 75000], radius: 2800, namable: true, named_by: null },
+  ]));
+
+  sql.prepare(
+    `INSERT INTO station_projects
+     (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, unit_pay_mult, status, founders_json, created_unix)
+     VALUES ('test_sys_st1','test_sys','Test Karakolu','Test Outpost','outpost',3000,100,3000,225,620,2.0,1,1,'Desc',?, '{}', '{}', 0.30, 1.25, 'active', '[]', 1000)`
+  ).run(JSON.stringify({ metal: 10, teknoloji: 10 }));
+
+  sql.prepare(
+    `INSERT INTO pilots (pilot_name, token, pass_hash, system_id, pos_x, pos_y, pos_z, credits, fuel, hull, ship_id, docked_station_id, cargo_json, active_missions_json, exploration_json)
+     VALUES ('PilotA', ?, '', 'test_sys', 3000, 100, 3000, 5000, 50, 50, 'yuk_gemisi', 'test_sys_st1', ?, ?, ?)`
+  ).run(
+    tokenA,
+    JSON.stringify([{ id: "metal", amount: 10 }, { id: "teknoloji", amount: 10 }, { id: "gida", amount: 5 }]),
+    JSON.stringify([{ id: "m_perk", title: "Perk Contract", kind: "nakliye", origin_station_id: "test_sys_st1", target_station_id: "test_sys_st1", target_station_name: "Test Karakolu", commodity: "gida", amount: 5, reward: 1000, time_remaining: 900, cargo_provided: false }]),
+    JSON.stringify({ visited_systems: ["merkez", "test_sys"], scanned_bodies: ["test_sys_p1"], charted_routes: [], pending_data: [] })
+  );
+
+  sql.prepare(
+    `INSERT INTO pilots (pilot_name, token, pass_hash, system_id, pos_x, pos_y, pos_z, credits, fuel, hull, ship_id, docked_station_id)
+     VALUES ('PilotB', ?, '', 'test_sys', 3000, 100, 3000, 5000, 50, 50, 'yuk_gemisi', 'test_sys_st1')`
+  ).run(tokenB);
+
+  let beforeRun;
+  const DB = { prepare(query) {
+    const stmt = sql.prepare(query);
+    let args = [];
+    return {
+      bind(...values) {
+        args = [Object.fromEntries(values.map((v, i) => ["?" + (i + 1), v]))];
+        return this;
+      },
+      async first() { return stmt.get(...args); },
+      async all() { return { results: stmt.all(...args) }; },
+      async run() {
+        beforeRun?.(query);
+        return { meta: { changes: Number(stmt.run(...args).changes) } };
+      },
+    };
+  }};
+
+  const send = (tok, body) => worker.fetch(new Request("https://test.invalid/api/action", {
+    method: "POST",
+    body: JSON.stringify({ token: tok, ...body }),
+  }), { DB });
+  const post = async (tok, body) => (await send(tok, body)).json();
+
+  // Services locked while under construction
+  const lockedRefuel = await post(tokenA, { cmd: "refuel" });
+  assert.equal(lockedRefuel.ok, false);
+
+  // A competing project update lands after the worker reads PilotA's delivery requirements.
+  beforeRun = (query) => {
+    if (!query.startsWith("UPDATE station_projects")) return;
+    beforeRun = undefined;
+    sql.prepare("UPDATE station_projects SET delivered_json = ?, contributions_json = ? WHERE id = 'test_sys_st1'")
+      .run('{"metal":2}', '{"PilotB":2}');
+  };
+  const staleDelivery = await send(tokenA, { cmd: "contribute_station", project_id: "test_sys_st1" });
+  assert.equal(staleDelivery.status, 409);
+  assert.equal(sql.prepare("SELECT credits FROM pilots WHERE pilot_name = 'PilotA'").get().credits, 5000);
+  assert.equal(JSON.parse(sql.prepare("SELECT cargo_json FROM pilots WHERE pilot_name = 'PilotA'").get().cargo_json)[0].amount, 10);
+  assert.equal(sql.prepare("SELECT status FROM station_projects").get().status, "active");
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM dynamic_stations").get().n, 0);
+
+  // PilotA tops up the outstanding 8t of metal.
+  const part = await post(tokenA, { cmd: "contribute_station", project_id: "test_sys_st1", commodity_id: "metal" });
+  assert.equal(part.ok, true);
+  assert.equal(part.sync.station_projects[0].status, "active");
+  assert.equal(part.sync.station_projects[0].progress_pct, 50);
+  assert.equal(part.sync.pilot.cargo.find((item) => item.id === "metal").amount, 2);
+
+  // PilotA delivers remaining 10t teknoloji -> completes station!
+  const done = await post(tokenA, { cmd: "contribute_station", project_id: "test_sys_st1" });
+  assert.equal(done.ok, true);
+  assert.equal(done.sync.station_projects[0].status, "completed");
+  assert.equal(done.sync.station_projects[0].founders[0].pilot_name, "PilotA");
+  assert.equal(done.sync.station_projects[0].founders[0].perk_pct, 27.0);
+  assert.equal(done.sync.station_projects[0].founders[1].pilot_name, "PilotB");
+  assert.equal(done.sync.station_projects[0].founders[1].tons, 2);
+
+  // Founder mission bonus for PilotA (+27%).
+  const crBeforeMission = done.sync.pilot.credits;
+  const delivM = await post(tokenA, { cmd: "deliver_mission", id: "m_perk" });
+  assert.equal(delivM.ok, true);
+  assert.equal(delivM.sync.pilot.credits - crBeforeMission, 1270);
+
+  // Both founders receive a proportional fuel and repair discount.
+  const crA0 = delivM.sync.pilot.credits;
+  const refA = await post(tokenA, { cmd: "refuel" });
+  const costA = crA0 - refA.sync.pilot.credits;
+  const refB = await post(tokenB, { cmd: "refuel" });
+  const costB = 5000 - refB.sync.pilot.credits;
+  assert.equal(costA, Math.round(Math.ceil((refA.sync.pilot.fuel - 50) * 2) * 0.73));
+  assert.equal(costB, Math.round(Math.ceil((refB.sync.pilot.fuel - 50) * 2) * 0.97));
+
+  const repA = await post(tokenA, { cmd: "repair_hull" });
+  const repCostA = refA.sync.pilot.credits - repA.sync.pilot.credits;
+  const repB = await post(tokenB, { cmd: "repair_hull" });
+  const repCostB = refB.sync.pilot.credits - repB.sync.pilot.credits;
+  assert.equal(repCostA, Math.round(Math.ceil((repA.sync.pilot.hull - 50) * 4) * 0.73));
+  assert.equal(repCostB, Math.round(Math.ceil((repB.sync.pilot.hull - 50) * 4) * 0.97));
+
+  // Planet naming: namable_bodies visible before naming, gone after naming, duplicate rejected
+  assert.equal(refA.sync.exploration.namable_bodies.length, 1);
+  assert.equal(refA.sync.exploration.namable_bodies[0].body_id, "test_sys_p1");
+  beforeRun = (query) => {
+    if (!query.startsWith("UPDATE dynamic_systems SET bodies_json")) return;
+    beforeRun = undefined;
+    const original = sql.prepare("SELECT bodies_json FROM dynamic_systems WHERE id = 'test_sys'").get();
+    const bodies = JSON.parse(original.bodies_json);
+    bodies[0].description = "Another update";
+    sql.prepare("UPDATE dynamic_systems SET bodies_json = ? WHERE id = 'test_sys'").run(JSON.stringify(bodies));
+  };
+  const naming = { cmd: "name_planet", body_id: "test_sys_p1", custom_name: "Yeni İstanbul" };
+  assert.equal((await send(tokenA, naming)).status, 409);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM shared_discoveries WHERE discovery_id = 'body:test_sys_p1'").get().n, 0);
+  const namedRes = await post(tokenA, naming);
+  assert.equal(namedRes.ok, true);
+  assert.equal(namedRes.sync.exploration.namable_bodies.length, 0);
+  assert.equal(namedRes.sync.dynamic_systems[0].bodies[0].description, "Another update");
+  const dupNamed = await post(tokenA, { cmd: "name_planet", body_id: "test_sys_p1", custom_name: "Başka İsim" });
+  assert.equal(dupNamed.ok, false);
+
   sql.close();
 });

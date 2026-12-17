@@ -597,7 +597,10 @@ impl Interface {
                 .docked_station_id
                 .as_deref()
                 .and_then(|id| s.universe.find_station(id))
-                .map(|(_, st)| english::name(en, &st.id, &st.name))
+                .map(|(_, st)| {
+                    let name = if en { st.name_en.as_deref().unwrap_or(&st.name) } else { &st.name };
+                    english::name(en, &st.id, name)
+                })
                 .unwrap_or_default();
             let stage = if t < 0.47 {
                 tr(en, "HANGAR AÇILIYOR", "BAY OPENING")
@@ -1263,6 +1266,12 @@ impl Interface {
                     }
                     if s.time_sec < self.until {
                         notice(ui, GOLD, self.toast.clone());
+                    }
+                    if self.net.can_name_planets()
+                        && button(ui, tr(en, "Gezegene Ad Ver", "Name a Planet"), "", GOLD).clicked()
+                    {
+                        self.tab = 5;
+                        self.menu = true;
                     }
                     if docked {
                         if button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {

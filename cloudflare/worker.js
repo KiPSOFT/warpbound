@@ -8,6 +8,7 @@ import {
   handleFrontierDiscovery,
   runUniverseaDirectorCycle,
   runUniverseaTacticalTick,
+  computeFoundersList,
 } from "./universea.js";
 
 const APP_VERSION = "0.2.1";
@@ -175,7 +176,107 @@ function jsonResp(obj, status = 200) {
   });
 }
 
+let schemaEnsured = false;
+
+const BLOCKED_NAME_TERMS = [
+  "fuck", "shit", "bitch", "cunt", "nigger", "nigga", "faggot", "retard", "whore", "slut",
+  "amk", "aq", "orospu", "piç", "siktir", "yarrak", "göt", "kahpe", "ibne", "pezevenk",
+];
+
+function validateCustomPlanetName(raw) {
+  const clean = String(raw || "").trim().replace(/\s+/g, " ");
+  if (clean.length < 2 || clean.length > 32) {
+    return { ok: false, error: "Gezegen adı 2 ile 32 karakter arasında olmalıdır.", error_en: "Planet names must be 2–32 characters long." };
+  }
+  if (!/^[A-Za-zÇĞİÖŞÜçğıöşü0-9 '\-]+$/.test(clean)) {
+    return { ok: false, error: "Gezegen adında yalnızca harf, rakam, boşluk, '-' ve \"'\" kullanılabilir.", error_en: "Use only letters, digits, spaces, hyphens and apostrophes." };
+  }
+  const lowerTokens = clean.toLowerCase().split(/[\s'\-]+/);
+  if (lowerTokens.some((tok) => BLOCKED_NAME_TERMS.includes(tok))) {
+    return { ok: false, error: "Lütfen uygunsuz ifadeler içermeyen bir gezegen adı seçin.", error_en: "Choose a planet name without inappropriate language." };
+  }
+  return { ok: true, name: clean };
+}
+
+function formatStationProject(proj, dynWorld) {
+  const req = proj.requirements && typeof proj.requirements === "object" ? proj.requirements : {};
+  const deliv = proj.delivered && typeof proj.delivered === "object" ? proj.delivered : {};
+  const totalRequired = Object.values(req).reduce((a, b) => a + Math.max(0, Number(b) || 0), 0);
+  const totalDelivered = Object.entries(req).reduce((a, [cid, need]) => {
+    return a + Math.min(Math.max(0, Number(need) || 0), Math.max(0, Number(deliv[cid]) || 0));
+  }, 0);
+  const progressPct = totalRequired > 0 ? Math.min(100, Math.round((totalDelivered / totalRequired) * 100)) : 0;
+  const sys = dynWorld?.allSystems?.[proj.system_id];
+  const sysDyn = dynWorld?.dynamicSystems?.find((s) => s.id === proj.system_id);
+  return {
+    id: proj.id,
+    system_id: proj.system_id,
+    system_name: sys?.name || proj.system_id,
+    system_name_en: sysDyn?.name_en || sys?.name_en || sys?.name || proj.system_id,
+    name: proj.name,
+    name_en: proj.name_en || proj.name,
+    kind: proj.kind || "outpost",
+    pos: Array.isArray(proj.pos) ? proj.pos : [Number(proj.pos_x) || 0, Number(proj.pos_y) || 0, Number(proj.pos_z) || 0],
+    has_shipyard: Boolean(proj.has_shipyard),
+    has_research: Boolean(proj.has_research),
+    description: proj.description || "",
+    status: proj.status || "active",
+    requirements: req,
+    delivered: deliv,
+    total_required: totalRequired,
+    total_delivered: totalDelivered,
+    progress_pct: progressPct,
+    max_perk_pct: Math.min(0.30, Math.max(0.05, Number(proj.max_perk_pct) || 0.25)),
+    unit_pay_mult: Number(proj.unit_pay_mult) || 1.25,
+    founders: Array.isArray(proj.founders) ? proj.founders : [],
+    completed_unix: proj.completed_unix || null,
+  };
+}
+
+function getPilotStationPerkRatio(dynWorld, stationId, pilotName) {
+  if (!dynWorld || !stationId || !pilotName) return 0;
+  const st = dynWorld.allStations?.[stationId];
+  let founders = st && !st.under_construction && Array.isArray(st.founders) ? st.founders : null;
+  if (!founders) {
+    const proj = (dynWorld.stationProjects || []).find((pr) => pr.id === stationId && pr.status === "completed");
+    founders = proj && Array.isArray(proj.founders) ? proj.founders : [];
+  }
+  const f = founders.find((x) => x && x.pilot_name === pilotName);
+  if (!f) return 0;
+  return Math.min(0.30, Math.max(0, Number(f.perk_ratio) || 0));
+}
+
 async function ensureSeedData(db) {
+  if (!schemaEnsured) {
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS station_projects (
+        id TEXT PRIMARY KEY,
+        system_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        name_en TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL DEFAULT 'outpost',
+        pos_x REAL NOT NULL,
+        pos_y REAL NOT NULL,
+        pos_z REAL NOT NULL,
+        radius REAL NOT NULL DEFAULT 225.0,
+        dock_r REAL NOT NULL DEFAULT 620.0,
+        fuel_price REAL NOT NULL DEFAULT 2.0,
+        has_shipyard INTEGER NOT NULL DEFAULT 0,
+        has_research INTEGER NOT NULL DEFAULT 0,
+        description TEXT NOT NULL DEFAULT '',
+        requirements_json TEXT NOT NULL DEFAULT '{}',
+        delivered_json TEXT NOT NULL DEFAULT '{}',
+        contributions_json TEXT NOT NULL DEFAULT '{}',
+        max_perk_pct REAL NOT NULL DEFAULT 0.25,
+        unit_pay_mult REAL NOT NULL DEFAULT 1.25,
+        status TEXT NOT NULL DEFAULT 'active',
+        founders_json TEXT NOT NULL DEFAULT '[]',
+        created_unix INTEGER NOT NULL DEFAULT 0,
+        completed_unix INTEGER
+      )`
+    ).run().catch(() => {});
+    schemaEnsured = true;
+  }
   const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();
   if (!mCount || mCount.c === 0) {
     const now = nowUnix();
@@ -313,11 +414,16 @@ async function advancePilotTimers(db, pilotRow) {
         for (const m of missions) {
           if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount) {
             cargo = removeCargo(cargo, m.commodity, m.amount);
-            pilotRow.credits += m.reward;
+            const perk = getPilotStationPerkRatio(dynWorld, m.origin_station_id, pilotRow.pilot_name);
+            const bonus = Math.round(m.reward * perk);
+            const totalReward = m.reward + bonus;
+            pilotRow.credits += totalReward;
             await db.prepare(
               "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
-            ).bind(m.id, pilotRow.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, m.reward, now).run();
-            pilotRow.last_notice = `Görev teslim edildi: ${m.title} (+${m.reward} GPL)!`;
+            ).bind(m.id, pilotRow.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, totalReward, now).run();
+            pilotRow.last_notice = bonus > 0
+              ? `Görev teslim edildi: ${m.title} (+${totalReward} GPL · +${bonus} GPL Kurucu Payı)!`
+              : `Görev teslim edildi: ${m.title} (+${totalReward} GPL)!`;
           } else {
             remainingMissions.push(m);
           }
@@ -465,13 +571,24 @@ async function buildSyncPayload(db, p, forcePose = false) {
   ]);
 
   let market = null;
-  if (p.docked_station_id) {
+  if (p.docked_station_id && !dynWorld.allStations[p.docked_station_id]?.under_construction) {
     const mkRows = await db.prepare("SELECT commodity_id as id, stock FROM markets WHERE station_id = ?1").bind(p.docked_station_id).all();
     market = (mkRows.results || []).map((r) => {
       const mp = marketPrices(r.id, r.stock, uniCfg);
       return { id: r.id, stock: r.stock, buy_price: mp.buy, sell_price: mp.sell };
     });
   }
+
+  const scannedSet = new Set(Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies : []);
+  const namableBodies = Object.values(dynWorld.allBodies || {})
+    .filter((b) => b && b.namable && !b.named_by && scannedSet.has(b.id))
+    .map((b) => ({
+      body_id: b.id,
+      system_id: b.system_id,
+      current_name: b.name,
+      suggested_name: b.suggested_name || "",
+      planet_type: b.planet_type || "planet",
+    }));
 
   const remotePlayers = [];
   const dockedPilots = [];
@@ -590,6 +707,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     warp_lanes: (laneRes.results || []).map((l) => ({ id: l.id, discovered: Boolean(l.discovered), discovered_by: l.discovered_by || null })),
     dynamic_systems: dynWorld.dynamicSystems,
     dynamic_stations: dynWorld.dynamicStations,
+    station_projects: (dynWorld.stationProjects || []).map((pr) => formatStationProject(pr, dynWorld)),
     active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
     active_hazards: uniCfg.active_hazards || [],
     kragor_zones: uniCfg.kragor_zones || [],
@@ -608,6 +726,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
       charted_routes: exp.charted_routes || [],
       pending_data: exp.pending_data || [],
       shared_records: discRes.results || [],
+      namable_bodies: namableBodies,
     },
   };
 }
@@ -756,6 +875,7 @@ export default {
           discovered_unix: s.discovered_unix,
           distance_ly: s.distance_ly,
         })),
+        station_projects: (dynWorld.stationProjects || []).map((pr) => formatStationProject(pr, dynWorld)),
       });
     }
 
@@ -849,6 +969,7 @@ export default {
         direct_messages: (dmRes.results || []).reverse(),
         dynamic_systems: dynWorld.dynamicSystems,
         dynamic_stations: dynWorld.dynamicStations,
+        station_projects: (dynWorld.stationProjects || []).map((pr) => formatStationProject(pr, dynWorld)),
         active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
         active_hazards: uniCfg.active_hazards || [],
         kragor_zones: uniCfg.kragor_zones || [],
@@ -1093,7 +1214,9 @@ export default {
           posUpdated = true;
           if (p.hull <= 0.1) {
             const dynW = await loadDynamicUniverse(db, BASE_WORLD);
-            const st = Object.values(dynW.allStations).find((s) => s.system_id === p.system_id) || dynW.allStations.merkez_limani;
+            const st = Object.values(dynW.allStations).find((s) => s.system_id === p.system_id && !s.under_construction)
+              || Object.values(dynW.allStations).find((s) => s.system_id === p.system_id)
+              || dynW.allStations.merkez_limani;
             const fee = Math.min(1500, Math.max(250, Math.floor((p.credits || 0) * 0.1)));
             p.credits = Math.max(0, (p.credits || 0) - fee);
             p.system_id = st.system_id;
@@ -1165,11 +1288,16 @@ export default {
           for (const m of missions) {
             if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount) {
               cargo = removeCargo(cargo, m.commodity, m.amount);
-              p.credits += m.reward;
+              const perk = getPilotStationPerkRatio(dynWorld, m.origin_station_id, p.pilot_name);
+              const bonus = Math.round(m.reward * perk);
+              const totalReward = m.reward + bonus;
+              p.credits += totalReward;
               await db.prepare(
                 "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
-              ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, m.reward, now).run();
-              msg = `Görev teslim edildi: ${m.title} (+${m.reward} GPL)!`;
+              ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, totalReward, now).run();
+              msg = bonus > 0
+                ? `Görev teslim edildi: ${m.title} (+${totalReward} GPL · +${bonus} GPL Kurucu Payı)!`
+                : `Görev teslim edildi: ${m.title} (+${totalReward} GPL)!`;
             } else {
               remaining.push(m);
             }
@@ -1188,26 +1316,40 @@ export default {
       } else if (cmd === "refuel") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "İstasyona yanaşın." }, 400);
+        if (st.under_construction) {
+          return jsonResp({ ok: false, error: "Bu istasyon henüz inşa halinde! Görevler sekmesinden şantiyeye malzeme teslim edebilirsiniz." }, 400);
+        }
         const missing = Math.max(0, caps.maxFuel - p.fuel);
         if (missing < 0.5) return jsonResp({ ok: true, message: "Yakıt deposu zaten dolu.", sync: await buildSyncPayload(db, p, true) });
-        const cost = Math.ceil(missing * st.fuel_price);
+        let cost = Math.ceil(missing * st.fuel_price);
+        const perk = getPilotStationPerkRatio(dynWorld, st.id, p.pilot_name);
+        if (perk > 0) cost = Math.max(1, Math.round(cost * (1.0 - perk)));
         // Only fuel refuel is allowed to go negative (debt)
         p.credits -= cost;
         p.fuel = caps.maxFuel;
-        msg = `Yakıt dolduruldu (-${cost} GPL).`;
+        msg = perk > 0
+          ? `Yakıt dolduruldu (-${cost} GPL · -%${Math.round(perk * 100)} Kurucu İndirimi).`
+          : `Yakıt dolduruldu (-${cost} GPL).`;
       } else if (cmd === "repair_hull") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "Gövde tamiri için bir istasyona yanaşın." }, 400);
+        if (st.under_construction) {
+          return jsonResp({ ok: false, error: "Bu istasyon henüz inşa halinde! Görevler sekmesinden şantiyeye malzeme teslim edebilirsiniz." }, 400);
+        }
         const uniCfg = await getUniverseaConfig(db);
         const maxHull = caps.spec.base_hull || 100;
         const curHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? p.hull : maxHull;
         const missing = Math.max(0, maxHull - curHull);
         if (missing < 0.5) return jsonResp({ ok: true, message: "Gövde bütünlüğü zaten %100.", sync: await buildSyncPayload(db, p, false) });
-        const cost = Math.ceil(missing * 4.0 * (uniCfg.repair_multiplier || 1.0));
+        let cost = Math.ceil(missing * 4.0 * (uniCfg.repair_multiplier || 1.0));
+        const perk = getPilotStationPerkRatio(dynWorld, st.id, p.pilot_name);
+        if (perk > 0) cost = Math.max(1, Math.round(cost * (1.0 - perk)));
         if (p.credits < cost) return jsonResp({ ok: false, error: `Yetersiz kredi! Tamir için ${cost} GPL gerekiyor.` }, 400);
         p.credits -= cost;
         p.hull = maxHull;
-        msg = `Gövde tamir edildi (+${Math.round(missing)} bütünlük, -${cost} GPL).`;
+        msg = perk > 0
+          ? `Gövde tamir edildi (+${Math.round(missing)} bütünlük, -${cost} GPL · -%${Math.round(perk * 100)} Kurucu İndirimi).`
+          : `Gövde tamir edildi (+${Math.round(missing)} bütünlük, -${cost} GPL).`;
       } else if (cmd === "emergency_refuel") {
         const missing = Math.max(0, caps.maxFuel - p.fuel);
         if (missing < 0.5) return jsonResp({ ok: true, message: "Yakıt deposu zaten dolu.", sync: await buildSyncPayload(db, p, true) });
@@ -1259,15 +1401,23 @@ export default {
         if (p.docked_station_id !== m.target_station_id) return jsonResp({ ok: false, error: "Hedef istasyona yanaşın." }, 400);
         if (cargoQty(cargo, m.commodity) < m.amount) return jsonResp({ ok: false, error: "Yetersiz yük." }, 400);
         cargo = removeCargo(cargo, m.commodity, m.amount);
-        p.credits += m.reward;
+        const perk = getPilotStationPerkRatio(dynWorld, m.origin_station_id, p.pilot_name);
+        const bonus = Math.round(m.reward * perk);
+        const totalReward = m.reward + bonus;
+        p.credits += totalReward;
         missions.splice(idx, 1);
         await db.prepare(
           "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
-        ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, m.reward, now).run();
-        msg = `Görev teslim edildi: ${m.title} (+${m.reward} Kr)!`;
+        ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, totalReward, now).run();
+        msg = bonus > 0
+          ? `Görev teslim edildi: ${m.title} (+${totalReward} GPL · +${bonus} GPL Kurucu Payı)!`
+          : `Görev teslim edildi: ${m.title} (+${totalReward} GPL)!`;
       } else if (cmd === "buy_commodity" || cmd === "sell_commodity") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "İstasyona yanaşın." }, 400);
+        if (st.under_construction) {
+          return jsonResp({ ok: false, error: "Bu istasyon henüz inşa halinde! Görevler sekmesinden şantiyeye malzeme teslim edebilirsiniz." }, 400);
+        }
         const cid = String(body.commodity || "");
         if (!COMMODITIES[cid]) return jsonResp({ ok: false, error: "Geçersiz mal." }, 400);
         const amt = Math.max(1, Number(body.amount) || 1);
@@ -1295,6 +1445,9 @@ export default {
         }
       } else if (cmd === "buy_upgrade") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
+        if (st && st.under_construction) {
+          return jsonResp({ ok: false, error: "Bu istasyon henüz inşa halinde! Görevler sekmesinden şantiyeye malzeme teslim edebilirsiniz." }, 400);
+        }
         if (!st || !st.has_shipyard) return jsonResp({ ok: false, error: "Tersaneli istasyona yanaşın." }, 400);
         const kind = String(body.kind || "");
         const col = kind === "cargo" ? "cargo_level" : kind === "fuel" ? "fuel_level" : kind === "warp" ? "warp_level" : kind === "weapon" ? "weapon_level" : null;
@@ -1376,6 +1529,9 @@ export default {
       } else if (cmd === "buy_ship") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         if (!st) return jsonResp({ ok: false, error: "Gemi satın almak veya değiştirmek için bir istasyona yanaşın." }, 400);
+        if (st.under_construction) {
+          return jsonResp({ ok: false, error: "Bu istasyon henüz inşa halinde! Görevler sekmesinden şantiyeye malzeme teslim edebilirsiniz." }, 400);
+        }
         const target = SHIPS[String(body.ship_id || "")];
         if (!target) return jsonResp({ ok: false, error: "Geçersiz gemi." }, 400);
         if (p.ship_id === target.id) {
@@ -1563,6 +1719,9 @@ export default {
         msg = `Tarama kaydedildi: ${b.name} (${b.reward} GPL). Araştırma istasyonuna teslim edin!`;
       } else if (cmd === "deliver_discoveries") {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
+        if (st && st.under_construction) {
+          return jsonResp({ ok: false, error: "Bu istasyon henüz inşa halinde! Görevler sekmesinden şantiyeye malzeme teslim edebilirsiniz." }, 400);
+        }
         if (!st || !st.has_research) return jsonResp({ ok: false, error: "Keşif verileri yalnızca Araştırma İstasyonlarına teslim edilebilir." }, 400);
         if (!Array.isArray(exp.charted_routes)) exp.charted_routes = [];
         if (!Array.isArray(exp.pending_data) || exp.pending_data.length === 0) {
@@ -1641,6 +1800,192 @@ export default {
         }
         msg = await deliverTask;
         return jsonResp({ ok: true, message: msg, sync: await buildSyncPayload(db, p, true) });
+      } else if (cmd === "contribute_station") {
+        const projId = String(body.project_id || p.docked_station_id || "");
+        if (!projId || p.docked_station_id !== projId) {
+          return jsonResp({ ok: false, error: "Malzeme teslim etmek için ilgili istasyon şantiyesine yanaşmalısınız.", error_en: "Dock at this construction site to deliver materials." }, 400);
+        }
+        const projRow = await db.prepare("SELECT * FROM station_projects WHERE id = ?1 AND status = 'active'").bind(projId).first();
+        if (!projRow) {
+          return jsonResp({ ok: false, error: "Aktif istasyon inşaat projesi bulunamadı.", error_en: "This station project is no longer active." }, 400);
+        }
+        const requirements = parseJsonSafe(projRow.requirements_json, {});
+        const delivered = parseJsonSafe(projRow.delivered_json, {});
+        const contributions = parseJsonSafe(projRow.contributions_json, {});
+        const reqCid = body.commodity_id ? String(body.commodity_id) : "";
+        const deliverAll = !reqCid || reqCid === "all";
+        const targetCids = deliverAll ? Object.keys(requirements) : [reqCid];
+        const maxAmt = (!deliverAll && body.amount !== undefined)
+          ? Math.max(0, Math.floor(Number(body.amount) || 0))
+          : Infinity;
+
+        let totalDeliveredTx = 0;
+        let pay = 0;
+        const deliveredSummary = [];
+        for (const cid of targetCids) {
+          const need = Math.max(0, Number(requirements[cid]) || 0);
+          const have = Math.max(0, Number(delivered[cid]) || 0);
+          const remNeed = Math.max(0, need - have);
+          if (remNeed <= 0) continue;
+          const inCargo = cargoQty(cargo, cid);
+          const take = Math.min(inCargo, remNeed, maxAmt);
+          if (take <= 0) continue;
+          cargo = removeCargo(cargo, cid, take);
+          delivered[cid] = have + take;
+          contributions[p.pilot_name] = (Number(contributions[p.pilot_name]) || 0) + take;
+          const unitPay = (COMMODITIES[cid]?.base || 50) * (Number(projRow.unit_pay_mult) || 1.25);
+          pay += Math.round(take * unitPay);
+          totalDeliveredTx += take;
+          deliveredSummary.push(`${take}t ${COMMODITIES[cid]?.name || cid}`);
+        }
+
+        if (totalDeliveredTx <= 0) {
+          return jsonResp({ ok: false, error: "Ambarınızda bu şantiyenin ihtiyaç duyduğu malzemelerden yok.", error_en: "Your cargo hold has none of the required materials." }, 400);
+        }
+
+        const totalReq = Object.values(requirements).reduce((a, b) => a + Math.max(0, Number(b) || 0), 0);
+        const founders = computeFoundersList(contributions, totalReq, projRow.max_perk_pct);
+        const isCompleted = Object.entries(requirements).every(([cid, need]) => (Number(delivered[cid]) || 0) >= Math.max(0, Number(need) || 0));
+        const updated = await db.prepare(
+          `UPDATE station_projects
+           SET delivered_json = ?1, contributions_json = ?2, founders_json = ?3, status = ?4, completed_unix = ?5
+           WHERE id = ?6 AND status = 'active' AND delivered_json = ?7 AND contributions_json = ?8`
+        ).bind(
+          JSON.stringify(delivered), JSON.stringify(contributions), JSON.stringify(founders),
+          isCompleted ? "completed" : "active", isCompleted ? now : null, projRow.id,
+          projRow.delivered_json, projRow.contributions_json
+        ).run();
+        if (updated.meta.changes !== 1) {
+          return jsonResp({
+            ok: false,
+            conflict: true,
+            error: "Şantiye ilerlemesi değişti. Güncel durumu kontrol edip tekrar deneyin.",
+            error_en: "Construction progress changed. Check the updated requirements and try again.",
+          }, 409);
+        }
+        p.credits += pay;
+
+        if (isCompleted) {
+
+          await db.prepare(
+            `INSERT OR REPLACE INTO dynamic_stations
+             (id, system_id, name, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, created_unix)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)`
+          ).bind(
+            projRow.id, projRow.system_id, projRow.name, projRow.kind || "outpost",
+            projRow.pos_x, projRow.pos_y, projRow.pos_z, projRow.radius || 225, projRow.dock_r || 620,
+            projRow.fuel_price || 2.0, projRow.has_shipyard ? 1 : 0, projRow.has_research ? 1 : 0,
+            projRow.description || "", now
+          ).run();
+
+          for (const cid of Object.keys(COMMODITIES)) {
+            await db.prepare("INSERT OR IGNORE INTO markets (station_id, commodity_id, stock) VALUES (?1,?2,?3)")
+              .bind(projRow.id, cid, 70).run();
+          }
+
+          const sysName = allSystems[projRow.system_id]?.name || projRow.system_id;
+          const sysDyn = dynWorld.dynamicSystems?.find((s) => s.id === projRow.system_id);
+          const sysNameEn = sysDyn?.name_en || sysName;
+          const topFoundersStr = founders.slice(0, 3).map((f) => `${f.pilot_name} %${f.share_pct}`).join(", ");
+          const noticeTr = `🏛️ İSTASYON TAMAMLANDI: ${sysName} sisteminde '${projRow.name}' hizmete açıldı! Kurucu Ortaklar: ${topFoundersStr}`;
+          const noticeEn = `🏛️ STATION COMPLETED: '${projRow.name_en || projRow.name}' is now operational in ${sysNameEn}! Founders: ${topFoundersStr}`;
+          await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
+            .bind("station", noticeTr, noticeEn, now).run();
+
+          const mTask = generateAutonomousMissions(env, db, BASE_WORLD, `station_completed:${projRow.id}`).catch(() => {});
+          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(mTask);
+          else await mTask;
+
+          msg = `🏗️ Şantiyeye ${deliveredSummary.join(", ")} teslim edildi (+${pay} GPL)! 🎉 İSTASYON TAMAMLANDI ve hizmete açıldı!`;
+        } else {
+          const myFounder = founders.find((f) => f.pilot_name === p.pilot_name);
+          const shareTxt = myFounder ? ` · Kurucu Payınız: %${myFounder.share_pct} (+%${myFounder.perk_pct} ayrıcalık)` : "";
+          msg = `🏗️ Şantiyeye ${deliveredSummary.join(", ")} teslim edildi (+${pay} GPL${shareTxt}).`;
+        }
+      } else if (cmd === "name_planet") {
+        const bodyId = String(body.body_id || "").trim();
+        if (!bodyId) return jsonResp({ ok: false, error: "Geçersiz gök cismi ID'si.", error_en: "Invalid celestial body ID." }, 400);
+        const nameCheck = validateCustomPlanetName(body.custom_name);
+        if (!nameCheck.ok) return jsonResp({ ok: false, error: nameCheck.error, error_en: nameCheck.error_en }, 400);
+        const cleanName = nameCheck.name;
+
+        const scanned = Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies : [];
+        if (!scanned.includes(bodyId)) {
+          return jsonResp({ ok: false, error: "Bir gök cismine isim verebilmek için önce onu taramış [T] olmalısınız.", error_en: "Scan the planet [T] before naming it." }, 400);
+        }
+
+        const targetMeta = allBodies[bodyId];
+        const sysQuery = targetMeta?.system_id
+          ? await db.prepare("SELECT id, name, bodies_json FROM dynamic_systems WHERE id = ?1").bind(targetMeta.system_id).first()
+          : null;
+        let sysRow = sysQuery;
+        if (!sysRow) {
+          const allDyn = await db.prepare("SELECT id, name, bodies_json FROM dynamic_systems").all().catch(() => ({ results: [] }));
+          for (const row of allDyn.results || []) {
+            const bs = parseJsonSafe(row.bodies_json, []);
+            if (Array.isArray(bs) && bs.some((b) => b && b.id === bodyId)) {
+              sysRow = row;
+              break;
+            }
+          }
+        }
+        if (!sysRow) {
+          return jsonResp({ ok: false, error: "İsimlendirilebilir dinamik gök cismi bulunamadı.", error_en: "No nameable planet was found." }, 404);
+        }
+
+        const bodiesArr = parseJsonSafe(sysRow.bodies_json, []);
+        const targetBody = bodiesArr.find((b) => b && b.id === bodyId);
+        if (!targetBody) {
+          return jsonResp({ ok: false, error: "Gök cismi kaydı bulunamadı.", error_en: "The planet record could not be found." }, 404);
+        }
+        if (targetBody.named_by) {
+          return jsonResp({ ok: false, error: `Bu gök cismi daha önce '${targetBody.named_by}' tarafından '${targetBody.name}' olarak isimlendirildi.`, error_en: `This planet was already named '${targetBody.name}' by ${targetBody.named_by}.` }, 400);
+        }
+        if (!targetBody.namable) {
+          return jsonResp({ ok: false, error: "Bu gök cismi isimlendirilebilir değil.", error_en: "This planet cannot be named." }, 400);
+        }
+
+        targetBody.name = cleanName;
+        targetBody.name_en = cleanName;
+        targetBody.named_by = p.pilot_name;
+        targetBody.namable = false;
+
+        const updated = await db.prepare("UPDATE dynamic_systems SET bodies_json = ?1 WHERE id = ?2 AND bodies_json = ?3")
+          .bind(JSON.stringify(bodiesArr), sysRow.id, sysRow.bodies_json).run();
+        if (updated.meta.changes !== 1) {
+          return jsonResp({
+            ok: false,
+            conflict: true,
+            error: "Gezegen kaydı güncellendi. Keşif sekmesini kontrol edip tekrar deneyin.",
+            error_en: "Planet records changed. Check the Exploration tab and try again.",
+          }, 409);
+        }
+
+        if (Array.isArray(exp.pending_data)) {
+          for (const pd of exp.pending_data) {
+            if (pd && (pd.id === `body:${bodyId}` || pd.body_id === bodyId)) {
+              pd.name = cleanName;
+            }
+          }
+        }
+
+        await db.prepare(
+          `INSERT INTO shared_discoveries (discovery_id, name, kind, first_discoverer)
+           VALUES (?1, ?2, ?3, ?4)
+           ON CONFLICT(discovery_id) DO UPDATE SET name = excluded.name`
+        ).bind(`body:${bodyId}`, cleanName, targetBody.kind || "body", p.pilot_name).run();
+
+        const starMeta = bodiesArr.find((b) => b && b.kind === "star");
+        const sysNameEn = starMeta?.system_name_en || sysRow.name;
+        await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
+          .bind(
+            "discovery",
+            `🪐 YENİ GEZEGEN İSMİ: ${p.pilot_name}, ${sysRow.name} sisteminde keşfettiği gezegene '${cleanName}' adını verdi!`,
+            `🪐 NEW PLANET NAMED: ${p.pilot_name} named their newly discovered world in ${sysNameEn} '${cleanName}'!`,
+            now
+          ).run();
+
+        msg = `🪐 Gök cismine '${cleanName}' adı verildi ve galaktik arşive kaydedildi!`;
       } else {
         return jsonResp({ ok: false, error: `Bilinmeyen sunucu komutu: ${cmd}` }, 400);
       }

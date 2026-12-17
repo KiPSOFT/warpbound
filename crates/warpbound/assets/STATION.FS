@@ -9,7 +9,7 @@ layout(set=0,binding=0,std140) uniform Scene {
 #define uCamFwd forwardType.xyz
 #define uTime rightTime.w
 #define uSpin upSpin.w
-#define uPlanetType int(forwardType.w)
+#define uConstruction (forwardType.w > 0.5)
 #define uObjPos centerRadius.xyz
 #define uRadius centerRadius.w
 #define uScale centerRadius.w
@@ -127,5 +127,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
 
 void main(){
   shade();
+  if (uConstruction) {
+    result.rgb = mix(result.rgb, luma(result.rgb) * vec3(1.32, 0.82, 0.42), 0.48);
+  }
   result.rgb = pow(max(result.rgb,vec3(0.0)),vec3(2.2));
 }

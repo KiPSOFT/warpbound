@@ -1,3 +1,4 @@
+use crate::json::Json;
 use crate::math::{Rng, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum BodyKind {
 pub struct CelestialBody {
     pub id: String,
     pub name: String,
+    pub name_en: Option<String>,
     pub kind: BodyKind,
     pub planet_type: String,
     pub pos: Vec3,
@@ -39,6 +41,8 @@ pub enum StationKind {
 pub struct Station {
     pub id: String,
     pub name: String,
+    pub name_en: Option<String>,
+    pub under_construction: bool,
     pub system_id: String,
     pub kind: StationKind,
     pub pos: Vec3,
@@ -48,6 +52,46 @@ pub struct Station {
     pub has_research: bool,
     pub fuel_price_per_unit: f64,
     pub description: String,
+}
+
+impl Station {
+    pub(crate) fn from_server(st: &Json, system_id: &str) -> Option<Self> {
+        let id = st.get("id")?.as_str().filter(|s| !s.is_empty())?;
+        let kind = match st.get("kind").and_then(Json::as_str) {
+            Some("hub" | "trade_hub") => StationKind::TradeHub,
+            Some("refinery") => StationKind::Refinery,
+            Some("mining" | "mining_post") => StationKind::MiningPost,
+            Some("research") => StationKind::Research,
+            Some("shipyard") => StationKind::Shipyard,
+            _ => StationKind::Outpost,
+        };
+        let pos = match st.get("pos").and_then(Json::as_arr) {
+            Some([x, y, z]) => Vec3::new(
+                x.as_f64().unwrap_or(0.),
+                y.as_f64().unwrap_or(0.),
+                z.as_f64().unwrap_or(3200.),
+            ),
+            _ => Vec3::new(2600., 120., 3800.),
+        };
+        let number = |key, default| st.get(key).and_then(Json::as_f64).unwrap_or(default);
+        let flag = |key| st.get(key).and_then(Json::as_bool).unwrap_or(false);
+        let under_construction = flag("under_construction");
+        Some(Self {
+            id: id.into(),
+            name: st.get("name").and_then(Json::as_str).unwrap_or(id).into(),
+            name_en: st.get("name_en").and_then(Json::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+            system_id: system_id.into(),
+            kind,
+            pos,
+            radius: number("radius", 220.),
+            dock_radius: number("dock_r", 580.),
+            under_construction,
+            has_shipyard: !under_construction && flag("has_shipyard"),
+            has_research: !under_construction && flag("has_research"),
+            fuel_price_per_unit: number("fuel_price", 2.),
+            description: st.get("description").and_then(Json::as_str).unwrap_or_default().into(),
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +184,7 @@ impl Universe {
                 CelestialBody {
                     id: "merkez_gunesi".into(),
                     name: "Merkez Güneşi".into(),
+                    name_en: None,
                     kind: BodyKind::Star,
                     planet_type: "star".into(),
                     pos: Vec3::new(0.0, 0.0, -28000.0),
@@ -154,6 +199,7 @@ impl Universe {
                 CelestialBody {
                     id: "kavruk_1".into(),
                     name: "Kavruk I".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "scorched_rock".into(),
                     // R = 15,000 m, angle = -140° (yıldızın arka-sol tarafında!)
@@ -169,6 +215,7 @@ impl Universe {
                 CelestialBody {
                     id: "anayurt".into(),
                     name: "Anayurt".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "terran".into(),
                     // R = 30,500 m, angle = +98° (yaşanabilir bölge, Merkez Limanı yörüngesinde!)
@@ -184,6 +231,7 @@ impl Universe {
                 CelestialBody {
                     id: "kaya".into(),
                     name: "Kaya Uydusu".into(),
+                    name_en: None,
                     kind: BodyKind::Moon,
                     planet_type: "rocky_moon".into(),
                     // Anayurt'un uydusu (~8.2 km uzakta yörüngede)
@@ -199,6 +247,7 @@ impl Universe {
                 CelestialBody {
                     id: "merkez_kemeri".into(),
                     name: "Merkez Asteroit Kuşağı".into(),
+                    name_en: None,
                     kind: BodyKind::AsteroidBelt,
                     planet_type: "belt".into(),
                     // R = 44,500 m, orta donma çizgisinde (Anayurt ile Altın Halka arasında!)
@@ -214,6 +263,7 @@ impl Universe {
                 CelestialBody {
                     id: "altin_dev".into(),
                     name: "Altın Halka".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "gas_giant_gold".into(),
                     // R = 61,000 m, angle = +15° (kuşağın dışındaki gaz devi!)
@@ -231,6 +281,8 @@ impl Universe {
                 Station {
                     id: "merkez_limani".into(),
                     name: "Merkez Limanı".into(),
+                    name_en: None,
+                    under_construction: false,
                     system_id: "merkez".into(),
                     kind: StationKind::TradeHub,
                     pos: Vec3::new(0.0, 0.0, 2200.0),
@@ -244,6 +296,8 @@ impl Universe {
                 Station {
                     id: "yorunge_pazari".into(),
                     name: "Yörünge Pazarı".into(),
+                    name_en: None,
+                    under_construction: false,
                     system_id: "merkez".into(),
                     kind: StationKind::Outpost,
                     pos: Vec3::new(4200.0, 240.0, 7400.0),
@@ -257,6 +311,8 @@ impl Universe {
                 Station {
                     id: "merkez_tersanesi".into(),
                     name: "Merkez Yörünge Tersanesi".into(),
+                    name_en: None,
+                    under_construction: false,
                     system_id: "merkez".into(),
                     kind: StationKind::Shipyard,
                     // Altın Halka yörüngesinde (gezegen yüzeyinden ~7 km açıkta)
@@ -311,6 +367,7 @@ impl Universe {
                 CelestialBody {
                     id: "kizil_cuce".into(),
                     name: "Kızıl Cüce".into(),
+                    name_en: None,
                     kind: BodyKind::Star,
                     planet_type: "star".into(),
                     pos: Vec3::new(0.0, 0.0, -26000.0),
@@ -325,6 +382,7 @@ impl Universe {
                 CelestialBody {
                     id: "volkan_1".into(),
                     name: "Kor Çekirdek".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "lava_world".into(),
                     // R = 14,500 m, yıldızın sağ-arkasında
@@ -340,6 +398,7 @@ impl Universe {
                 CelestialBody {
                     id: "demirtasi".into(),
                     name: "Demirtaşı".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "iron_rust".into(),
                     // R = 28,600 m, Kuşak Rafinerisi yörüngesinde
@@ -355,6 +414,7 @@ impl Universe {
                 CelestialBody {
                     id: "kusak_kemeri".into(),
                     name: "Kuşak Kemeri".into(),
+                    name_en: None,
                     kind: BodyKind::AsteroidBelt,
                     planet_type: "belt".into(),
                     // R = 43,000 m, orta donma çizgisinde!
@@ -370,6 +430,7 @@ impl Universe {
                 CelestialBody {
                     id: "firtina_devi".into(),
                     name: "Kızıl Fırtına".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "gas_giant_crimson".into(),
                     // R = 60,000 m, dış yörüngede
@@ -387,6 +448,8 @@ impl Universe {
                 Station {
                     id: "kusak_rafinerisi".into(),
                     name: "Kuşak Rafinerisi".into(),
+                    name_en: None,
+                    under_construction: false,
                     system_id: "kusak".into(),
                     kind: StationKind::Refinery,
                     pos: Vec3::new(0.0, 0.0, 2400.0),
@@ -400,6 +463,8 @@ impl Universe {
                 Station {
                     id: "maden_karakolu".into(),
                     name: "Maden Karakolu".into(),
+                    name_en: None,
+                    under_construction: false,
                     system_id: "kusak".into(),
                     kind: StationKind::MiningPost,
                     pos: Vec3::new(-36800.0, -100.0, -9800.0),
@@ -431,6 +496,7 @@ impl Universe {
                 CelestialBody {
                     id: "sinir_yildizi".into(),
                     name: "Sınır Yıldızı A".into(),
+                    name_en: None,
                     kind: BodyKind::Star,
                     planet_type: "star".into(),
                     pos: Vec3::new(-3800.0, 0.0, -28900.0),
@@ -445,6 +511,7 @@ impl Universe {
                 CelestialBody {
                     id: "sinir_yildizi_b".into(),
                     name: "Sınır Yıldızı B".into(),
+                    name_en: None,
                     kind: BodyKind::Star,
                     planet_type: "star".into(),
                     pos: Vec3::new(4600.0, 420.0, -27100.0),
@@ -459,6 +526,7 @@ impl Universe {
                 CelestialBody {
                     id: "asit_dunya".into(),
                     name: "Sülfür Bulutu".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "venusian_haze".into(),
                     // R = 19,000 m, sağ-arka çeyrek
@@ -474,6 +542,7 @@ impl Universe {
                 CelestialBody {
                     id: "mavi_dev".into(),
                     name: "Mavi Dev".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "gas_giant_blue".into(),
                     // R = 31,100 m, Sınır Araştırma İstasyonu yörüngesinde
@@ -489,6 +558,7 @@ impl Universe {
                 CelestialBody {
                     id: "sinir_kemeri".into(),
                     name: "Sınır Enkaz Kuşağı".into(),
+                    name_en: None,
                     kind: BodyKind::AsteroidBelt,
                     planet_type: "belt".into(),
                     // R = 45,500 m, orta-dış kuşak
@@ -504,6 +574,7 @@ impl Universe {
                 CelestialBody {
                     id: "buzul".into(),
                     name: "Buzul".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "ice_world".into(),
                     // R = 62,000 m, doğu dış yörüngede
@@ -519,6 +590,7 @@ impl Universe {
                 CelestialBody {
                     id: "sinir_anomali".into(),
                     name: "Karanlık Kuşak Warp İzi".into(),
+                    name_en: None,
                     kind: BodyKind::Anomaly,
                     planet_type: "anomaly".into(),
                     // R = 76,000 m, en dış sınırda
@@ -535,6 +607,8 @@ impl Universe {
             stations: vec![Station {
                 id: "sinir_arastirma".into(),
                 name: "Sınır Araştırma İstasyonu".into(),
+                name_en: None,
+                under_construction: false,
                 system_id: "sinir".into(),
                 kind: StationKind::Research,
                 pos: Vec3::new(0.0, 0.0, 2300.0),
@@ -585,6 +659,7 @@ impl Universe {
                 CelestialBody {
                     id: "solgun_yildiz".into(),
                     name: "Solgun Yıldız".into(),
+                    name_en: None,
                     kind: BodyKind::Star,
                     planet_type: "star".into(),
                     pos: Vec3::new(0.0, 0.0, -26000.0),
@@ -599,6 +674,7 @@ impl Universe {
                 CelestialBody {
                     id: "alaca_dunya".into(),
                     name: "Alaca Dünya".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "biolum_world".into(),
                     // R = 16,500 m, iç-orta yörüngede
@@ -614,6 +690,7 @@ impl Universe {
                 CelestialBody {
                     id: "kristal_kemeri".into(),
                     name: "Kristal Maden Sahası".into(),
+                    name_en: None,
                     kind: BodyKind::AsteroidBelt,
                     planet_type: "belt".into(),
                     // R = 30,500 m, orta kuşakta!
@@ -629,6 +706,7 @@ impl Universe {
                 CelestialBody {
                     id: "metan_dunya".into(),
                     name: "Karanlık Titan".into(),
+                    name_en: None,
                     kind: BodyKind::Planet,
                     planet_type: "methane_tundra".into(),
                     // R = 48,000 m, dış yörüngede
@@ -644,6 +722,7 @@ impl Universe {
                 CelestialBody {
                     id: "karanlik_anomali".into(),
                     name: "Bilinmeyen Sınır Warp İzi".into(),
+                    name_en: None,
                     kind: BodyKind::Anomaly,
                     planet_type: "anomaly".into(),
                     // R = 64,000 m, en dış sınırda
@@ -660,6 +739,8 @@ impl Universe {
             stations: vec![Station {
                 id: "derin_platform".into(),
                 name: "Derin Maden Platformu".into(),
+                name_en: None,
+                under_construction: false,
                 system_id: "karanlik_kusak".into(),
                 kind: StationKind::MiningPost,
                 pos: Vec3::new(0.0, 0.0, 2400.0),

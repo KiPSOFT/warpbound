@@ -76,7 +76,7 @@ impl Interface {
         let k = (r.width() / 1040.).min(r.height() / 660.).clamp(0.42, 1.);
         let uv = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
         let target = a.target_id.as_deref().unwrap_or("");
-        let mark = |id: &str, name: &str, pos: Vec3| {
+        let mark = |id: &str, name: &str, pos: Vec3, site: bool| {
             let selected = a.target_id.as_deref() == Some(id);
 
             let Some(at) = screen(pos) else { return };
@@ -98,7 +98,7 @@ impl Interface {
             }) {
                 return;
             }
-            let color = if selected {
+            let color = if selected || site {
                 GOLD
             } else {
                 CYAN.gamma_multiply(0.8)
@@ -114,9 +114,10 @@ impl Interface {
                 p,
                 at + vec2(0., 29.),
                 format!(
-                    "{} · {:.2} km",
-                    english::name(self.en, id, name),
-                    dist / 1000.
+                    "{} · {:.2} km{}",
+                    english::name(self.en, id, name.strip_prefix("🏗️ ").unwrap_or(name)),
+                    dist / 1000.,
+                    if site { tr(self.en, " · Şantiye", " · Construction site") } else { "" }
                 ),
                 12.,
                 color,
@@ -125,7 +126,8 @@ impl Interface {
         let transit = a.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit;
         if !transit && !self.docked {
             for st in &sys.stations {
-                mark(&st.id, &st.name, st.pos);
+                let name = if self.en { st.name_en.as_deref().unwrap_or(&st.name) } else { &st.name };
+                mark(&st.id, name, st.pos, st.under_construction);
             }
             for rp in &s.remote_players {
                 if rp.system_id != sys.id || rp.docked_station_id.is_some() {
@@ -204,7 +206,8 @@ impl Interface {
             }
             for b in &sys.bodies {
                 if a.target_id.as_deref() == Some(&b.id) {
-                    mark(&b.id, &b.name, b.pos);
+                    let name = if self.en { b.name_en.as_deref().unwrap_or(&b.name) } else { &b.name };
+                    mark(&b.id, name, b.pos, false);
                 }
             }
             effects::targets(

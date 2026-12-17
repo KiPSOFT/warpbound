@@ -820,7 +820,7 @@ impl World {
                 st.pos,
                 st.radius * 1.18,
                 time * rate,
-                0.,
+                if st.under_construction { 1. } else { 0. },
                 sys.sun_dir,
                 zero,
                 identity,
