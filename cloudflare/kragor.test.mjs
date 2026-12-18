@@ -165,6 +165,9 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   assert.equal(part.ok, true);
   assert.equal(part.sync.station_projects[0].status, "active");
   assert.equal(part.sync.station_projects[0].progress_pct, 50);
+  assert.equal(part.sync.pilot.credits, 5000);
+  assert.equal(part.sync.station_projects[0].founders.find(f => f.pilot_name === "PilotA").tons, 8);
+  assert.match(part.message, /kurucu kaydına/);
   assert.equal(part.sync.pilot.cargo.find((item) => item.id === "metal").amount, 2);
 
   // PilotA delivers remaining 10t teknoloji -> completes station!
@@ -175,7 +178,7 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   assert.equal((await send(tokenA, { ...first, amount: 1 })).status, 409);
 
   const final = { cmd: "contribute_station", project_id: "test_sys_st1", delivery_id: "b".repeat(32) };
-  // Abort the very last required write, after cargo, credits, the outpost, and its
+  // Abort the very last required write, after cargo, the outpost, and its
   // market have all been written inside the batch. Everything must roll back.
   sql.exec(`CREATE TRIGGER fail_opening_notice BEFORE INSERT ON global_notices
             WHEN NEW.kind = 'station' BEGIN SELECT RAISE(ABORT, 'injected write fault'); END;`);
@@ -207,6 +210,7 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   assert.ok(sql.prepare("SELECT COUNT(*) n FROM markets WHERE station_id='test_sys_st1'").get().n > 0);
   assert.equal(done.ok, true);
   assert.equal(done.sync.station_projects[0].status, "completed");
+  assert.equal(done.sync.pilot.credits, 5000);
   assert.equal(done.sync.station_projects[0].founders[0].pilot_name, "PilotA");
   assert.equal(done.sync.station_projects[0].founders[0].perk_pct, 27.0);
   assert.equal(done.sync.station_projects[0].founders[1].pilot_name, "PilotB");
@@ -286,11 +290,11 @@ test("two pilots racing to finish an outpost cannot both deliver the final cargo
   assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM station_delivery_receipts").get().n, 1);
   assert.equal(sql.prepare("SELECT COUNT(*) n FROM global_notices WHERE kind='station'").get().n, 1);
-  const states = sql.prepare("SELECT cargo_json, credits FROM pilots ORDER BY credits").all();
+  const states = sql.prepare("SELECT cargo_json, credits FROM pilots ORDER BY length(cargo_json) DESC").all();
   assert.equal(states[0].cargo_json, full);
   assert.equal(states[0].credits, 1200);
   assert.equal(states[1].cargo_json, "[]");
-  assert.ok(states[1].credits > 1200);
+  assert.equal(states[1].credits, 1200);
   assert.equal(sql.prepare("SELECT delivered_json FROM station_projects").get().delivered_json, '{"metal":8}');
   sql.close();
 });

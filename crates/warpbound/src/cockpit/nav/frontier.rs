@@ -103,6 +103,11 @@ fn status_banner(
                 "Pazar, tersane, yakıt ve tamir kapalı. Bu hizmetler için ödeme alınmaz.",
                 "Market, shipyard, fuel and repairs are closed. No service payments are accepted.",
             ));
+            secondary(ui, tr(
+                en,
+                "Malzeme teslimatı GPL kazandırmaz; katkınız kurucu payına yazılır.",
+                "Material deliveries pay no GPL; they count toward your founder share.",
+            ));
             if let Some(founder) = project.and_then(|p| own_founder(p, identity, en)) {
                 ui.colored_label(CYAN, RichText::new(founder).strong());
             } else if identity.is_some() && project.is_none() {
@@ -418,6 +423,7 @@ mod tests {
         let founder = render(Some("Deniz"));
         assert!(founder.contains("UNDER CONSTRUCTION · Test Karakolu · 38%"), "{founder}");
         assert!(founder.contains("No service payments"), "{founder}");
+        assert!(founder.contains("pay no GPL"), "{founder}");
         assert!(founder.contains("You are a founder · Deniz · 3 t · 9.4% perk at opening"), "{founder}");
         assert!(!founder.contains("Ece"), "{founder}");
         assert!(render(None).contains("Sign in to deliver materials"));
