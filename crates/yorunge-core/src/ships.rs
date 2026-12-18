@@ -4,6 +4,9 @@ pub enum ShipClass {
     YukGemisi,
     Madenci,
     Kesif,
+    Poyraz,
+    Siper,
+    Atlas,
 }
 
 #[derive(Clone, Debug)]
@@ -36,6 +39,9 @@ impl ShipClass {
             ShipClass::YukGemisi,
             ShipClass::Madenci,
             ShipClass::Kesif,
+            ShipClass::Poyraz,
+            ShipClass::Siper,
+            ShipClass::Atlas,
         ]
     }
 
@@ -45,6 +51,9 @@ impl ShipClass {
             "yuk_gemisi" => Some(ShipClass::YukGemisi),
             "madenci" => Some(ShipClass::Madenci),
             "kesif" => Some(ShipClass::Kesif),
+            "poyraz" => Some(ShipClass::Poyraz),
+            "siper" => Some(ShipClass::Siper),
+            "atlas" => Some(ShipClass::Atlas),
             _ => None,
         }
     }
@@ -135,6 +144,69 @@ impl ShipClass {
                 scan_range: 11000.0,
                 sensor_range: 22000.0,
             },
+            ShipClass::Poyraz => ShipSpec {
+                class: ShipClass::Poyraz,
+                id: "poyraz",
+                name: "Poyraz P-2 (Ekspres Kurye)",
+                role: "Yüksek Hızlı Kurye",
+                description: "Kısa rotaların en hızlı gemisi. Hafif gövde ve küçük ambar karşılığında çok yüksek hız ve ivme.",
+                price: 4900,
+                base_cargo: 16,
+                base_fuel: 105.0,
+                base_hull: 82.0,
+                base_warp_range: 9.5,
+                max_speed: 550.0,
+                accel: 350.0,
+                strafe_accel: 245.0,
+                turn_rate: 1.75,
+                fuel_burn_rate: 2.9,
+                mining_power: 0.38,
+                scan_speed: 0.23,
+                scan_range: 4800.0,
+                sensor_range: 15000.0,
+            },
+            ShipClass::Siper => ShipSpec {
+                class: ShipClass::Siper,
+                id: "siper",
+                name: "Siper S-6 (Sınır Destek)",
+                role: "Sınır İkmali ve Şantiye Desteği",
+                description: "Sınır şantiyelerine malzeme taşımak için dayanıklı gövde, uzun warp menzili ve geniş yakıt deposu. Ufuk kadar hızlı tarayamaz, Kervan kadar yük taşıyamaz.",
+                price: 18800,
+                base_cargo: 48,
+                base_fuel: 205.0,
+                base_hull: 280.0,
+                base_warp_range: 15.5,
+                max_speed: 365.0,
+                accel: 210.0,
+                strafe_accel: 160.0,
+                turn_rate: 1.11,
+                fuel_burn_rate: 3.5,
+                mining_power: 0.45,
+                scan_speed: 0.43,
+                scan_range: 7600.0,
+                sensor_range: 19000.0,
+            },
+            ShipClass::Atlas => ShipSpec {
+                class: ShipClass::Atlas,
+                id: "atlas",
+                name: "Atlas A-9 (Ağır Nakliye)",
+                role: "Yüksek Hacimli Nakliye",
+                description: "Filonun en geniş ambarı uzun tedarik listelerini tek sefere sığdırır. Kervan’dan yavaş, warp menzili daha kısa ve yakıt tüketimi daha yüksektir.",
+                price: 26000,
+                base_cargo: 96,
+                base_fuel: 185.0,
+                base_hull: 245.0,
+                base_warp_range: 10.5,
+                max_speed: 275.0,
+                accel: 140.0,
+                strafe_accel: 95.0,
+                turn_rate: 0.83,
+                fuel_burn_rate: 5.2,
+                mining_power: 0.28,
+                scan_speed: 0.19,
+                scan_range: 4600.0,
+                sensor_range: 15000.0,
+            },
         }
     }
 }
@@ -210,6 +282,9 @@ impl ShipConfig {
             ShipClass::YukGemisi => 24,
             ShipClass::Madenci => 14,
             ShipClass::Kesif => 8,
+            ShipClass::Poyraz => 7,
+            ShipClass::Siper => 15,
+            ShipClass::Atlas => 28,
         };
         base + self.upgrades.cargo_level * bonus_per_level
     }

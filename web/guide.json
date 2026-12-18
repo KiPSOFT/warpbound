@@ -51,8 +51,8 @@
       "id": "ships",
       "icon": "🚀",
       "accent": "gold",
-      "title_tr": "4 Gemi Sınıfı & Tersane Yükseltmeleri",
-      "title_en": "4 Ship Classes & Shipyard Upgrades",
+      "title_tr": "7 Gemi Sınıfı & Tersane Yükseltmeleri",
+      "title_en": "7 Ship Classes & Shipyard Upgrades",
       "intro_tr": "Tersaneli istasyonlarda (Merkez Limanı, Kuşak Rafinerisi, Sınır Araştırma) yeni gemiler alabilir ve 4 farklı sistemi Seviye 4'e kadar yükseltebilirsin.",
       "intro_en": "At stations with shipyards, purchase specialized ships and upgrade 4 core subsystems up to Level 4.",
       "items": [
@@ -60,6 +60,9 @@
         { "key": "Kazıcı D-3", "tr": "Madenci (8.500 GPL) — Endüstriyel maden lazeri (3.6x verim), 46t ambar, 180 gövde.", "en": "Miner (8,500 GPL) — Heavy mining laser (3.6x yield), 46t cargo, 180 hull." },
         { "key": "Kervan Y-4", "tr": "Yük Gemisi (14.000 GPL) — Dev 72t ambar ve 220 zırhlı gövde ile büyük ticaret sözleşmeleri.", "en": "Freighter (14,000 GPL) — Massive 72t cargo hold and 220 armored hull for bulk contracts." },
         { "key": "Ufuk K-7", "tr": "Keşif Gemisi (22.000 GPL) — 20 IY uzun warp menzili, 220 yakıt ve ultra hızlı spektrum tarayıcı.", "en": "Explorer (22,000 GPL) — 20 LY long-range warp core, 220 fuel, and rapid deep-space scanner." },
+        { "key": "Poyraz P-2", "tr": "Ekspres Kurye (4.900 GPL) — 550 m/sn azami hız, 16 t ambar. Kısa rotalarda hızlıdır; 82 gövde ve 9,5 IY warp menziliyle uzun sınır seferleri için uygun değildir.", "en": "Express Courier (4,900 GPL) — 550 m/s top speed and 16 t cargo. Fast on short routes, but its 82 hull and 9.5 LY warp reach limit frontier trips." },
+        { "key": "Siper S-6", "tr": "Sınır Destek (18.800 GPL) — 280 gövde, 48 t ambar, 205 yakıt ve 15,5 IY warp menzili. Uzak şantiyelere ikmal için sağlamdır; Ufuk kadar hızlı tarayamaz.", "en": "Frontier Support (18,800 GPL) — 280 hull, 48 t cargo, 205 fuel and 15.5 LY warp reach. Built to supply remote construction sites, but scans slower than Horizon." },
+        { "key": "Atlas A-9", "tr": "Ağır Nakliye (26.000 GPL) — 96 t ile en geniş ambar. Kervan’dan daha yavaş, daha kısa menzilli ve daha çok yakıt tüketir.", "en": "Heavy Hauler (26,000 GPL) — The fleet’s biggest hold at 96 t. Slower and shorter-ranged than Caravan, and uses more fuel." },
         { "key": "Yükseltmeler", "tr": "Ambar, Yakıt Deposu, Warp Motoru ve Fazer/Lazer Silahı (Sv.0 → Sv.4). Aldığın gemiler satın aldığın istasyona park edilir ve orada ücretsiz değiştirilir.", "en": "Cargo, Fuel Tank, Warp Drive, and Phaser/Combat Laser (Lv.0 → Lv.4). Owned ships stay parked at their station and can be swapped freely there." }
       ]
     },

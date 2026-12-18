@@ -26,7 +26,7 @@ jobs:
           node --input-type=module --check < cloudflare/worker.js
           node --input-type=module --check < cloudflare/universea.js
           node --input-type=module --check < cloudflare/admin-worker.js
-          node --test cloudflare/kragor.test.mjs cloudflare/sky.test.mjs
+          node --test cloudflare/*.test.mjs
   deploy:
     needs: verify
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

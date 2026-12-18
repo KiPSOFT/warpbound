@@ -80,6 +80,18 @@ fn ship_engines(mesh_id: &str) -> (&'static [(f64, f64, f64)], Vec3) {
             &[(-0.680, 0.362, -1.280), (0.680, 0.362, -1.280)],
             Vec3::new(0.40, 0.92, 1.0),
         ),
+        "poyraz" => (
+            &[(-0.31, 0.035, -1.17), (0.31, 0.035, -1.17)],
+            Vec3::new(0.36, 0.85, 1.0),
+        ),
+        "siper" => (
+            &[(-0.61, -0.035, -1.16), (0.61, -0.035, -1.16)],
+            Vec3::new(0.39, 1.0, 0.79),
+        ),
+        "atlas" => (
+            &[(-0.69, 0.02, -1.42), (0.0, 0.02, -1.42), (0.69, 0.02, -1.42)],
+            Vec3::new(0.36, 0.85, 1.0),
+        ),
         "kragor" => (
             &[(-0.266, 0.0, -0.99), (0.266, 0.0, -0.99)],
             Vec3::new(1.0, 0.24, 0.18),
@@ -90,6 +102,38 @@ fn ship_engines(mesh_id: &str) -> (&'static [(f64, f64, f64)], Vec3) {
         ),
     }
 }
+fn player_ship_scale(id: &str) -> f64 {
+    match id {
+        "atlas" => 19.,
+        "siper" => 16.,
+        "poyraz" => 12.8,
+        "yuk_gemisi" => 16.,
+        "kesif" => 15.5,
+        "madenci" => 14.5,
+        _ => 12.5,
+    }
+}
+
+fn remote_ship_mesh(ship_name: &str) -> (&'static str, f64) {
+    let name = ship_name.to_lowercase();
+    let includes = |tokens: &[&str]| tokens.iter().any(|s| name.contains(s));
+    if includes(&["poyraz", "gale p-2"]) {
+        ("poyraz", 16.5)
+    } else if includes(&["siper", "bastion s-6"]) {
+        ("siper", 20.)
+    } else if includes(&["atlas a-9"]) {
+        ("atlas", 23.)
+    } else if includes(&["kervan", "caravan", "yük", "yuk", "freighter"]) {
+        ("yuk_gemisi", 20.)
+    } else if includes(&["kazıcı", "driller", "madenci", "mining"]) {
+        ("madenci", 17.5)
+    } else if includes(&["ufuk", "horizon", "keşif", "kesif", "explorer"]) {
+        ("kesif", 19.)
+    } else {
+        ("mekik", 16.)
+    }
+}
+
 pub struct World {
     pub bay_progress: f64,
     pub bay_camera: Option<(f64, f64)>,
@@ -189,6 +233,9 @@ impl World {
             "yuk_gemisi",
             "kesif",
             "madenci",
+            "poyraz",
+            "siper",
+            "atlas",
             "kragor",
             "capsule",
             "rock0",
@@ -828,12 +875,7 @@ impl World {
         }
         if let Some(orbit) = &self.orbit {
             let id = pilot.ship.spec().id;
-            let scale = match id {
-                "yuk_gemisi" => 16.,
-                "kesif" => 15.5,
-                "madenci" => 14.5,
-                _ => 12.5,
-            };
+            let scale = player_ship_scale(id);
             let b = pilot.basis;
             let (s, c) = orbit.bank.sin_cos();
             let right = b.right.scale(c).add(b.up.scale(s));
@@ -891,25 +933,7 @@ impl World {
             .iter()
             .filter(|p| p.system_id == sys.id && p.docked_station_id.is_none())
         {
-            let name = p.ship_name.to_lowercase();
-            let (id, scale) = if ["kervan", "caravan", "yük", "yuk", "freighter"]
-                .iter()
-                .any(|s| name.contains(s))
-            {
-                ("yuk_gemisi", 20.)
-            } else if ["kazıcı", "driller", "madenci", "mining"]
-                .iter()
-                .any(|s| name.contains(s))
-            {
-                ("madenci", 17.5)
-            } else if ["ufuk", "horizon", "keşif", "kesif", "explorer"]
-                .iter()
-                .any(|s| name.contains(s))
-            {
-                ("kesif", 19.)
-            } else {
-                ("mekik", 16.)
-            };
+            let (id, scale) = remote_ship_mesh(&p.ship_name);
             ship(id, p.pos, scale, p.dir);
         }
         for (i, d) in sim
@@ -1155,12 +1179,7 @@ impl World {
         // 1) Player ship (3rd-person orbit camera)
         if let Some(orbit) = &self.orbit {
             let id = pilot.ship.spec().id;
-            let scale = match id {
-                "yuk_gemisi" => 16.,
-                "kesif" => 15.5,
-                "madenci" => 14.5,
-                _ => 12.5,
-            };
+            let scale = player_ship_scale(id);
             let b = pilot.basis;
             let (s, c) = orbit.bank.sin_cos();
             let right = b.right.scale(c).add(b.up.scale(s));
@@ -1310,25 +1329,7 @@ impl World {
             if p.pos.dist(eye) > 14000. {
                 continue;
             }
-            let name = p.ship_name.to_lowercase();
-            let (id, scale) = if ["kervan", "caravan", "yük", "yuk", "freighter"]
-                .iter()
-                .any(|s| name.contains(s))
-            {
-                ("yuk_gemisi", 20.)
-            } else if ["kazıcı", "driller", "madenci", "mining"]
-                .iter()
-                .any(|s| name.contains(s))
-            {
-                ("madenci", 17.5)
-            } else if ["ufuk", "horizon", "keşif", "kesif", "explorer"]
-                .iter()
-                .any(|s| name.contains(s))
-            {
-                ("kesif", 19.)
-            } else {
-                ("mekik", 16.)
-            };
+            let (id, scale) = remote_ship_mesh(&p.ship_name);
             let (right, up, fwd) = basis_from_dir(p.dir);
             emit_engines(
                 &mut add_vfx,

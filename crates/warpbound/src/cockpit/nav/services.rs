@@ -553,6 +553,16 @@ pub(super) fn shipyard(
                                                 ),
                                             );
                                         }
+                                        meta(
+                                            ui,
+                                            format!(
+                                                "{} {} · {} {}",
+                                                v["speed"],
+                                                tr(en, "m/sn", "m/s"),
+                                                v["hull"],
+                                                tr(en, "gövde", "hull"),
+                                            ),
+                                        );
                                         meta(ui, v["desc"].as_str().unwrap_or(""));
                                     });
                                 });
