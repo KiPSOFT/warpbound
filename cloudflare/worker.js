@@ -24,10 +24,10 @@ const SHIPS = {
   mekik: { id: "mekik", name: "Kırlangıç M-1 (Mekik)", price: 0, base_cargo: 12, cargo_per_level: 6, base_fuel: 100, base_hull: 100, base_warp: 10.5, max_speed: 420, sensor_range: 15000, burn: 3.4 },
   yuk_gemisi: { id: "yuk_gemisi", name: "Kervan Y-4 (Yük Gemisi)", price: 14000, base_cargo: 72, cargo_per_level: 24, base_fuel: 170, base_hull: 220, base_warp: 12.0, max_speed: 310, sensor_range: 15000, burn: 4.2 },
   madenci: { id: "madenci", name: "Kazıcı D-3 (Madenci Gemisi)", price: 8500, base_cargo: 46, cargo_per_level: 14, base_fuel: 145, base_hull: 180, base_warp: 11.5, max_speed: 345, sensor_range: 15000, burn: 3.8 },
-  kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 22000, base_cargo: 24, cargo_per_level: 8, base_fuel: 220, base_hull: 150, base_warp: 20.0, max_speed: 470, sensor_range: 22000, burn: 2.5 },
   poyraz: { id: "poyraz", name: "Poyraz P-2 (Ekspres Kurye)", price: 9500, base_cargo: 16, cargo_per_level: 7, base_fuel: 105, base_hull: 82, base_warp: 9.5, max_speed: 550, sensor_range: 15000, burn: 2.9 },
   siper: { id: "siper", name: "Siper S-6 (Sınır Destek)", price: 16500, base_cargo: 48, cargo_per_level: 15, base_fuel: 205, base_hull: 280, base_warp: 15.5, max_speed: 365, sensor_range: 19000, burn: 3.5 },
   atlas: { id: "atlas", name: "Atlas A-9 (Ağır Nakliye)", price: 21000, base_cargo: 96, cargo_per_level: 28, base_fuel: 185, base_hull: 245, base_warp: 10.5, max_speed: 275, sensor_range: 15000, burn: 5.2 },
+  kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 36000, base_cargo: 24, cargo_per_level: 8, base_fuel: 220, base_hull: 150, base_warp: 20.0, max_speed: 470, sensor_range: 22000, burn: 2.5 },
 };
 
 function computePilotRank(credits, completedCount = 0, scannedCount = 0) {
