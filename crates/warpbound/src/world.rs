@@ -1597,9 +1597,15 @@ mod tests {
                 assert!(!world.commands.iter().any(|(pipeline, _)| matches!(pipeline, 2 | 7)));
             }
             let snapshot_dir = std::env::var("WARPBOUND_FRAMES").ok().or_else(|| {
-                name.starts_with("construction_")
-                    .then(|| std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok())
-                    .flatten()
+                match name {
+                    "external_poyraz" | "external_siper" | "external_atlas" => {
+                        std::env::var("WARPBOUND_FLEET_FRAMES").ok()
+                    }
+                    _ if name.starts_with("construction_") => {
+                        std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
+                    }
+                    _ => None,
+                }
             });
             if let Some(dir) = snapshot_dir {
                 let mut ppm = b"P6\n1280 720\n255\n".to_vec();
