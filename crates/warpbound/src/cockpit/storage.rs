@@ -98,6 +98,19 @@ pub fn random_session_id() -> String {
     sid
 }
 
+pub fn new_delivery_id() -> Option<String> {
+    let mut bytes = [0; 16];
+    #[cfg(target_arch = "wasm32")]
+    web_sys::window()?
+        .crypto()
+        .ok()?
+        .get_random_values_with_u8_array(&mut bytes)
+        .ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    getrandom::getrandom(&mut bytes).ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 pub fn guest() -> Option<(String, String)> {
     let mut bytes = [0; 24];
     #[cfg(target_arch = "wasm32")]
