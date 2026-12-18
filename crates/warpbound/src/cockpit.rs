@@ -67,6 +67,7 @@ struct Interface {
     comms: Option<crate::tts::ActiveComms>,
     action_width: f32,
     tab: usize,
+    board_project: Option<String>,
     ships: std::collections::HashMap<&'static str, TextureHandle>,
     snapshot: Value,
     refresh: f64,
@@ -105,7 +106,13 @@ impl Cockpit {
         ui.en = storage::read(storage::LANG).as_deref() == Some("en");
         let hidden = storage::read(storage::HIDE_GUIDE).as_deref() == Some("1");
         ui.guide_dont_show = hidden;
-        ui.guide_open = !hidden;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(id) = nav::board_route::from_location() {
+            ui.board_project = Some(id);
+            ui.menu = true;
+            ui.tab = 2;
+        }
+        ui.guide_open = !hidden && ui.board_project.is_none();
         Self {
             ui,
             #[cfg(target_arch = "wasm32")]
@@ -356,6 +363,7 @@ impl Interface {
             comms: None,
             action_width: 0.,
             tab: 0,
+            board_project: None,
             ships: std::collections::HashMap::from([
                 (
                     "mekik",
@@ -385,6 +393,9 @@ impl Interface {
                         include_bytes!("../../../web/assets/ship-kesif.png"),
                     ),
                 ),
+                ("poyraz", load("poyraz", include_bytes!("../../../web/assets/ship-poyraz.png"))),
+                ("siper", load("siper", include_bytes!("../../../web/assets/ship-siper.png"))),
+                ("atlas", load("atlas", include_bytes!("../../../web/assets/ship-atlas.png"))),
             ]),
             snapshot: Value::Null,
             refresh: 0.,

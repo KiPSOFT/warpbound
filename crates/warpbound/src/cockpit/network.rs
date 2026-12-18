@@ -30,10 +30,13 @@ fn request(path: &'static str, body: Value) -> Receiver<Reply> {
     } else {
         12
     });
+    // Only receipt-capable servers get a delivery ID; never automatically retry
+    // any other gameplay mutation, including deliveries on older servers.
+    let receipt = path == "action" && body["delivery_id"].is_string();
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let base = server();
-        let result = reqwest::blocking::Client::builder()
+        let send = || reqwest::blocking::Client::builder()
             .timeout(timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -44,12 +47,17 @@ fn request(path: &'static str, body: Value) -> Receiver<Reply> {
                 }
                 response.json()
             });
+        let mut result = send();
+        if receipt && needs_delivery_retry(&result) {
+            std::thread::sleep(Duration::from_millis(350));
+            result = send();
+        }
         let _ = tx.send(result.map_err(|_| "Sunucuya erişilemiyor".into()));
     });
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {
         let base = server();
-        let result = async {
+        let send = || async {
             let response = reqwest::Client::new()
                 .post(format!("{base}/api/{path}"))
                 .timeout(timeout)
@@ -60,12 +68,23 @@ fn request(path: &'static str, body: Value) -> Receiver<Reply> {
                 return Ok(json!({"ok":false,"_unauthorized":true,"error":"Oturum geçersiz"}));
             }
             response.json::<Value>().await
+        };
+        let mut result = send().await;
+        if receipt && needs_delivery_retry(&result) {
+            result = send().await;
         }
-        .await;
         let _ = tx.send(result.map_err(|_| "Sunucuya erişilemiyor".into()));
     });
     rx
 }
+
+fn needs_delivery_retry(result: &Result<Value, reqwest::Error>) -> bool {
+    match result {
+        Ok(response) => response["retryable"] == true,
+        Err(_) => true,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FrontierAction {
     Contribution,
@@ -129,6 +148,7 @@ pub(super) struct Network {
     scan: Option<String>,
     delivering_in_flight: bool,
     frontier_in_flight: Option<FrontierAction>,
+    delivery_retry: Option<Value>,
     pub planet_names: std::collections::HashMap<String, String>,
     pub local_comms: VecDeque<Value>,
     local_comms_seq: u64,
@@ -517,6 +537,18 @@ impl Network {
             }
             _ => return false,
         };
+        if cmd["cmd"] == "contribute_station" && self.data["station_delivery_receipts"] == true {
+            let previous = self.delivery_retry.as_ref().filter(|prev| {
+                ["project_id", "commodity_id", "amount"].iter().all(|key| prev[*key] == cmd[*key])
+            });
+            let id = previous
+                .and_then(|prev| prev["delivery_id"].as_str().map(str::to_owned))
+                .or_else(storage::new_delivery_id);
+            if let Some(id) = id {
+                cmd["delivery_id"] = json!(id);
+                self.delivery_retry = Some(cmd.clone());
+            }
+        }
         self.queue.push_back((path, cmd));
         true
     }
@@ -558,6 +590,12 @@ impl Network {
             self.pending = None;
             self.delivering_in_flight = false;
             let frontier_action = self.frontier_in_flight.take();
+            // Keep this receipt for a manual retry in the same cockpit after ambiguous failures.
+            if matches!(frontier_action, Some(FrontierAction::Contribution))
+                && matches!(&reply, Ok(value) if value["retryable"] != true)
+            {
+                self.delivery_retry = None;
+            }
             self.next = s.time_sec + 2.0;
             self.connected = reply.is_ok();
             let mut data = match reply {

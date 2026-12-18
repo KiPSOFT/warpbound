@@ -6,6 +6,42 @@ import { readFileSync } from "node:fs";
 import worker from "./worker.js";
 import { fleetLoadout, computeFoundersList } from "./universea.js";
 
+// D1-shaped binding backed by real SQLite; no mocked mutation results.
+function d1(sql, hooks = {}) {
+  return {
+    prepare(query) {
+      const stmt = sql.prepare(query);
+      let args = [];
+      return {
+        query,
+        bind(...values) {
+          args = [Object.fromEntries(values.map((value, index) => ["?" + (index + 1), value]))];
+          return this;
+        },
+        async first() { return stmt.get(...args); },
+        async all() { return { results: stmt.all(...args) }; },
+        runSync() { return { meta: { changes: Number(stmt.run(...args).changes) } }; },
+        async run() {
+          await hooks.beforeRun?.(query);
+          return this.runSync();
+        },
+      };
+    },
+    async batch(stmts) {
+      await hooks.beforeBatch?.(stmts.map((stmt) => stmt.query));
+      sql.exec("BEGIN");
+      try {
+        const results = stmts.map((stmt) => stmt.runSync());
+        sql.exec("COMMIT");
+        return results;
+      } catch (error) {
+        sql.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}
+
 test("Universea limits unknown classes, goods and quantities", () => {
   assert.deepEqual(fleetLoadout({class:"bad", loot:"unknown", tons:100}),
     {class:"raider", loot:"cevher", tons:3});
@@ -18,20 +54,7 @@ test("pickup uses the fleet at destruction, checks range and cannot be repeated"
   sql.prepare("INSERT INTO pilots(pilot_name,token,pass_hash,system_id) VALUES ('Test',?,'','kusak')").run(token);
   sql.prepare("INSERT OR REPLACE INTO universea_config VALUES ('kragor_zones_json',?)")
     .run(JSON.stringify([{system_id:"kusak",count:1,class:"heavy",loot:"metal",tons:2}]));
-  // Adapt D1's numbered parameters and result envelopes to in-memory SQLite.
-  const DB = { prepare(query) {
-    const stmt = sql.prepare(query);
-    let args = [];
-    return {
-      bind(...values) {
-        args = [Object.fromEntries(values.map((v,i)=>["?"+(i+1), v]))];
-        return this;
-      },
-      async first() {return stmt.get(...args);},
-      async all() {return {results:stmt.all(...args)};},
-      async run() {return stmt.run(...args);},
-    };
-  }};
+  const DB = d1(sql);
   const action = async (cmd,pos) => (await worker.fetch(new Request("https://test.invalid/api/action", {
     method:"POST", body:JSON.stringify({token,cmd,pos,raider_id:"kragor_kusak_1",
       drop_id:"kragor_kusak_1:123",loot:"teknoloji",tons:99})
@@ -109,23 +132,8 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
      VALUES ('PilotB', ?, '', 'test_sys', 3000, 100, 3000, 5000, 50, 50, 'yuk_gemisi', 'test_sys_st1')`
   ).run(tokenB);
 
-  let beforeRun;
-  const DB = { prepare(query) {
-    const stmt = sql.prepare(query);
-    let args = [];
-    return {
-      bind(...values) {
-        args = [Object.fromEntries(values.map((v, i) => ["?" + (i + 1), v]))];
-        return this;
-      },
-      async first() { return stmt.get(...args); },
-      async all() { return { results: stmt.all(...args) }; },
-      async run() {
-        beforeRun?.(query);
-        return { meta: { changes: Number(stmt.run(...args).changes) } };
-      },
-    };
-  }};
+  const hooks = {};
+  const DB = d1(sql, hooks);
 
   const send = (tok, body) => worker.fetch(new Request("https://test.invalid/api/action", {
     method: "POST",
@@ -138,9 +146,9 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   assert.equal(lockedRefuel.ok, false);
 
   // A competing project update lands after the worker reads PilotA's delivery requirements.
-  beforeRun = (query) => {
-    if (!query.startsWith("UPDATE station_projects")) return;
-    beforeRun = undefined;
+  hooks.beforeBatch = (queries) => {
+    if (!queries[0].startsWith("INSERT INTO station_delivery_receipts")) return;
+    hooks.beforeBatch = undefined;
     sql.prepare("UPDATE station_projects SET delivered_json = ?, contributions_json = ? WHERE id = 'test_sys_st1'")
       .run('{"metal":2}', '{"PilotB":2}');
   };
@@ -152,14 +160,51 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM dynamic_stations").get().n, 0);
 
   // PilotA tops up the outstanding 8t of metal.
-  const part = await post(tokenA, { cmd: "contribute_station", project_id: "test_sys_st1", commodity_id: "metal" });
+  const first = { cmd: "contribute_station", project_id: "test_sys_st1", commodity_id: "metal", delivery_id: "a".repeat(32) };
+  const part = await post(tokenA, first);
   assert.equal(part.ok, true);
   assert.equal(part.sync.station_projects[0].status, "active");
   assert.equal(part.sync.station_projects[0].progress_pct, 50);
   assert.equal(part.sync.pilot.cargo.find((item) => item.id === "metal").amount, 2);
 
   // PilotA delivers remaining 10t teknoloji -> completes station!
-  const done = await post(tokenA, { cmd: "contribute_station", project_id: "test_sys_st1" });
+  const replay = await post(tokenA, first);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.message, part.message);
+  assert.equal(replay.sync.pilot.credits, part.sync.pilot.credits);
+  assert.equal((await send(tokenA, { ...first, amount: 1 })).status, 409);
+
+  const final = { cmd: "contribute_station", project_id: "test_sys_st1", delivery_id: "b".repeat(32) };
+  // Abort the very last required write, after cargo, credits, the outpost, and its
+  // market have all been written inside the batch. Everything must roll back.
+  sql.exec(`CREATE TRIGGER fail_opening_notice BEFORE INSERT ON global_notices
+            WHEN NEW.kind = 'station' BEGIN SELECT RAISE(ABORT, 'injected write fault'); END;`);
+  const failed = await send(tokenA, final);
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.json()).retryable, true);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM station_delivery_receipts").get().n, 1);
+  assert.equal(sql.prepare("SELECT status FROM station_projects").get().status, "active");
+  assert.equal(sql.prepare("SELECT credits FROM pilots WHERE pilot_name='PilotA'").get().credits, part.sync.pilot.credits);
+  assert.equal(JSON.parse(sql.prepare("SELECT cargo_json FROM pilots WHERE pilot_name='PilotA'").get().cargo_json).find(c => c.id === "teknoloji").amount, 10);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM dynamic_stations").get().n, 0);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM markets WHERE station_id='test_sys_st1'").get().n, 0);
+  sql.exec("DROP TRIGGER fail_opening_notice");
+
+  // A request already computing old pilot state may not resurrect delivered cargo.
+  let done, concurrentReplay;
+  hooks.beforeRun = async (query) => {
+    if (!query.startsWith("INSERT OR REPLACE INTO pilots")) return;
+    hooks.beforeRun = undefined;
+    const results = await Promise.all([post(tokenA, final), post(tokenA, final)]);
+    done = results.find(x => x.ok && !x.replayed);
+    concurrentReplay = results.find(x => x.replayed);
+  };
+  const staleUndock = await send(tokenA, { cmd: "undock" });
+  assert.equal(staleUndock.status, 409);
+  assert.equal(concurrentReplay?.message, done?.message);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM station_delivery_receipts").get().n, 2);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM global_notices WHERE kind='station'").get().n, 1);
+  assert.ok(sql.prepare("SELECT COUNT(*) n FROM markets WHERE station_id='test_sys_st1'").get().n > 0);
   assert.equal(done.ok, true);
   assert.equal(done.sync.station_projects[0].status, "completed");
   assert.equal(done.sync.station_projects[0].founders[0].pilot_name, "PilotA");
@@ -192,9 +237,9 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   // Planet naming: namable_bodies visible before naming, gone after naming, duplicate rejected
   assert.equal(refA.sync.exploration.namable_bodies.length, 1);
   assert.equal(refA.sync.exploration.namable_bodies[0].body_id, "test_sys_p1");
-  beforeRun = (query) => {
+  hooks.beforeRun = (query) => {
     if (!query.startsWith("UPDATE dynamic_systems SET bodies_json")) return;
-    beforeRun = undefined;
+    hooks.beforeRun = undefined;
     const original = sql.prepare("SELECT bodies_json FROM dynamic_systems WHERE id = 'test_sys'").get();
     const bodies = JSON.parse(original.bodies_json);
     bodies[0].description = "Another update";
@@ -210,5 +255,42 @@ test("station construction, founder perks (<=30%), and planet naming end-to-end"
   const dupNamed = await post(tokenA, { cmd: "name_planet", body_id: "test_sys_p1", custom_name: "Başka İsim" });
   assert.equal(dupNamed.ok, false);
 
+  sql.close();
+});
+
+test("two pilots racing to finish an outpost cannot both deliver the final cargo", async () => {
+  const sql = new DatabaseSync(":memory:");
+  sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  sql.prepare(`INSERT INTO station_projects (id, system_id, name, pos_x, pos_y, pos_z, requirements_json)
+    VALUES ('race_site', 'merkez', 'Race Site', 500, 0, 500, ?)`).run('{"metal":8}');
+  const pilot = sql.prepare(`INSERT INTO pilots (pilot_name, token, pass_hash, docked_station_id, cargo_json)
+    VALUES (?, ?, '', 'race_site', ?)`);
+  const full = '[{"id":"metal","amount":8}]';
+  pilot.run("RaceA", "a".repeat(64), full);
+  pilot.run("RaceB", "b".repeat(64), full);
+  let release;
+  const bothClaiming = new Promise(resolve => { release = resolve; });
+  let claims = 0;
+  const DB = d1(sql, {
+    async beforeBatch(queries) {
+      if (!queries[0].startsWith("INSERT INTO station_delivery_receipts")) return;
+      if (++claims === 2) release();
+      await bothClaiming;
+    },
+  });
+  const deliver = (who) => worker.fetch(new Request("https://test.invalid/api/action", {
+    method: "POST", body: JSON.stringify({ token: who.repeat(64), delivery_id: who.repeat(32),
+      cmd: "contribute_station", project_id: "race_site" }),
+  }), { DB });
+  const responses = await Promise.all([deliver("a"), deliver("b")]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM station_delivery_receipts").get().n, 1);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM global_notices WHERE kind='station'").get().n, 1);
+  const states = sql.prepare("SELECT cargo_json, credits FROM pilots ORDER BY credits").all();
+  assert.equal(states[0].cargo_json, full);
+  assert.equal(states[0].credits, 1200);
+  assert.equal(states[1].cargo_json, "[]");
+  assert.ok(states[1].credits > 1200);
+  assert.equal(sql.prepare("SELECT delivered_json FROM station_projects").get().delivered_json, '{"metal":8}');
   sql.close();
 });

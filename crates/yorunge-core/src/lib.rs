@@ -1456,6 +1456,7 @@ impl Simulation {
             self.pilot.ship_locations.remove(new_spec.id);
             self.pilot.ship.class = target_class;
             self.pilot.fuel = self.pilot.fuel.min(self.pilot.ship.max_fuel());
+            self.pilot.hull = self.pilot.hull.min(self.pilot.ship.max_hull());
             format!(
                 "Gemi değiştirildi: {} artık aktif! ({} {} istasyonuna park edildi.)",
                 new_spec.name, old_spec.name, st_name
@@ -1472,6 +1473,7 @@ impl Simulation {
             self.pilot.owned_ships.push(new_spec.id.to_string());
             self.pilot.ship.class = target_class;
             self.pilot.fuel = self.pilot.ship.max_fuel();
+            self.pilot.hull = self.pilot.ship.max_hull();
             format!(
                 "Yeni gemi satın alındı: {} (-{} GPL)! ({} {} istasyonuna park edildi.)",
                 new_spec.name, new_spec.price, old_spec.name, st_name
@@ -2817,7 +2819,7 @@ impl Simulation {
                 None => "null".into(),
             };
             out.push_str(&format!(
-                "{{\"id\":{},\"name\":{},\"role\":{},\"desc\":{},\"price\":{},\"net_price\":{},\"cargo\":{},\"fuel\":{:.0},\"warp\":{:.1},\"mining\":{:.2},\"scan\":{:.2},\"active\":{},\"owned\":{},\"parked_station_id\":{},\"parked_station_name\":{}}}",
+                "{{\"id\":{},\"name\":{},\"role\":{},\"desc\":{},\"price\":{},\"net_price\":{},\"cargo\":{},\"fuel\":{:.0},\"warp\":{:.1},\"speed\":{:.0},\"hull\":{:.0},\"mining\":{:.2},\"scan\":{:.2},\"active\":{},\"owned\":{},\"parked_station_id\":{},\"parked_station_name\":{}}}",
                 escape_json(sp.id),
                 escape_json(sp.name),
                 escape_json(sp.role),
@@ -2827,6 +2829,8 @@ impl Simulation {
                 sp.base_cargo,
                 sp.base_fuel,
                 sp.base_warp_range,
+                sp.max_speed,
+                sp.base_hull,
                 sp.mining_power,
                 sp.scan_speed,
                 if is_active { "true" } else { "false" },
@@ -3429,6 +3433,42 @@ fn segment_blocked(sys: &universe::StarSystem, a: Vec3, b: Vec3) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_fleet_ships_can_be_bought_parked_and_switched_locally() {
+        assert_eq!(ShipClass::all().len(), 7);
+        let premium_tail: Vec<_> = ShipClass::all()[3..]
+            .iter()
+            .map(|ship| ship.spec().id)
+            .collect();
+        assert_eq!(premium_tail, ["poyraz", "siper", "atlas", "kesif"]);
+        for (id, price, cargo_cap, fuel, hull) in [
+            ("poyraz", 9_500, 23, 145., 82.),
+            ("siper", 16_500, 63, 245., 280.),
+            ("atlas", 21_000, 124, 225., 245.),
+            ("kesif", 36_000, 32, 260., 150.),
+        ] {
+            let mut s = Simulation::new();
+            s.pilot.docked_station_id = Some("merkez_limani".into());
+            s.pilot.credits = 50_000;
+            s.pilot.ship.upgrades.cargo_level = 1;
+            s.pilot.ship.upgrades.fuel_level = 1;
+            s.buy_ship(id).unwrap();
+            assert_eq!(s.pilot.ship.spec().id, id);
+            assert_eq!(s.pilot.ship.cargo_capacity(), cargo_cap);
+            assert_eq!(s.pilot.credits, 50_000 - price);
+            assert_eq!(s.pilot.fuel, fuel);
+            assert_eq!(s.pilot.hull, hull);
+            assert_eq!(s.pilot.ship_locations["mekik"], "merkez_limani");
+            assert!(s.buy_ship(id).is_err());
+            s.buy_ship("mekik").unwrap();
+            assert_eq!(s.pilot.ship_locations[id], "merkez_limani");
+            assert_eq!(s.pilot.hull, hull.min(100.));
+            s.buy_ship(id).unwrap();
+            assert_eq!(s.pilot.credits, 50_000 - price);
+            assert!(!s.pilot.ship_locations.contains_key(id));
+        }
+    }
 
     #[test]
     fn discovery_sync_uses_universea_sky() {
