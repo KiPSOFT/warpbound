@@ -318,7 +318,6 @@ export async function loadDynamicUniverse(db, baseWorld) {
       delivered,
       contributions,
       max_perk_pct: maxPerkPct,
-      unit_pay_mult: Number(proj.unit_pay_mult) || 1.25,
       status: proj.status || "active",
       founders,
       created_unix: Number(proj.created_unix) || 0,
@@ -360,7 +359,6 @@ export async function loadDynamicUniverse(db, baseWorld) {
         delivered,
         founders,
         max_perk_pct: maxPerkPct,
-        unit_pay_mult: projectEntry.unit_pay_mult,
       };
       dynamicStations.push(siteObj);
       allStations[proj.id] = siteObj;
@@ -832,7 +830,6 @@ KURALLAR:
    - Tip (${stationKinds.join(", ")}) ve hedef yörünge seç ("planet" veya "belt").
    - "requirements": 2-3 emtia seç (metal, teknoloji, yakit_hucresi, cevher, tibbi, gida) ve toplamı 90–210 ton arasında olsun (her biri 20–100 ton).
    - "max_perk_pct": 0.15 ile 0.30 arasında kurucu ortaklık maksimum ayrıcalık oranı seç (asla 0.30'u geçmez).
-   - "unit_pay_mult": 1.15 ile 1.45 arasında malzeme teslimat ödeme çarpanı seç.
 5. 4 ile 7 arasında gezegen seç ("inner", "habitable", "outer" ve mutlaka 1–2 adet "deep_space" dahil). Her isim ve açıklama hem Türkçe hem İngilizce ("_en") olsun!
 6. Sistemin hikâyesine uygun tek bir görsel gök olayı seç: clear (sakin yıldızlar), nebula (gaz ve toz), aurora (yalnızca manyetik alanlı gezegenlerin üst atmosferinde kutup ışıkları), comet (kuyruğu ana yıldızdan uzağa yönelen kuyruklu yıldız) veya meteor_shower (uzayda ışıksız meteoroitler, atmosferde meteor izleri). Aurora için şu türlerden en az biri gerekli: ${[...AURORA_WORLDS].join(", ")}. Meteor için atmosferli bir gezegen gerekli: ${[...METEOR_WORLDS].join(", ")}. Yıldız rüzgârlarını görünür ışık olarak betimleme. Sakin gökyüzü de geçerli bir seçimdir. Yakın keşiflerdeki seçimleri çeşitlendir: ${world.dynamicSystems.slice(-5).map(s => s.sky_type).join(", ") || "yok"}. Bu seçim hasar vermez.
 
@@ -877,7 +874,6 @@ JSON formatı:
     "has_research": true | false,
     "description": "Türkçe 1 cümlelik açıklama",
     "max_perk_pct": 0.25,
-    "unit_pay_mult": 1.25,
     "requirements": { "metal": 65, "teknoloji": 40, "yakit_hucresi": 35 }
   },
   "reasoning": "Universea'nın bu sistemi neden bu yıldız/gezegen/kuşak/şantiye düzeniyle tasarladığına dair 1 cümlelik admin notu"
@@ -1207,7 +1203,6 @@ JSON formatı:
     description: String(rawSp.description || "Yeni keşfedilen sistemdeki ilk işbirlikçi istasyon şantiyesi.").slice(0, 180),
     requirements: sanitizeProjectRequirements(rawSp.requirements, existingCoords.length),
     max_perk_pct: Number(Math.max(0.10, Math.min(0.30, Number(rawSp.max_perk_pct) || 0.25)).toFixed(2)),
-    unit_pay_mult: Number(Math.max(1.15, Math.min(1.45, Number(rawSp.unit_pay_mult) || 1.25)).toFixed(2)),
   };
 
   const payload = {
@@ -1308,7 +1303,7 @@ JSON formatı:
       "payload": {
         // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "class": "heavy", "loot": "metal", "tons": 2, "clear_others": false } }
         // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
-        // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "name_en": "Station Name", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "...", "requirements": { "metal": 70, "teknoloji": 45, "yakit_hucresi": 35 }, "max_perk_pct": 0.25, "unit_pay_mult": 1.25 }
+        // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "name_en": "Station Name", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "...", "requirements": { "metal": 70, "teknoloji": 45, "yakit_hucresi": 35 }, "max_perk_pct": 0.25 }
       }
     }
   ]
@@ -1499,17 +1494,16 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
         const bpPos = Array.isArray(bp.pos) && bp.pos.length === 3 ? bp.pos : [3200, 120, 2400];
         const bpReq = sanitizeProjectRequirements(bp.requirements, 0);
         const bpMaxPerk = Number(Math.max(0.10, Math.min(0.30, Number(bp.max_perk_pct) || 0.25)).toFixed(2));
-        const bpPayMult = Number(Math.max(1.15, Math.min(1.45, Number(bp.unit_pay_mult) || 1.25)).toFixed(2));
         await db.prepare(
           `INSERT OR REPLACE INTO station_projects
-           (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, unit_pay_mult, status, founders_json, created_unix, completed_unix)
-           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'{}','{}',?16,?17,'active','[]',?18,NULL)`
+           (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, status, founders_json, created_unix, completed_unix)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'{}','{}',?16,'active','[]',?17,NULL)`
         ).bind(
           bp.id, sysId, bp.name || bp.id, bp.name_en || bp.name || bp.id, bp.kind || "outpost",
           Number(bpPos[0]) || 3200, Number(bpPos[1]) || 120, Number(bpPos[2]) || 2400,
           Number(bp.radius) || 225, Number(bp.dock_r) || 620, Number(bp.fuel_price) || 2.0,
           bp.has_shipyard ? 1 : 0, bp.has_research ? 1 : 0, bp.description || "",
-          JSON.stringify(bpReq), bpMaxPerk, bpPayMult, now
+          JSON.stringify(bpReq), bpMaxPerk, now
         ).run().catch(() => {});
 
         const noticeTr = `🏗️ İSTASYON İNŞAATI BAŞLADI: ${payload.name} sisteminde '${bp.name}' şantiyesi kuruldu! Görevler sekmesinden malzeme taşıyarak kurucu ortak olun (maks +%${Math.round(bpMaxPerk * 100)} ayrıcalık)!`;
@@ -1554,19 +1548,18 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     const pz = Math.round(3200 + Math.sin(angle) * 2400);
     const reqs = sanitizeProjectRequirements(payload.requirements || { metal: 70, teknoloji: 45, yakit_hucresi: 35 }, existingInSys.length);
     const maxPerkPct = Number(Math.max(0.10, Math.min(0.30, Number(payload.max_perk_pct) || 0.25)).toFixed(2));
-    const unitPayMult = Number(Math.max(1.15, Math.min(1.45, Number(payload.unit_pay_mult) || 1.25)).toFixed(2));
 
     await db.prepare(
       `INSERT OR REPLACE INTO station_projects
-       (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, unit_pay_mult, status, founders_json, created_unix, completed_unix)
-       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,225,620,?9,?10,?11,?12,?13,'{}','{}',?14,?15,'active','[]',?16,NULL)`
+       (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, status, founders_json, created_unix, completed_unix)
+       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,225,620,?9,?10,?11,?12,?13,'{}','{}',?14,'active','[]',?15,NULL)`
     ).bind(
       stId, sysId, stName, stNameEn, kind, px, py, pz,
       Number(payload.fuel_price) || 1.9,
       payload.has_shipyard ? 1 : 0,
       payload.has_research ? 1 : 0,
       String(payload.description || "Universea tarafından başlatılan yeni istasyon şantiyesi.").slice(0, 200),
-      JSON.stringify(reqs), maxPerkPct, unitPayMult, now
+      JSON.stringify(reqs), maxPerkPct, now
     ).run();
 
     const sysName = world.allSystems[sysId]?.name || sysId;
