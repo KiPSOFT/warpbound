@@ -487,8 +487,8 @@
       <p>${isEn() ? "Still needed at the construction site:" : "Şantiyenin beklediği malzemeler:"}</p>
       <ul class="chip-row">${cargo}</ul>
       <p>${isEn()
-        ? "Use cargo you already have or check a working station’s market. Sign in before flying so you can deliver from Missions once docked."
-        : "Ambarındaki malzemeyi götür veya faal bir istasyonun pazarına bak. Uçmadan önce pilot hesabınla giriş yap; yanaşınca Görevler’den teslim et."}</p>
+        ? "Use cargo you already have or check a working station’s market. Sign in before flying so you can deliver from Missions once docked. Contributions earn founder share, not GPL."
+        : "Ambarındaki malzemeyi götür veya faal bir istasyonun pazarına bak. Uçmadan önce pilot hesabınla giriş yap; yanaşınca Görevler’den teslim et. Katkın GPL değil, kurucu payı kazandırır."}</p>
       <a class="btn btn-primary" href="${esc(href)}">${isEn() ? "Open route in cockpit" : "Rotayı kokpitte aç"}</a>`;
   }
 

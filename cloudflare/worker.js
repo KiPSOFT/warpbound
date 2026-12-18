@@ -229,7 +229,6 @@ function formatStationProject(proj, dynWorld) {
     total_delivered: totalDelivered,
     progress_pct: progressPct,
     max_perk_pct: Math.min(0.30, Math.max(0.05, Number(proj.max_perk_pct) || 0.25)),
-    unit_pay_mult: Number(proj.unit_pay_mult) || 1.25,
     founders: Array.isArray(proj.founders) ? proj.founders : [],
     completed_unix: proj.completed_unix || null,
   };
@@ -312,7 +311,6 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
   const delivered = parseJsonSafe(project.delivered_json, {});
   const contributions = parseJsonSafe(project.contributions_json, {});
   const summary = [];
-  let pay = 0;
   let cargo = parseJsonSafe(p.cargo_json, []);
   // Keep legacy 'deliver all' behavior; the server always caps against both outstanding
   // requirements and the authoritative cargo hold.
@@ -323,8 +321,6 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
     cargo = removeCargo(cargo, cid, take);
     delivered[cid] = have + take;
     contributions[p.pilot_name] = (Number(contributions[p.pilot_name]) || 0) + take;
-    const unitPay = (COMMODITIES[cid]?.base || 50) * (Number(project.unit_pay_mult) || 1.25);
-    pay += Math.round(take * unitPay);
     summary.push(`${take}t ${COMMODITIES[cid]?.name || cid}`);
   }
   if (!summary.length) {
@@ -337,9 +333,10 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
   const completed = Object.entries(requirements).every(([cid, need]) => (Number(delivered[cid]) || 0) >= Math.max(0, Number(need) || 0));
   const founder = founders.find((f) => f.pilot_name === p.pilot_name);
   const share = founder ? ` · Kurucu Payınız: %${founder.share_pct} (+%${founder.perk_pct} ayrıcalık)` : "";
+  const recorded = `🏗️ Şantiyeye ${summary.join(", ")} teslim edildi. Katkınız kurucu kaydına işlendi${share}.`;
   const message = completed
-    ? `🏗️ Şantiyeye ${summary.join(", ")} teslim edildi (+${pay} GPL)! 🎉 İSTASYON TAMAMLANDI ve hizmete açıldı!`
-    : `🏗️ Şantiyeye ${summary.join(", ")} teslim edildi (+${pay} GPL${share}).`;
+    ? `${recorded} 🎉 İSTASYON TAMAMLANDI ve hizmete açıldı!`
+    : recorded;
 
   // D1 batches are atomic. Claim the receipt only if *both* snapshots still match.
   // Every later write is conditional on this attempt winning that claim, not just on
@@ -353,7 +350,7 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
      WHERE EXISTS (
        SELECT 1 FROM station_projects WHERE id = ?6 AND status = 'active'
        AND requirements_json = ?7 AND delivered_json = ?8 AND contributions_json = ?9
-       AND max_perk_pct = ?16 AND unit_pay_mult = ?17
+       AND max_perk_pct = ?16
      ) AND EXISTS (
        SELECT 1 FROM pilots WHERE pilot_name = ?1 AND docked_station_id = ?6 AND system_id = ?10
          AND token = ?11 AND credits = ?12 AND json(cargo_json) = json(?13)
@@ -363,7 +360,7 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
      ON CONFLICT (pilot_name, request_id) DO NOTHING`
   ).bind(p.pilot_name, requestId, attempt, intent, message, projectId, project.requirements_json,
     project.delivered_json, project.contributions_json, p.system_id, p.token, p.credits,
-    p.cargo_json, p.exploration_json, p.delivery_seq, project.max_perk_pct, project.unit_pay_mult);
+    p.cargo_json, p.exploration_json, p.delivery_seq, project.max_perk_pct);
 
   const writes = [
     claim,
@@ -371,9 +368,9 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
       founders_json = ?3, status = ?4, completed_unix = ?5 WHERE id = ?6 AND ${owns(7, 8, 9)}`)
       .bind(JSON.stringify(delivered), JSON.stringify(contributions), JSON.stringify(founders),
         completed ? "completed" : "active", completed ? now : null, projectId, p.pilot_name, requestId, attempt),
-    db.prepare(`UPDATE pilots SET cargo_json = ?1, credits = credits + ?2, last_notice = ?3,
-      last_seen_unix = MAX(last_seen_unix, ?4) WHERE pilot_name = ?5 AND ${owns(5, 6, 7)}`)
-      .bind(JSON.stringify(cargo), pay, message, now, p.pilot_name, requestId, attempt),
+    db.prepare(`UPDATE pilots SET cargo_json = ?1, last_notice = ?2,
+      last_seen_unix = MAX(last_seen_unix, ?3) WHERE pilot_name = ?4 AND ${owns(4, 5, 6)}`)
+      .bind(JSON.stringify(cargo), message, now, p.pilot_name, requestId, attempt),
   ];
   if (completed) {
     writes.push(db.prepare(

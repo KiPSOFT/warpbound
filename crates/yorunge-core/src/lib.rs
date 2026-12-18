@@ -1732,6 +1732,9 @@ impl Simulation {
                             id: bid.clone(),
                             name: b.get("name").and_then(|v| v.as_str()).unwrap_or(&bid).to_string(),
                             name_en: b.get("name_en").and_then(|v| v.as_str()).filter(|v| !v.is_empty()).map(str::to_owned),
+                            hidden_from_chart: matches!(bkind, universe::BodyKind::Planet | universe::BodyKind::Moon)
+                                && b.get("namable").and_then(|v| v.as_bool()).unwrap_or(false)
+                                && b.get("named_by").and_then(|v| v.as_str()).is_none_or(str::is_empty),
                             kind: bkind,
                             planet_type: b.get("planet_type").and_then(|v| v.as_str()).unwrap_or("terran").to_string(),
                             pos,
@@ -2976,11 +2979,12 @@ impl Simulation {
                     universe::BodyKind::Anomaly => "anomaly",
                 };
                 out.push_str(&format!(
-                    "{{\"id\":{},\"name\":{},\"name_en\":{},\"kind\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"name_en\":{},\"kind\":{},\"hidden_from_chart\":{},\"x\":{:.0},\"y\":{:.0},\"z\":{:.0},\"dist_m\":{:.0},\"color\":{},\"desc\":{}}}",
                     escape_json(&b.id),
                     escape_json(&b.name),
                     b.name_en.as_deref().map(escape_json).unwrap_or_else(|| "null".into()),
                     escape_json(bkind),
+                    b.hidden_from_chart,
                     b.pos.x,
                     b.pos.y,
                     b.pos.z,

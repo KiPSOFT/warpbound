@@ -245,6 +245,8 @@ impl World {
             "refinery",
             "mining",
             "outpost",
+            "construction_station",
+            "construction_hangar",
             "research",
             "shipyard",
             "mekik",
@@ -723,6 +725,13 @@ impl World {
             } else {
                 origin
             };
+            if st.under_construction {
+                add(
+                    6, "construction_hangar", bay_origin, 1., 0., 1., zero,
+                    Vec3::new(1., 0.47, 0.07), identity,
+                );
+                return;
+            }
             if self.bay_camera.is_none() && bay_origin.z > 10. {
                 add(6, "bay", bay_origin, 1., 0., 0., zero, accent, identity);
             }
@@ -874,13 +883,17 @@ impl World {
         }
         for st in &sys.stations {
             use StationKind::*;
-            let (name, rate) = match st.kind {
-                TradeHub => ("hub", 0.1),
-                Research => ("research", 0.1),
-                Outpost => ("outpost", 0.1),
-                MiningPost => ("mining", 0.04),
-                Refinery => ("refinery", 0.1),
-                Shipyard => ("shipyard", 0.),
+            let (name, rate) = if st.under_construction {
+                ("construction_station", 0.035)
+            } else {
+                match st.kind {
+                    TradeHub => ("hub", 0.1),
+                    Research => ("research", 0.1),
+                    Outpost => ("outpost", 0.1),
+                    MiningPost => ("mining", 0.04),
+                    Refinery => ("refinery", 0.1),
+                    Shipyard => ("shipyard", 0.),
+                }
             };
             add(
                 1,
@@ -1454,7 +1467,7 @@ mod tests {
         let mut sim = Simulation::new();
         let mut render = |sim: &Simulation, name: &str| {
             world.hide_rings = name.ends_with("_no_ring");
-            world.bay_camera = (name == "inspect_bay").then_some((0.34, 0.15));
+            world.bay_camera = matches!(name, "inspect_bay" | "construction_inspect").then_some((0.34, 0.15));
             world.orbit = name.starts_with("external").then(Default::default);
             if name.starts_with("external_") {
                 let camera = world.orbit.as_mut().unwrap();
@@ -1484,6 +1497,9 @@ mod tests {
                     | "inspect_bay"
                     | "bay_reference"
                     | "bay_approach"
+                    | "construction_hangar"
+                    | "construction_approach"
+                    | "construction_inspect"
                     | "services"
                     | "trade"
                     | "ships"
@@ -1491,11 +1507,14 @@ mod tests {
             ) {
                 let mut docked = Simulation::new();
                 docked.pilot.docked_station_id = Some("merkez_limani".into());
+                if name.starts_with("construction_") {
+                    docked.universe.systems[0].stations[0].under_construction = true;
+                }
                 world.bay_progress = match name {
                     "opening" => 0.21,
                     "entry" => 0.43,
                     "landing" => 0.76,
-                    "bay_approach" => 0.85,
+                    "bay_approach" | "construction_approach" => 0.85,
                     _ => 1.,
                 };
                 world.draw(&d, &q, &mut enc, &view, &docked, 1280. / 720.);
@@ -1568,7 +1587,27 @@ mod tests {
                         > 5000
                 );
             }
-            if let Ok(dir) = std::env::var("WARPBOUND_FRAMES") {
+            if name == "construction_outside" {
+                assert!(world.commands.contains(&(1, "construction_station")));
+                assert!(!world.commands.contains(&(1, "hub")));
+            }
+            if matches!(name, "construction_hangar" | "construction_approach" | "construction_inspect") {
+                assert!(world.commands.contains(&(6, "construction_hangar")));
+                assert!(!world.commands.contains(&(6, "shuttlebay")));
+                assert!(!world.commands.iter().any(|(pipeline, _)| matches!(pipeline, 2 | 7)));
+            }
+            let snapshot_dir = std::env::var("WARPBOUND_FRAMES").ok().or_else(|| {
+                match name {
+                    "external_poyraz" | "external_siper" | "external_atlas" | "external_kesif" => {
+                        std::env::var("WARPBOUND_FLEET_FRAMES").ok()
+                    }
+                    _ if name.starts_with("construction_") => {
+                        std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
+                    }
+                    _ => None,
+                }
+            });
+            if let Some(dir) = snapshot_dir {
                 let mut ppm = b"P6\n1280 720\n255\n".to_vec();
                 ppm.extend_from_slice(&rgb);
                 std::fs::write(std::path::Path::new(&dir).join(format!("{name}.ppm")), ppm)
@@ -1661,6 +1700,14 @@ mod tests {
             preview.universe.systems[0].stations[0].kind = kind;
             render(&preview, name);
         }
+        preview.universe.systems[0].stations[0].kind = TradeHub;
+        let station = render(&preview, "station_hub");
+        preview.universe.systems[0].stations[0].under_construction = true;
+        let construction = render(&preview, "construction_outside");
+        assert_ne!(station, construction);
+        render(&preview, "construction_hangar");
+        render(&preview, "construction_approach");
+        render(&preview, "construction_inspect");
         preview.universe.systems[0].stations.clear();
         preview.universe.systems[0].sky = yorunge_core::universe::Sky::Comet;
         preview.pilot.pos = Vec3::new(13000., 0., 24000.);

@@ -128,7 +128,14 @@ layout(set=0,binding=2) uniform sampler texSampler;
 void main(){
   shade();
   if (uConstruction) {
-    result.rgb = mix(result.rgb, luma(result.rgb) * vec3(1.32, 0.82, 0.42), 0.48);
+    // Unfinished steel stays matte; stand-alone worksite beacons remain legible
+    // at a distance and pulse in sequence around the exposed frame.
+    if (vColor.a > 0.7) {
+      float pulse = 0.52 + 0.48 * pow(0.5 + 0.5 * sin(uTime * 2.6 + vLocalPos.z * 5.2), 3.0);
+      result.rgb = vec3(1.0, 0.49, 0.075) * (0.85 + 0.75 * pulse);
+    } else {
+      result.rgb = mix(result.rgb, luma(result.rgb) * vec3(1.22, 0.82, 0.47), 0.18);
+    }
   }
   result.rgb = pow(max(result.rgb,vec3(0.0)),vec3(2.2));
 }

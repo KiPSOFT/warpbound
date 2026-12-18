@@ -1,6 +1,6 @@
 use super::*;
 pub(super) mod board_route;
-mod frontier;
+pub(super) mod frontier;
 pub(super) mod services;
 use controls::EDGE;
 
@@ -143,6 +143,7 @@ impl Interface {
             Color32::from_black_alpha(192),
         );
         let docked = s.pilot.docked_station_id.is_some();
+        let at_site = frontier::docked_site(s).is_some();
         let window = egui::Window::new("Warpbound")
             .id("nav".into())
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -288,7 +289,7 @@ impl Interface {
                 pill(
                     ui,
                     if docked {
-                        if services::station(d).is_some_and(|st| st["under_construction"] == true) {
+                        if at_site {
                             tr(en, "ŞANTİYEDE", "AT CONSTRUCTION SITE").into()
                         } else {
                             tr(en, "LİMANDA", "DOCKED").into()
@@ -296,7 +297,9 @@ impl Interface {
                     } else {
                         tr(en, "SERBEST UÇUŞ", "FREE FLIGHT").into()
                     },
-                    if docked {
+                    if at_site {
+                        GOLD
+                    } else if docked {
                         Color32::from_rgb(86, 224, 152)
                     } else {
                         GOLD
@@ -418,6 +421,7 @@ impl Interface {
             }
             let height = (size.y - (ui.cursor().top() - top) - 4.).max(80.);
             let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
+            let stars = self.tab == 1;
             let mut list = |ui: &mut Ui| {
                 let scroll = ScrollArea::vertical()
                     .id_salt(self.tab)
@@ -426,7 +430,10 @@ impl Interface {
                 scroll.show(ui, |ui| {
                     ui.set_width((ui.available_width() - 13.).max(150.));
                     ui.spacing_mut().item_spacing = vec2(8., 8.);
-                    if self.tab == 2 {
+                    if frontier::docked_status(ui, s, &self.net, en, self.tab != 2) {
+                        self.tab = 2;
+                    }
+                    if self.tab == 2 && !at_site {
                         if let Some(id) = self.board_project.as_deref() {
                             let mut dismiss = false;
                             let route = board_route::card(
@@ -464,7 +471,7 @@ impl Interface {
                         vec2(width, height),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            chart(ui, d, self.tab == 1, vec2(width, height), en);
+                            chart(ui, d, stars, vec2(width, height), en);
                         },
                     );
                     ui.add_space(12.);
@@ -501,18 +508,7 @@ fn tab_contents(
                 return None;
             };
             let stars = tab == 1;
-            let mut objects = vec![];
-            if stars {
-                for v in rows(&d["systems"]) {
-                    objects.push((v, "system"));
-                }
-            } else {
-                for key in ["stations", "bodies"] {
-                    for v in rows(&sys[key]) {
-                        objects.push((v, key));
-                    }
-                }
-            }
+            let objects = chart_objects(d, sys, stars);
             if !split {
                 chart(ui, d, stars, vec2(ui.available_width(), 230.), en);
             }
@@ -704,6 +700,23 @@ fn object_color(v: &Value) -> Color32 {
         .and_then(|c| Color32::from_hex(c).ok())
         .unwrap_or(DIM)
 }
+// Feed both the drawn map and its navigation target list from the same
+// filtered objects (including the calculation of orbit rings and map bounds).
+fn chart_objects<'a>(d: &'a Value, sys: &'a Value, stars: bool) -> Vec<(&'a Value, &'static str)> {
+    if stars {
+        return rows(&d["systems"]).iter().map(|v| (v, "system")).collect();
+    }
+    ["stations", "bodies"]
+        .into_iter()
+        .flat_map(|kind| {
+            rows(&sys[kind])
+                .iter()
+                .filter(move |v| kind != "bodies" || v["hidden_from_chart"] != true)
+                .map(move |v| (v, kind))
+        })
+        .collect()
+}
+
 fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
     let Some(sys) = rows(&d["systems"])
         .iter()
@@ -712,18 +725,7 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
         return;
     };
 
-    let mut objects = vec![];
-    if stars {
-        for v in rows(&d["systems"]) {
-            objects.push((v, "system"));
-        }
-    } else {
-        for key in ["stations", "bodies"] {
-            for v in rows(&sys[key]) {
-                objects.push((v, key));
-            }
-        }
-    }
+    let objects = chart_objects(d, sys, stars);
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter_at(r);
     p.rect_filled(r, 8., Color32::from_rgb(9, 13, 18));
@@ -920,4 +922,41 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
         FontId::proportional(11.),
         DIM,
     );
+}
+
+#[cfg(test)]
+mod chart_tests {
+    use super::*;
+
+    #[test]
+    fn unnamed_worlds_are_not_map_targets_until_globally_named() {
+        let mut sim = Simulation::new();
+        sim.pilot.system_id = "fixture_system".into();
+        for named in [false, true] {
+            let planet = if named {
+                json!({"id":"fixture_planet","kind":"planet","name":"Atlas Prime","namable":false,"named_by":"Pilot"})
+            } else {
+                json!({"id":"fixture_planet","kind":"planet","name":"S-1","namable":true,"named_by":null})
+            };
+            let payload = json!({"cmd":"sync_from_server","dynamic_systems":[{
+                "id":"fixture_system","name":"Fixture","bodies":[
+                    {"id":"fixture_star","kind":"star","name":"Fixture Star"},
+                    planet,
+                    {"id":"fixture_moon","kind":"moon","name":"S-1m","namable":true},
+                    {"id":"fixture_anomaly","kind":"anomaly","name":"Warp Signature"}
+                ]
+            }]});
+            sim.handle_command_json(&payload.to_string());
+            let d: Value = serde_json::from_str(&sim.state_json()).unwrap();
+            let system = rows(&d["systems"]).iter().find(|v| v["id"] == "fixture_system").unwrap();
+            assert!(rows(&system["bodies"]).iter().any(|b| b["id"] == "fixture_planet"),
+                "world should remain available to the scanner and the exploration UI");
+            let ids: Vec<_> = chart_objects(&d, system, false).into_iter()
+                .filter_map(|(v, _)| v["id"].as_str()).collect();
+            assert_eq!(ids.contains(&"fixture_planet"), named);
+            assert!(!ids.contains(&"fixture_moon"));
+            assert!(ids.contains(&"fixture_star"));
+            assert!(ids.contains(&"fixture_anomaly"));
+        }
+    }
 }
