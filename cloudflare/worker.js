@@ -248,6 +248,180 @@ function getPilotStationPerkRatio(dynWorld, stationId, pilotName) {
   return Math.min(0.30, Math.max(0, Number(f.perk_ratio) || 0));
 }
 
+// Attach the delivery ledger version to every authenticated pilot snapshot used by savePilot.
+const PILOT_WITH_DELIVERY_SEQ = `SELECT pilots.*, COALESCE(
+  (SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = pilots.pilot_name), 0
+) AS delivery_seq FROM pilots`;
+const conflictResponse = () => jsonResp({
+  ok: false, conflict: true,
+  error: "Pilot veya şantiye durumu değişti. Güncel durumu kontrol edip tekrar deneyin.",
+  error_en: "Pilot or construction state changed. Check the current state and try again.",
+}, 409);
+
+function parseStationDelivery(body, p) {
+  const supplied = body.delivery_id !== undefined;
+  if (supplied && (typeof body.delivery_id !== "string" || !/^[a-f0-9]{32}$/.test(body.delivery_id)
+      || typeof body.project_id !== "string" || !body.project_id)) {
+    return { error: jsonResp({ ok: false,
+      error: "Geçersiz teslimat kimliği veya şantiye.",
+      error_en: "Invalid delivery ID or construction site.",
+    }, 400) };
+  }
+  const projectId = String(body.project_id || p.docked_station_id || "");
+  const requested = body.commodity_id ? String(body.commodity_id) : "";
+  const commodityId = !requested || requested === "all" ? "" : requested;
+  const amount = commodityId && body.amount !== undefined
+    ? Math.max(0, Math.floor(Number(body.amount) || 0)) : null;
+  return {
+    supplied, projectId, commodityId, amount,
+    requestId: supplied ? body.delivery_id : randomHex(16),
+    intent: JSON.stringify([projectId, commodityId, amount]),
+  };
+}
+
+async function replayStationDelivery(db, p, delivery) {
+  const receipt = await db.prepare(
+    "SELECT intent_json, message FROM station_delivery_receipts WHERE pilot_name = ?1 AND request_id = ?2"
+  ).bind(p.pilot_name, delivery.requestId).first();
+  if (!receipt) return null;
+  if (delivery.intent !== receipt.intent_json) {
+    return jsonResp({ ok: false,
+      error: "Bu teslimat kimliği başka bir teslimat için kullanıldı.",
+      error_en: "This delivery ID has already been used for a different delivery.",
+    }, 409);
+  }
+  // Replay the original outcome, not stale cargo or an earlier galactic snapshot.
+  const currentPilot = await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE pilot_name = ?1`)
+    .bind(p.pilot_name).first();
+  return jsonResp({ ok: true, message: receipt.message, replayed: true,
+    sync: await buildSyncPayload(db, currentPilot, true),
+  });
+}
+
+async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
+  const { projectId, commodityId, amount, requestId, intent } = delivery;
+  if (!projectId || p.docked_station_id !== projectId) {
+    return jsonResp({ ok: false, error: "Malzeme teslim etmek için ilgili istasyon şantiyesine yanaşmalısınız.", error_en: "Dock at this construction site to deliver materials." }, 400);
+  }
+  const project = await db.prepare("SELECT * FROM station_projects WHERE id = ?1 AND status = 'active'").bind(projectId).first();
+  if (!project) {
+    return (delivery.supplied && await replayStationDelivery(db, p, delivery))
+      || jsonResp({ ok: false, error: "Aktif istasyon inşaat projesi bulunamadı.", error_en: "This station project is no longer active." }, 400);
+  }
+  const requirements = parseJsonSafe(project.requirements_json, {});
+  const delivered = parseJsonSafe(project.delivered_json, {});
+  const contributions = parseJsonSafe(project.contributions_json, {});
+  const summary = [];
+  let pay = 0;
+  let cargo = parseJsonSafe(p.cargo_json, []);
+  // Keep legacy 'deliver all' behavior; the server always caps against both outstanding
+  // requirements and the authoritative cargo hold.
+  for (const cid of commodityId ? [commodityId] : Object.keys(requirements)) {
+    const have = Math.max(0, Number(delivered[cid]) || 0);
+    const take = Math.min(cargoQty(cargo, cid), (Number(requirements[cid]) || 0) - have, amount ?? Infinity);
+    if (take <= 0) continue;
+    cargo = removeCargo(cargo, cid, take);
+    delivered[cid] = have + take;
+    contributions[p.pilot_name] = (Number(contributions[p.pilot_name]) || 0) + take;
+    const unitPay = (COMMODITIES[cid]?.base || 50) * (Number(project.unit_pay_mult) || 1.25);
+    pay += Math.round(take * unitPay);
+    summary.push(`${take}t ${COMMODITIES[cid]?.name || cid}`);
+  }
+  if (!summary.length) {
+    return (delivery.supplied && await replayStationDelivery(db, p, delivery))
+      || jsonResp({ ok: false, error: "Ambarınızda bu şantiyenin ihtiyaç duyduğu malzemelerden yok.", error_en: "Your cargo hold has none of the required materials." }, 400);
+  }
+
+  const total = Object.values(requirements).reduce((a, b) => a + Math.max(0, Number(b) || 0), 0);
+  const founders = computeFoundersList(contributions, total, project.max_perk_pct);
+  const completed = Object.entries(requirements).every(([cid, need]) => (Number(delivered[cid]) || 0) >= Math.max(0, Number(need) || 0));
+  const founder = founders.find((f) => f.pilot_name === p.pilot_name);
+  const share = founder ? ` · Kurucu Payınız: %${founder.share_pct} (+%${founder.perk_pct} ayrıcalık)` : "";
+  const message = completed
+    ? `🏗️ Şantiyeye ${summary.join(", ")} teslim edildi (+${pay} GPL)! 🎉 İSTASYON TAMAMLANDI ve hizmete açıldı!`
+    : `🏗️ Şantiyeye ${summary.join(", ")} teslim edildi (+${pay} GPL${share}).`;
+
+  // D1 batches are atomic. Claim the receipt only if *both* snapshots still match.
+  // Every later write is conditional on this attempt winning that claim, not just on
+  // the request ID (a competing/replayed attempt may already own that request ID).
+  const attempt = randomHex(16);
+  const owns = (a, b, c) => `EXISTS (SELECT 1 FROM station_delivery_receipts
+    WHERE pilot_name = ?${a} AND request_id = ?${b} AND attempt_id = ?${c})`;
+  const claim = db.prepare(
+    `INSERT INTO station_delivery_receipts (pilot_name, request_id, attempt_id, intent_json, message)
+     SELECT ?1, ?2, ?3, ?4, ?5
+     WHERE EXISTS (
+       SELECT 1 FROM station_projects WHERE id = ?6 AND status = 'active'
+       AND requirements_json = ?7 AND delivered_json = ?8 AND contributions_json = ?9
+       AND max_perk_pct = ?16 AND unit_pay_mult = ?17
+     ) AND EXISTS (
+       SELECT 1 FROM pilots WHERE pilot_name = ?1 AND docked_station_id = ?6 AND system_id = ?10
+         AND token = ?11 AND credits = ?12 AND json(cargo_json) = json(?13)
+         AND json(exploration_json) = json(?14)
+         AND COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?15
+     )
+     ON CONFLICT (pilot_name, request_id) DO NOTHING`
+  ).bind(p.pilot_name, requestId, attempt, intent, message, projectId, project.requirements_json,
+    project.delivered_json, project.contributions_json, p.system_id, p.token, p.credits,
+    p.cargo_json, p.exploration_json, p.delivery_seq, project.max_perk_pct, project.unit_pay_mult);
+
+  const writes = [
+    claim,
+    db.prepare(`UPDATE station_projects SET delivered_json = ?1, contributions_json = ?2,
+      founders_json = ?3, status = ?4, completed_unix = ?5 WHERE id = ?6 AND ${owns(7, 8, 9)}`)
+      .bind(JSON.stringify(delivered), JSON.stringify(contributions), JSON.stringify(founders),
+        completed ? "completed" : "active", completed ? now : null, projectId, p.pilot_name, requestId, attempt),
+    db.prepare(`UPDATE pilots SET cargo_json = ?1, credits = credits + ?2, last_notice = ?3,
+      last_seen_unix = MAX(last_seen_unix, ?4) WHERE pilot_name = ?5 AND ${owns(5, 6, 7)}`)
+      .bind(JSON.stringify(cargo), pay, message, now, p.pilot_name, requestId, attempt),
+  ];
+  if (completed) {
+    writes.push(db.prepare(
+      `INSERT OR REPLACE INTO dynamic_stations (id, system_id, name, kind, pos_x, pos_y, pos_z,
+         radius, dock_r, fuel_price, has_shipyard, has_research, description, created_unix)
+       SELECT id, system_id, name, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price,
+         has_shipyard, has_research, description, ?1 FROM station_projects WHERE id = ?2 AND ${owns(3, 4, 5)}`
+    ).bind(now, projectId, p.pilot_name, requestId, attempt));
+    for (const cid of Object.keys(COMMODITIES)) {
+      writes.push(db.prepare(`INSERT OR IGNORE INTO markets (station_id, commodity_id, stock)
+        SELECT ?1, ?2, 70 WHERE ${owns(3, 4, 5)}`).bind(projectId, cid, p.pilot_name, requestId, attempt));
+    }
+    const sysName = dynWorld.allSystems[project.system_id]?.name || project.system_id;
+    const sysDyn = dynWorld.dynamicSystems?.find((s) => s.id === project.system_id);
+    const sysNameEn = sysDyn?.name_en || sysName;
+    const topFounders = founders.slice(0, 3).map((f) => `${f.pilot_name} %${f.share_pct}`).join(", ");
+    const noticeTr = `🏛️ İSTASYON TAMAMLANDI: ${sysName} sisteminde '${project.name}' hizmete açıldı! Kurucu Ortaklar: ${topFounders}`;
+    const noticeEn = `🏛️ STATION COMPLETED: '${project.name_en || project.name}' is now operational in ${sysNameEn}! Founders: ${topFounders}`;
+    writes.push(db.prepare(`INSERT INTO global_notices (kind, text, text_en, ts_unix)
+      SELECT 'station', ?1, ?2, ?3 WHERE ${owns(4, 5, 6)}`)
+      .bind(noticeTr, noticeEn, now, p.pilot_name, requestId, attempt));
+  }
+
+  let transaction;
+  try {
+    transaction = await db.batch(writes);
+  } catch (error) {
+    console.error("Station delivery transaction failed", error);
+    return jsonResp({ ok: false, retryable: true,
+      error: "Teslimat doğrulanamadı. Güvenli yeniden deneme gerekiyor.",
+      error_en: "The delivery could not be confirmed. It can be retried safely.",
+    }, 503);
+  }
+  if (transaction[0].meta.changes !== 1) {
+    return await replayStationDelivery(db, p, delivery) || conflictResponse();
+  }
+  if (completed) {
+    // Supplemental mission generation is outside the delivery transaction: a failed
+    // generator cannot roll back the station, and a replay never triggers it twice.
+    const task = generateAutonomousMissions(env, db, BASE_WORLD, `station_completed:${projectId}`).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task);
+    else await task;
+  }
+  const currentPilot = await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE pilot_name = ?1`)
+    .bind(p.pilot_name).first();
+  return jsonResp({ ok: true, message, sync: await buildSyncPayload(db, currentPilot, true) });
+}
+
 async function ensureSeedData(db) {
   if (!schemaEnsured) {
     await db.prepare(
@@ -277,6 +451,19 @@ async function ensureSeedData(db) {
         completed_unix INTEGER
       )`
     ).run().catch(() => {});
+    await db.batch([
+      db.prepare(`CREATE TABLE IF NOT EXISTS station_delivery_receipts (
+  seq INTEGER PRIMARY KEY,
+  pilot_name TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  intent_json TEXT NOT NULL,
+  message TEXT NOT NULL,
+  UNIQUE (pilot_name, request_id)
+)`),
+      db.prepare(`CREATE INDEX IF NOT EXISTS idx_delivery_receipts_pilot_seq
+  ON station_delivery_receipts(pilot_name, seq DESC)`),
+    ]);
     schemaEnsured = true;
   }
   const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();
@@ -457,28 +644,33 @@ async function advancePilotTimers(db, pilotRow) {
   pilotRow.cargo_json = JSON.stringify(cargo);
   pilotRow.autopilot_json = ap ? JSON.stringify(ap) : null;
   pilotRow.last_seen_unix = now;
-  if (changed) {
-    await savePilot(db, pilotRow);
-  }
-  return pilotRow;
+  if (changed && !await savePilot(db, pilotRow)) return false;
+  return true;
 }
 
 async function savePilot(db, p, create = false) {
   const maxHull = (SHIPS[p.ship_id] && SHIPS[p.ship_id].base_hull) || 100;
   const hullVal = typeof p.hull === "number" && Number.isFinite(p.hull) ? Math.max(0, Math.min(maxHull, p.hull)) : maxHull;
-  await db.prepare(
+  // A gameplay request that read the pilot before a construction delivery committed
+  // may not write an old cargo balance (or credit total) over that delivery.
+  const stmt = db.prepare(
     `INSERT ${create ? "" : "OR REPLACE"} INTO pilots (
       pilot_name, email, pass_hash, token, system_id, pos_x, pos_y, pos_z,
       credits, fuel, hull, ship_id, cargo_level, fuel_level, warp_level, weapon_level,
       docked_station_id, cargo_json, active_missions_json, autopilot_json,
       exploration_json, last_notice, last_seen_unix
-    ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)`
-  ).bind(
+    ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23
+    ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24`}`
+  );
+  const params = [
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
     p.credits, p.fuel, hullVal, p.ship_id, p.cargo_level || 0, p.fuel_level || 0, p.warp_level || 0, p.weapon_level || 0,
     p.docked_station_id || null, p.cargo_json, p.active_missions_json, p.autopilot_json || null,
-    p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix()
-  ).run();
+    p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix(),
+  ];
+  if (!create) params.push(p.delivery_seq);
+  const result = await stmt.bind(...params).run();
+  return result.meta.changes === 1;
 }
 
 function projectRemotePilotPose(op, dynWorld, now) {
@@ -666,6 +858,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
   return {
     ok: true,
     force_pose: Boolean(forcePose),
+    station_delivery_receipts: true,
     pilot: {
       pilot_name: p.pilot_name,
       system_id: p.system_id,
@@ -1089,7 +1282,7 @@ export default {
       const email = String(body.email || "").trim().toLowerCase();
       const pass = String(body.password || "").trim();
       if (!email || !pass) return jsonResp({ ok: false, error: "E-posta ve şifre gerekli." }, 400);
-      const row = await db.prepare("SELECT * FROM pilots WHERE email = ?1 OR lower(pilot_name) = ?1").bind(email).first();
+      const row = await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE email = ?1 OR lower(pilot_name) = ?1`).bind(email).first();
       if (!row) return jsonResp({ ok: false, error: "Bu e-posta ile kayıtlı hesap bulunamadı." }, 401);
       const key = row.email || row.pilot_name;
       const legacy = /^[0-9a-f]{16}$/.test(row.pass_hash);
@@ -1107,7 +1300,7 @@ export default {
         row.exploration_json = JSON.stringify(lexp);
         await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2").bind(row.exploration_json, row.pilot_name).run();
       }
-      await advancePilotTimers(db, row);
+      if (!await advancePilotTimers(db, row)) return conflictResponse();
       const sync = await buildSyncPayload(db, row, true);
       return jsonResp({ ok: true, token: row.token, pilot_name: row.pilot_name, email: row.email, sync });
     }
@@ -1168,7 +1361,7 @@ export default {
 
     // --- Authenticated Pilot Routes (/api/sync, /api/action) ---
     const token = String(body.token || "");
-    const p = /^[0-9a-f]{64}$/.test(token) ? await db.prepare("SELECT * FROM pilots WHERE token = ?1").bind(token).first() : null;
+    const p = /^[0-9a-f]{64}$/.test(token) ? await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE token = ?1`).bind(token).first() : null;
     if (!p) return jsonResp({ ok: false, error: "Oturum geçersiz. Tekrar giriş yapın." }, 401);
 
     // Single-active-session enforcement across tabs & devices
@@ -1191,7 +1384,16 @@ export default {
       }
     }
 
-    await advancePilotTimers(db, p);
+    // A committed response can be retried after the site closes or the pilot departs.
+    // Check the durable receipt before timers or any new action are applied.
+    const delivery = path === "/api/action" && body.cmd === "contribute_station"
+      ? parseStationDelivery(body, p) : null;
+    if (delivery?.error) return delivery.error;
+    if (delivery?.supplied) {
+      const replay = await replayStationDelivery(db, p, delivery);
+      if (replay) return replay;
+    }
+    if (!await advancePilotTimers(db, p)) return conflictResponse();
 
     if (path === "/api/sync") {
       const isInitial = Boolean(body.initial);
@@ -1229,7 +1431,7 @@ export default {
             p.autopilot_json = null;
             p.hull = Math.max(25, Math.round(maxHull * 0.35));
             p.last_notice = `🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi ${st.name} istasyonuna çekti (-${fee} GPL).`;
-            await savePilot(db, p);
+            if (!await savePilot(db, p)) return conflictResponse();
             return jsonResp(await buildSyncPayload(db, p, true));
           }
         }
@@ -1794,116 +1996,17 @@ export default {
             syncExp.visited_systems.push(p.system_id);
             p.exploration_json = JSON.stringify(syncExp);
           }
-          await savePilot(db, p);
+          if (!await savePilot(db, p)) return null;
           return finalMsg;
         })();
         if (ctx && typeof ctx.waitUntil === "function") {
           ctx.waitUntil(deliverTask.catch(() => {}));
         }
         msg = await deliverTask;
+        if (msg === null) return conflictResponse();
         return jsonResp({ ok: true, message: msg, sync: await buildSyncPayload(db, p, true) });
       } else if (cmd === "contribute_station") {
-        const projId = String(body.project_id || p.docked_station_id || "");
-        if (!projId || p.docked_station_id !== projId) {
-          return jsonResp({ ok: false, error: "Malzeme teslim etmek için ilgili istasyon şantiyesine yanaşmalısınız.", error_en: "Dock at this construction site to deliver materials." }, 400);
-        }
-        const projRow = await db.prepare("SELECT * FROM station_projects WHERE id = ?1 AND status = 'active'").bind(projId).first();
-        if (!projRow) {
-          return jsonResp({ ok: false, error: "Aktif istasyon inşaat projesi bulunamadı.", error_en: "This station project is no longer active." }, 400);
-        }
-        const requirements = parseJsonSafe(projRow.requirements_json, {});
-        const delivered = parseJsonSafe(projRow.delivered_json, {});
-        const contributions = parseJsonSafe(projRow.contributions_json, {});
-        const reqCid = body.commodity_id ? String(body.commodity_id) : "";
-        const deliverAll = !reqCid || reqCid === "all";
-        const targetCids = deliverAll ? Object.keys(requirements) : [reqCid];
-        const maxAmt = (!deliverAll && body.amount !== undefined)
-          ? Math.max(0, Math.floor(Number(body.amount) || 0))
-          : Infinity;
-
-        let totalDeliveredTx = 0;
-        let pay = 0;
-        const deliveredSummary = [];
-        for (const cid of targetCids) {
-          const need = Math.max(0, Number(requirements[cid]) || 0);
-          const have = Math.max(0, Number(delivered[cid]) || 0);
-          const remNeed = Math.max(0, need - have);
-          if (remNeed <= 0) continue;
-          const inCargo = cargoQty(cargo, cid);
-          const take = Math.min(inCargo, remNeed, maxAmt);
-          if (take <= 0) continue;
-          cargo = removeCargo(cargo, cid, take);
-          delivered[cid] = have + take;
-          contributions[p.pilot_name] = (Number(contributions[p.pilot_name]) || 0) + take;
-          const unitPay = (COMMODITIES[cid]?.base || 50) * (Number(projRow.unit_pay_mult) || 1.25);
-          pay += Math.round(take * unitPay);
-          totalDeliveredTx += take;
-          deliveredSummary.push(`${take}t ${COMMODITIES[cid]?.name || cid}`);
-        }
-
-        if (totalDeliveredTx <= 0) {
-          return jsonResp({ ok: false, error: "Ambarınızda bu şantiyenin ihtiyaç duyduğu malzemelerden yok.", error_en: "Your cargo hold has none of the required materials." }, 400);
-        }
-
-        const totalReq = Object.values(requirements).reduce((a, b) => a + Math.max(0, Number(b) || 0), 0);
-        const founders = computeFoundersList(contributions, totalReq, projRow.max_perk_pct);
-        const isCompleted = Object.entries(requirements).every(([cid, need]) => (Number(delivered[cid]) || 0) >= Math.max(0, Number(need) || 0));
-        const updated = await db.prepare(
-          `UPDATE station_projects
-           SET delivered_json = ?1, contributions_json = ?2, founders_json = ?3, status = ?4, completed_unix = ?5
-           WHERE id = ?6 AND status = 'active' AND delivered_json = ?7 AND contributions_json = ?8`
-        ).bind(
-          JSON.stringify(delivered), JSON.stringify(contributions), JSON.stringify(founders),
-          isCompleted ? "completed" : "active", isCompleted ? now : null, projRow.id,
-          projRow.delivered_json, projRow.contributions_json
-        ).run();
-        if (updated.meta.changes !== 1) {
-          return jsonResp({
-            ok: false,
-            conflict: true,
-            error: "Şantiye ilerlemesi değişti. Güncel durumu kontrol edip tekrar deneyin.",
-            error_en: "Construction progress changed. Check the updated requirements and try again.",
-          }, 409);
-        }
-        p.credits += pay;
-
-        if (isCompleted) {
-
-          await db.prepare(
-            `INSERT OR REPLACE INTO dynamic_stations
-             (id, system_id, name, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, created_unix)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)`
-          ).bind(
-            projRow.id, projRow.system_id, projRow.name, projRow.kind || "outpost",
-            projRow.pos_x, projRow.pos_y, projRow.pos_z, projRow.radius || 225, projRow.dock_r || 620,
-            projRow.fuel_price || 2.0, projRow.has_shipyard ? 1 : 0, projRow.has_research ? 1 : 0,
-            projRow.description || "", now
-          ).run();
-
-          for (const cid of Object.keys(COMMODITIES)) {
-            await db.prepare("INSERT OR IGNORE INTO markets (station_id, commodity_id, stock) VALUES (?1,?2,?3)")
-              .bind(projRow.id, cid, 70).run();
-          }
-
-          const sysName = allSystems[projRow.system_id]?.name || projRow.system_id;
-          const sysDyn = dynWorld.dynamicSystems?.find((s) => s.id === projRow.system_id);
-          const sysNameEn = sysDyn?.name_en || sysName;
-          const topFoundersStr = founders.slice(0, 3).map((f) => `${f.pilot_name} %${f.share_pct}`).join(", ");
-          const noticeTr = `🏛️ İSTASYON TAMAMLANDI: ${sysName} sisteminde '${projRow.name}' hizmete açıldı! Kurucu Ortaklar: ${topFoundersStr}`;
-          const noticeEn = `🏛️ STATION COMPLETED: '${projRow.name_en || projRow.name}' is now operational in ${sysNameEn}! Founders: ${topFoundersStr}`;
-          await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
-            .bind("station", noticeTr, noticeEn, now).run();
-
-          const mTask = generateAutonomousMissions(env, db, BASE_WORLD, `station_completed:${projRow.id}`).catch(() => {});
-          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(mTask);
-          else await mTask;
-
-          msg = `🏗️ Şantiyeye ${deliveredSummary.join(", ")} teslim edildi (+${pay} GPL)! 🎉 İSTASYON TAMAMLANDI ve hizmete açıldı!`;
-        } else {
-          const myFounder = founders.find((f) => f.pilot_name === p.pilot_name);
-          const shareTxt = myFounder ? ` · Kurucu Payınız: %${myFounder.share_pct} (+%${myFounder.perk_pct} ayrıcalık)` : "";
-          msg = `🏗️ Şantiyeye ${deliveredSummary.join(", ")} teslim edildi (+${pay} GPL${shareTxt}).`;
-        }
+        return contributeToStation(db, env, ctx, p, delivery, dynWorld, now);
       } else if (cmd === "name_planet") {
         const bodyId = String(body.body_id || "").trim();
         if (!bodyId) return jsonResp({ ok: false, error: "Geçersiz gök cismi ID'si.", error_en: "Invalid celestial body ID." }, 400);
@@ -2003,7 +2106,7 @@ export default {
         syncExp.visited_systems.push(p.system_id);
         p.exploration_json = JSON.stringify(syncExp);
       }
-      await savePilot(db, p);
+      if (!await savePilot(db, p)) return conflictResponse();
       return jsonResp({ ok: true, message: msg, sync: await buildSyncPayload(db, p, true) });
     }
 
