@@ -108,6 +108,14 @@
     }
     .filter-chip.active { background: #1b3152; border-color: var(--cyan); color: #fff; }
 
+
+    .next-flight { border-color: #59633c; background: linear-gradient(140deg, #1c2932, var(--panel) 65%); overflow-wrap: anywhere; }
+    .next-flight h2 { margin-bottom: 7px; letter-spacing: 0.5px; }
+    .next-flight h3 { margin: 0 0 8px; font-size: 17px; }
+    .next-flight h3 span { font-size: 13px; font-weight: 500; }
+    .next-flight p { margin: 0 0 10px; font-size: 13.5px; line-height: 1.5; }
+    .next-flight ul { padding: 0; margin: 0 0 10px; list-style: none; }
+
     .notice-card {
       background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
       padding: 14px 16px; margin-bottom: 10px;
@@ -211,6 +219,11 @@
       <div class="stat-card"><div class="lbl" id="lbl-systems">Açık Sistemler</div><div class="val amber" id="st-systems">—</div></div>
       <div class="stat-card"><div class="lbl" id="lbl-missions">Tamamlanan Görev</div><div class="val" id="st-missions">—</div></div>
       <div class="stat-card"><div class="lbl" id="lbl-discoveries">Galaktik Keşif</div><div class="val" id="st-discoveries">—</div></div>
+    </section>
+
+    <section class="card next-flight" aria-labelledby="next-flight-title">
+      <h2 id="next-flight-title">Sıradaki Uçuş</h2>
+      <div id="next-flight-body" aria-live="polite">Aktif şantiyeler kontrol ediliyor…</div>
     </section>
 
     <nav class="tabs" role="tablist">

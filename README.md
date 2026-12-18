@@ -42,5 +42,5 @@ npx wrangler@4.173.1 dev
 ```
 
 ## CI & Releases
-- Pushing to `main` runs `cargo test --locked`, `wasm32` build, JS syntax checks, and `node --test cloudflare/*.test.mjs`, then deploys to Cloudflare (`warpbound.online`).
+- Pushing to `main` runs `cargo test --locked`, `wasm32` build, JS syntax checks, and `node --test cloudflare/*.test.mjs tests/*.test.mjs`, then deploys to Cloudflare (`warpbound.online`).
 - Tagging `v*` triggers `.github/workflows/desktop.yml` to package and publish public GitHub Releases for **macOS (`.dmg`)**, **Windows (`.msi`)**, and **Linux (`.AppImage`)**.
