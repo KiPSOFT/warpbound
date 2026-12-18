@@ -3437,9 +3437,9 @@ mod tests {
     #[test]
     fn new_fleet_ships_can_be_bought_parked_and_switched_locally() {
         for (id, price, cargo_cap, fuel, hull) in [
-            ("poyraz", 4_900, 23, 145., 82.),
-            ("siper", 18_800, 63, 245., 280.),
-            ("atlas", 26_000, 124, 225., 245.),
+            ("poyraz", 9_500, 23, 145., 82.),
+            ("siper", 16_500, 63, 245., 280.),
+            ("atlas", 21_000, 124, 225., 245.),
         ] {
             let mut s = Simulation::new();
             assert_eq!(ShipClass::all().len(), 7);
