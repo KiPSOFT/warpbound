@@ -1,6 +1,6 @@
 use super::*;
 pub(super) mod board_route;
-mod frontier;
+pub(super) mod frontier;
 pub(super) mod services;
 use controls::EDGE;
 
@@ -143,6 +143,7 @@ impl Interface {
             Color32::from_black_alpha(192),
         );
         let docked = s.pilot.docked_station_id.is_some();
+        let at_site = frontier::docked_site(s).is_some();
         let window = egui::Window::new("Warpbound")
             .id("nav".into())
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -288,7 +289,7 @@ impl Interface {
                 pill(
                     ui,
                     if docked {
-                        if services::station(d).is_some_and(|st| st["under_construction"] == true) {
+                        if at_site {
                             tr(en, "ŞANTİYEDE", "AT CONSTRUCTION SITE").into()
                         } else {
                             tr(en, "LİMANDA", "DOCKED").into()
@@ -296,7 +297,9 @@ impl Interface {
                     } else {
                         tr(en, "SERBEST UÇUŞ", "FREE FLIGHT").into()
                     },
-                    if docked {
+                    if at_site {
+                        GOLD
+                    } else if docked {
                         Color32::from_rgb(86, 224, 152)
                     } else {
                         GOLD
@@ -418,6 +421,7 @@ impl Interface {
             }
             let height = (size.y - (ui.cursor().top() - top) - 4.).max(80.);
             let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
+            let stars = self.tab == 1;
             let mut list = |ui: &mut Ui| {
                 let scroll = ScrollArea::vertical()
                     .id_salt(self.tab)
@@ -426,7 +430,10 @@ impl Interface {
                 scroll.show(ui, |ui| {
                     ui.set_width((ui.available_width() - 13.).max(150.));
                     ui.spacing_mut().item_spacing = vec2(8., 8.);
-                    if self.tab == 2 {
+                    if frontier::docked_status(ui, s, &self.net, en, self.tab != 2) {
+                        self.tab = 2;
+                    }
+                    if self.tab == 2 && !at_site {
                         if let Some(id) = self.board_project.as_deref() {
                             let mut dismiss = false;
                             let route = board_route::card(
@@ -464,7 +471,7 @@ impl Interface {
                         vec2(width, height),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            chart(ui, d, self.tab == 1, vec2(width, height), en);
+                            chart(ui, d, stars, vec2(width, height), en);
                         },
                     );
                     ui.add_space(12.);

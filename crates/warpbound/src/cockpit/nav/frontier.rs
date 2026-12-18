@@ -18,6 +18,120 @@ fn cargo_needed(project: &Value, commodity: Commodity, s: &Simulation) -> (u64, 
     (needed, delivered, available)
 }
 
+
+pub(in crate::cockpit) fn docked_site(s: &Simulation) -> Option<&yorunge_core::universe::Station> {
+    let id = s.pilot.docked_station_id.as_deref()?;
+    s.universe
+        .find_station(id)
+        .map(|(_, station)| station)
+        .filter(|station| station.under_construction)
+}
+
+fn founder_for<'a>(project: &'a Value, name: Option<&str>) -> Option<&'a Value> {
+    let name = name.filter(|name| !name.is_empty())?;
+    rows(&project["founders"]).iter().find(|founder| {
+        founder["pilot_name"].as_str() == Some(name)
+            && founder["tons"].as_u64().is_some_and(|tons| tons > 0)
+    })
+}
+
+fn own_founder(project: &Value, pilot_name: Option<&str>, en: bool) -> Option<String> {
+    let founder = founder_for(project, pilot_name)?;
+    Some(format!(
+        "{} · {} · {} t · {:.1}% {}",
+        tr(en, "Kurucu ortağısınız", "You are a founder"),
+        founder["pilot_name"].as_str()?,
+        founder["tons"].as_u64()?,
+        founder["perk_pct"].as_f64().unwrap_or(0.).clamp(0., 30.),
+        tr(en, "açılışta ayrıcalık", "perk at opening"),
+    ))
+}
+
+pub(in crate::cockpit) fn docked_status(
+    ui: &mut Ui,
+    s: &Simulation,
+    net: &network::Network,
+    en: bool,
+    show_link: bool,
+) -> bool {
+    let Some(station) = docked_site(s) else {
+        return false;
+    };
+    let station_name = if en {
+        station.name_en.as_deref().unwrap_or(&station.name)
+    } else {
+        &station.name
+    };
+    let projects = net.data["station_projects"].as_array();
+    let project = projects
+        .and_then(|rows| rows.iter().find(|project| project["id"] == station.id));
+    let pilot_name = net.online().then_some(s.pilot.pilot_name.as_str());
+    status_banner(ui, station_name, project, pilot_name, en, show_link)
+}
+
+fn status_banner(
+    ui: &mut Ui,
+    station_name: &str,
+    project: Option<&Value>,
+    identity: Option<&str>,
+    en: bool,
+    show_link: bool,
+) -> bool {
+    let mut go_to_deliveries = false;
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(33, 26, 16, 235))
+        .stroke(Stroke::new(1_f32, GOLD.gamma_multiply(0.65)))
+        .corner_radius(8.)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.;
+            let status = tr(en, "İNŞA HALİNDE", "UNDER CONSTRUCTION");
+            let progress = project.and_then(|p| p["progress_pct"].as_f64());
+            ui.colored_label(
+                GOLD,
+                RichText::new(match progress {
+                    Some(progress) => format!(
+                        "{status} · {station_name} · {:.0}%",
+                        progress.clamp(0., 100.)
+                    ),
+                    None => format!("{status} · {station_name}"),
+                })
+                .strong(),
+            );
+            ui.label(tr(
+                en,
+                "Pazar, tersane, yakıt ve tamir kapalı. Bu hizmetler için ödeme alınmaz.",
+                "Market, shipyard, fuel and repairs are closed. No service payments are accepted.",
+            ));
+            if let Some(founder) = project.and_then(|p| own_founder(p, identity, en)) {
+                ui.colored_label(CYAN, RichText::new(founder).strong());
+            } else if identity.is_some() && project.is_none() {
+                secondary(ui, tr(en, "Kurucu kaydı bekleniyor…", "Waiting for founder records…"));
+            } else if identity.is_some() {
+                secondary(ui, tr(
+                    en,
+                    "Adınızı kuruculara eklemek için malzeme teslim edin.",
+                    "Deliver materials to add your name to the founders.",
+                ));
+            } else {
+                secondary(ui, tr(
+                    en,
+                    "Teslimat ve kurucu kaydı için pilot hesabınıza giriş yapın.",
+                    "Sign in to deliver materials and have your name recorded as a founder.",
+                ));
+            }
+            if show_link {
+                go_to_deliveries = controls::button(
+                    ui,
+                    tr(en, "Şantiye Teslimatları", "Construction Deliveries"),
+                    "",
+                    GOLD,
+                ).clicked();
+            }
+        });
+    go_to_deliveries
+}
+
 pub(super) fn projects(
     ui: &mut Ui,
     s: &Simulation,
@@ -25,10 +139,12 @@ pub(super) fn projects(
     en: bool,
 ) -> Option<Value> {
     let mut command = None;
-    for project in rows(&net.data["station_projects"]) {
-        if project["system_id"] != s.pilot.system_id.as_str() {
-            continue;
-        }
+    let mut projects: Vec<_> = rows(&net.data["station_projects"])
+        .iter()
+        .filter(|project| project["system_id"] == s.pilot.system_id.as_str())
+        .collect();
+    projects.sort_by_key(|project| project["id"].as_str() != s.pilot.docked_station_id.as_deref());
+    for project in projects {
         let Some(id) = project["id"].as_str() else {
             continue;
         };
@@ -57,6 +173,13 @@ pub(super) fn projects(
                             .text(format!("{delivered} / {required} t · {progress:.0}%"))
                             .fill(GOLD),
                     );
+                    if docked {
+                        secondary(ui, tr(
+                            en,
+                            "Şantiye malzemelerini buradan teslim edebilirsiniz.",
+                            "Deliver construction materials here.",
+                        ));
+                    }
                     let available = Commodity::all().iter()
                         .map(|&commodity| cargo_needed(project, commodity, s).2)
                         .sum::<u64>();
@@ -101,6 +224,9 @@ pub(super) fn projects(
 
                 let founders = rows(&project["founders"]);
                 if !founders.is_empty() {
+                    let own = founder_for(
+                        project, net.online().then_some(s.pilot.pilot_name.as_str()),
+                    );
                     egui::CollapsingHeader::new(tr(en, "Kurucu Ortaklar", "Founders"))
                         .default_open(docked)
                         .show(ui, |ui| {
@@ -114,13 +240,21 @@ pub(super) fn projects(
                                 } else {
                                     tr(en, "Görev bonusu ve ikmal indirimi", "Mission bonus and service discount")
                                 };
-                                secondary(
-                                    ui,
-                                    format!(
-                                        "{pilot} · {tons} t · {share:.1}% {} · {perk:.1}% {status}",
-                                        tr(en, "pay", "share"),
-                                    ),
+                                let is_you = own.is_some_and(|own| std::ptr::eq(own, f));
+                                let label = format!(
+                                    "{pilot}{} · {tons} t · {share:.1}% {} · {perk:.1}% {status}",
+                                    if is_you {
+                                        tr(en, " (siz)", " (you)")
+                                    } else {
+                                        ""
+                                    },
+                                    tr(en, "pay", "share"),
                                 );
+                                if is_you {
+                                    ui.colored_label(CYAN, RichText::new(label).strong());
+                                } else {
+                                    secondary(ui, label);
+                                }
                             }
                         });
                 }
@@ -235,6 +369,61 @@ mod tests {
         assert!(!valid_planet_name("X"));
         assert!(!valid_planet_name("Artemis!"));
         assert!(!valid_planet_name(&"Ç".repeat(33)));
+    }
+
+
+    #[test]
+    fn docked_banner_distinguishes_founders_guests_and_operational_ports() {
+        let mut s = Simulation::new();
+        s.pilot.docked_station_id = Some("merkez_limani".into());
+        assert!(docked_site(&s).is_none());
+        s.universe.systems[0].stations[0].under_construction = true;
+        assert!(docked_site(&s).is_some());
+
+        let project = json!({
+            "progress_pct": 38,
+            "founders": [
+                {"pilot_name":"Deniz","tons":3,"perk_pct":9.4},
+                {"pilot_name":"Ece","tons":7,"perk_pct":21.8},
+                {"pilot_name":"Ada","tons":0,"perk_pct":0}
+            ]
+        });
+        fn labels(shape: &egui::epaint::Shape, output: &mut String) {
+            match shape {
+                egui::epaint::Shape::Vec(children) => {
+                    for child in children {
+                        labels(child, output);
+                    }
+                }
+                egui::epaint::Shape::Text(text) => {
+                    output.push_str(&text.galley.job.text);
+                    output.push('\n');
+                }
+                _ => {}
+            }
+        }
+        let render = |name: Option<&str>| {
+            let ctx = Context::default();
+            let frame = ctx.run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    status_banner(ui, "Test Karakolu", Some(&project), name, true, true);
+                });
+            });
+            let mut output = String::new();
+            for clip in frame.shapes {
+                labels(&clip.shape, &mut output);
+            }
+            output
+        };
+        let founder = render(Some("Deniz"));
+        assert!(founder.contains("UNDER CONSTRUCTION · Test Karakolu · 38%"), "{founder}");
+        assert!(founder.contains("No service payments"), "{founder}");
+        assert!(founder.contains("You are a founder · Deniz · 3 t · 9.4% perk at opening"), "{founder}");
+        assert!(!founder.contains("Ece"), "{founder}");
+        assert!(render(None).contains("Sign in to deliver materials"));
+        let unconfirmed = render(Some("Ada"));
+        assert!(unconfirmed.contains("Deliver materials to add your name"));
+        assert!(!unconfirmed.contains("You are a founder"));
     }
 
     #[test]
