@@ -43,6 +43,7 @@ test("the Board renders the real unmet amount and links to the right route", asy
   assert.equal(els.get("next-flight-title").textContent, "Sıradaki Uçuş");
   const card = els.get("next-flight-body").innerHTML;
   assert.match(card, /8 t İşlenmiş Metal/);
+  assert.match(card, /GPL değil, kurucu payı/);
   assert.match(card, /Ufuk &amp; İleri/);
   assert.match(card, /href="\/\?project=ufuk_st1"/);
   assert.doesNotMatch(card, /Gıda Erzakı|Older site|project=done/);
