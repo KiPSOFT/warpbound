@@ -2,10 +2,26 @@ mod crew;
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
 use yorunge_core::{
-    math::Vec3,
+    math::{Basis, Vec3},
     universe::{BodyKind, Sky, StationKind},
     Simulation,
 };
+
+fn planet_axes(ringed: bool) -> Basis {
+    if !ringed {
+        return Basis::identity();
+    }
+    // The existing axial tilt belongs to the world, not to the camera.
+    // Both the planet's equator and the annulus use the same frame.
+    let (sx, cx) = 0.38_f64.sin_cos();
+    let (sz, cz) = (-0.24_f64).sin_cos();
+    Basis {
+        right: Vec3::new(cz, sz, 0.),
+        up: Vec3::new(-sz * cx, cz * cx, sx),
+        forward: Vec3::new(sz * sx, -cz * sx, cx),
+    }
+}
+
 const SLOT: u64 = 256;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 struct Mesh {
@@ -150,6 +166,8 @@ pub struct World {
     depth: TextureView,
     commands: Vec<(usize, &'static str)>,
     bytes: Vec<u8>,
+    #[cfg(test)]
+    hide_rings: bool,
 }
 fn depth(d: &Device, c: &SurfaceConfiguration) -> TextureView {
     d.create_texture(&TextureDescriptor {
@@ -477,6 +495,8 @@ impl World {
             depth: depth(d, c),
             commands: vec![],
             bytes: vec![],
+            #[cfg(test)]
+            hide_rings: false,
         }
     }
     pub fn resize(&mut self, d: &Device, c: &SurfaceConfiguration) {
@@ -806,6 +826,7 @@ impl World {
                 (Sky::MeteorShower, 3..=16 | 18) if b.kind == BodyKind::Planet => 4.,
                 _ => 0.,
             };
+            let axes = planet_axes(b.has_rings);
             add(
                 0,
                 match kind {
@@ -820,7 +841,7 @@ impl World {
                 kind as f64,
                 light,
                 color,
-                [x.scale(effect), y, z],
+                [x.scale(effect), axes.up, axes.forward],
             );
             if effect == 4. && eye.dist(b.pos) < b.radius * 4. {
                 // Unlit by combustion: reflected sunlight only. The approaching
@@ -986,6 +1007,10 @@ impl World {
             );
         }
         for b in sys.bodies.iter().filter(|b| b.has_rings) {
+            #[cfg(test)]
+            if self.hide_rings {
+                break;
+            }
             let light = star.map_or(sys.sun_dir, |s| s.pos.sub(b.pos).norm());
             let rgb = u32::from_str_radix(b.color.trim_start_matches('#'), 16).unwrap_or(0xd8e2ec);
             let ch = |n: u32| ((rgb >> n) & 255) as f64 / 255.;
@@ -998,7 +1023,11 @@ impl World {
                     0.56 + ch(0) * 0.38,
                 )
             };
-            add(3, "ring", b.pos, b.radius, 0., 0., light, tint, identity);
+            let axes = planet_axes(true);
+            add(
+                3, "ring", b.pos, b.radius, 0., 0., light, tint,
+                [axes.right, axes.up, axes.forward],
+            );
         }
         // Draw after opaque bodies so foreground planets eclipse the corona.
         for (b, color) in stars {
@@ -1382,7 +1411,6 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use yorunge_core::math::Basis;
 
     #[test]
     #[ignore = "requires a graphics adapter"]
@@ -1425,6 +1453,7 @@ mod tests {
         });
         let mut sim = Simulation::new();
         let mut render = |sim: &Simulation, name: &str| {
+            world.hide_rings = name.ends_with("_no_ring");
             world.bay_camera = (name == "inspect_bay").then_some((0.34, 0.15));
             world.orbit = name.starts_with("external").then(Default::default);
             if name.starts_with("external_") {
@@ -1547,6 +1576,67 @@ mod tests {
             }
             rgb
         };
+
+        // View a ringed giant from both faces at a shallow angle. Keep the
+        // identical tilted planet in the reference so only the ring can vary.
+        let mut ringed = Simulation::new();
+        let mut giant = ringed.universe.systems[0]
+            .bodies
+            .iter()
+            .find(|body| body.has_rings)
+            .unwrap()
+            .clone();
+        giant.pos = Vec3::ZERO;
+        let radius = giant.radius;
+        ringed.universe.systems[0].bodies = vec![giant];
+        ringed.universe.systems[0].stations.clear();
+        ringed.universe.systems[0].asteroids.clear();
+        ringed.universe.systems[0].sun_dir = Vec3::new(0.60, 0.35, -0.70).norm();
+        ringed.economy.npcs.clear();
+        ringed.raiders.clear();
+        let axis = planet_axes(true);
+        for (face, frame) in [(1., "ring_above"), (-1., "ring_below")] {
+            let eye = axis.forward.scale(-1.)
+                .add(axis.up.scale(face * 0.29)).norm().scale(radius * 4.7);
+            let camera = Basis::from_forward(eye.scale(-1.));
+            ringed.pilot.pos = eye;
+            ringed.pilot.basis = camera;
+            let with_ring = render(&ringed, frame);
+            let planet_only = render(&ringed, &format!("{frame}_no_ring"));
+            let mut foreground = 0;
+            let mut occluded = 0;
+            for y in (200..520).step_by(2) {
+                for x in (440..840).step_by(2) {
+                    let ray = camera.forward
+                        .add(camera.right.scale((x as f64 + 0.5 - 640.) / (360. * 1.66)))
+                        .add(camera.up.scale((360. - (y as f64 + 0.5)) / (360. * 1.66)))
+                        .norm();
+                    let closest = ray.dot(eye.scale(-1.));
+                    let impact_sq = eye.len_sq() - closest * closest;
+                    // Ignore the limb, where meshes and subpixel AA matter.
+                    if impact_sq >= (radius * 0.86).powi(2) {
+                        continue;
+                    }
+                    let ring_distance = -eye.dot(axis.up) / ray.dot(axis.up);
+                    let ring_radius = eye.add(ray.scale(ring_distance)).len() / radius;
+                    if ring_distance <= 0. || !(1.52..2.12).contains(&ring_radius) {
+                        continue;
+                    }
+                    let surface = closest - (radius * radius - impact_sq).sqrt();
+                    let i = (y * 1280 + x) * 3;
+                    let change = (0..3).map(|c| with_ring[i+c].abs_diff(planet_only[i+c])).max().unwrap();
+                    if ring_distance < surface - radius * 0.06 {
+                        foreground += usize::from(change > 8);
+                    } else if ring_distance > surface + radius * 0.06 {
+                        assert!(change <= 2, "{frame}: a ring behind the planet must stay hidden");
+                        occluded += 1;
+                    }
+                }
+            }
+            assert!(foreground >= 100, "{frame}: ring should cross the near side ({foreground})");
+            assert!(occluded >= 100, "{frame}: must exercise far-side occlusion ({occluded})");
+        }
+
         // Compare station silhouettes at the same distance and sun angle.
         let mut preview = Simulation::new();
         let sys = &mut preview.universe.systems[0];
