@@ -1,4 +1,3 @@
-mod construction;
 mod crew;
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
@@ -246,6 +245,8 @@ impl World {
             "refinery",
             "mining",
             "outpost",
+            "construction_station",
+            "construction_hangar",
             "research",
             "shipyard",
             "mekik",
@@ -262,8 +263,6 @@ impl World {
             "rock2"
         );
         meshes.insert("quad", Mesh::quad(d));
-        meshes.insert("construction_station", construction::station(d));
-        meshes.insert("construction_hangar", construction::hangar(d));
         let mut img =
             image::load_from_memory(include_bytes!("../../../web/assets/ship-hull-tex.jpg"))
                 .unwrap()
