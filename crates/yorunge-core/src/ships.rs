@@ -38,10 +38,10 @@ impl ShipClass {
             ShipClass::Mekik,
             ShipClass::YukGemisi,
             ShipClass::Madenci,
-            ShipClass::Kesif,
             ShipClass::Poyraz,
             ShipClass::Siper,
             ShipClass::Atlas,
+            ShipClass::Kesif,
         ]
     }
 
@@ -129,7 +129,7 @@ impl ShipClass {
                 name: "Ufuk K-7 (Keşif Gemisi)",
                 role: "Derin Uzay Keşfi ve Tarama",
                 description: "Uzun menzilli warp çekirdeği ve gelişmiş spektrum tarayıcı. Uzak gök cisimlerini ve gizli warp rotalarını hızla haritalar.",
-                price: 22000,
+                price: 36000,
                 base_cargo: 24,
                 base_fuel: 220.0,
                 base_hull: 150.0,

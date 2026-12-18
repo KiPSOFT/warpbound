@@ -40,6 +40,7 @@ test("new fleet ships can be purchased, parked and reloaded through the Worker",
       ["poyraz", 9500, 23, 145, 82],
       ["siper", 16500, 63, 245, 280],
       ["atlas", 21000, 124, 225, 245],
+      ["kesif", 36000, 32, 260, 150],
     ].entries()) {
       const token = String(i + 1).repeat(64);
       sql.prepare(

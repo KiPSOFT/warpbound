@@ -3436,13 +3436,19 @@ mod tests {
 
     #[test]
     fn new_fleet_ships_can_be_bought_parked_and_switched_locally() {
+        assert_eq!(ShipClass::all().len(), 7);
+        let premium_tail: Vec<_> = ShipClass::all()[3..]
+            .iter()
+            .map(|ship| ship.spec().id)
+            .collect();
+        assert_eq!(premium_tail, ["poyraz", "siper", "atlas", "kesif"]);
         for (id, price, cargo_cap, fuel, hull) in [
             ("poyraz", 9_500, 23, 145., 82.),
             ("siper", 16_500, 63, 245., 280.),
             ("atlas", 21_000, 124, 225., 245.),
+            ("kesif", 36_000, 32, 260., 150.),
         ] {
             let mut s = Simulation::new();
-            assert_eq!(ShipClass::all().len(), 7);
             s.pilot.docked_station_id = Some("merkez_limani".into());
             s.pilot.credits = 50_000;
             s.pilot.ship.upgrades.cargo_level = 1;
