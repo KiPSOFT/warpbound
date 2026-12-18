@@ -617,6 +617,8 @@ impl Interface {
                 tr(en, "HANGAR AÇILIYOR", "BAY OPENING")
             } else if t < 0.79 {
                 tr(en, "YANAŞILIYOR", "DOCKING")
+            } else if nav::frontier::docked_site(s).is_some() {
+                tr(en, "ŞANTİYEYE YANAŞILDI", "DOCKED AT CONSTRUCTION SITE")
             } else {
                 tr(en, "BAĞLANTI KURULDU", "DOCKED")
             };
@@ -1285,6 +1287,10 @@ impl Interface {
                         self.menu = true;
                     }
                     if docked {
+                        if nav::frontier::docked_status(ui, s, &self.net, en, true) {
+                            self.tab = 2;
+                            self.menu = true;
+                        }
                         if button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
                             command = Some(json!({"cmd":"undock"}));
                         }

@@ -157,7 +157,7 @@ pub(super) fn trade(ui: &mut Ui, s: &Simulation, d: &Value, en: bool) -> Option<
                 .unwrap_or(tr(en, "Yanaşma gerekli", "Docking required"))
                 .into(),
         );
-        if st.is_some_and(|v| v["under_construction"] == true) {
+        if super::frontier::docked_site(s).is_some() {
             meta(ui, tr(en, "Şantiyede pazar yok. Malzemeleri Görevler sekmesinden teslim edin.", "There is no market at the construction site. Deliver materials in Missions."));
             return;
         }
@@ -408,6 +408,17 @@ pub(super) fn shipyard(
     ships: &std::collections::HashMap<&'static str, TextureHandle>,
 ) -> Option<Value> {
     let mut cmd = None;
+    if super::frontier::docked_site(s).is_some() {
+        card(ui, |ui| {
+            title(ui, tr(en, "TERSANE KAPALI", "SHIPYARD CLOSED"));
+            meta(ui, tr(
+                en,
+                "İnşaat tamamlanana kadar gemi alınamaz, değiştirilemez veya yükseltilemez.",
+                "Ships cannot be bought, switched, or upgraded until construction is complete.",
+            ));
+        });
+        return None;
+    }
     let yard = station(d).is_some_and(|v| v["has_shipyard"] == true);
     pair(ui, |ui, side| {
         card(ui, |ui| {
@@ -630,7 +641,7 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool, perk: f64
     let mut cmd = None;
     let a = &s.pilot;
     let st = station(d);
-    if st.is_some_and(|v| v["under_construction"] == true) {
+    if super::frontier::docked_site(s).is_some() {
         card(ui, |ui| {
             title(ui, tr(en, "İSTASYON İNŞAATI", "STATION CONSTRUCTION"));
             meta(ui, tr(en, "Yakıt ve tamir hizmetleri istasyon tamamlandığında açılır.", "Fuel and repair services open when construction is complete."));
