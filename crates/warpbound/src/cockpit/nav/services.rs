@@ -235,18 +235,25 @@ pub(super) fn missions(
     history: &[(String, i64)],
 ) -> Option<Value> {
     let mut cmd = None;
+    let docked_id = d["docked_station_id"].as_str();
     pair(ui, |ui, side| {
         card(ui, |ui| {
             let active = side == 0;
+            if !active && docked_id.is_none() {
+                meta(ui, tr(en, "Görev almak için bir istasyona yanaşın.", "Dock at a station to accept missions."));
+                return;
+            }
             title(
                 ui,
-                if active {
+                if active && docked_id.is_some() {
+                    tr(en, "BU İSTASYONA TESLİMATLAR", "DELIVERIES TO THIS STATION")
+                } else if active {
                     tr(en, "AKTİF GÖREVLERİNİZ", "ACTIVE MISSIONS")
                 } else {
                     tr(
                         en,
-                        "İSTASYON GÖREV PANOSU (STOK İHTİYAÇLARI)",
-                        "STATION BOARD (STOCK NEEDS)",
+                        "BU İSTASYONUN GÖREV PANOSU",
+                        "THIS STATION'S MISSION BOARD",
                     )
                 },
             );
@@ -258,8 +265,12 @@ pub(super) fn missions(
             list(ui, key, 324., |ui| {
                 let mut empty = true;
                 for m in rows(&d[key]) {
-                    let here = d["docked_station_id"] == m["target_station_id"];
-                    if !active && here {
+                    let here = docked_id.is_some_and(|id| m["target_station_id"].as_str() == Some(id));
+                    if active {
+                        if docked_id.is_some() && !here {
+                            continue;
+                        }
+                    } else if here || m["origin_station_id"].as_str() != docked_id {
                         continue;
                     }
                     empty = false;
@@ -357,20 +368,20 @@ pub(super) fn missions(
                 if empty {
                     meta(
                         ui,
-                        if active {
-                            tr(
-                                en,
-                                "Aktif göreviniz yok. İstasyon görev panosundan iş alabilirsiniz.",
-                                "No active missions. Pick one from the station board.",
-                            )
-                        } else {
-                            tr(en, "Şu anda uygun görev yok.", "No missions available.")
+                        match (active, docked_id.is_some()) {
+                            (true, true) => tr(en, "Bu istasyona teslim edilecek aktif göreviniz yok.", "You have no active deliveries to this station."),
+                            (true, false) => tr(en, "Aktif göreviniz yok.", "No active missions."),
+                            _ => tr(en, "Bu istasyonun şu anda açık görevi yok.", "This station has no open missions."),
                         },
                     );
                 }
             });
         })
     });
+    // The station view shows local work, not the galaxy-wide mission history.
+    if docked_id.is_some() {
+        return cmd;
+    }
     card(ui, |ui| {
         title(ui, tr(en, "TAMAMLANAN GÖREVLER", "COMPLETED MISSIONS"));
         if history.is_empty() {
