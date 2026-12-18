@@ -1,4 +1,4 @@
-"""Build the Poyraz, Siper and Atlas scenes and actual 3D renders with Blender.
+"""Build the Poyraz, Siper, Atlas and Ufuk scenes and actual 3D renders with Blender.
 
 blender --background --factory-startup --python scripts/fleet_art.py
 Optional: -- --blend-dir /path --ship atlas --no-render
@@ -13,7 +13,7 @@ from mathutils import Matrix, Vector as V
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from construction_art import ASSETS, MATS, box, create, cylinder, export, material
+from construction_art import ASSETS, MATS, beam, box, create, cylinder, export, material
 
 ROOT = Path(__file__).resolve().parents[1]
 ICONS = ROOT / "web/assets"
@@ -51,6 +51,8 @@ def palette(kind):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     MATS.clear()
     pbr("pearl", (.83,.88,.94), 1.10, .44, .31, .31)
+    pbr("horizon_blue", (.21,.33,.48), 1.30, .50, .31, .23)
+    pbr("champagne", (.90,.72,.42), 1.30, .58, .29, .27)
     pbr("carbon", (.28,.33,.38), 1.10, .40, .38, .26)
     pbr("sand", (.70,.69,.64), 1.10, .38, .37, .25)
     pbr("titanium", (.55,.64,.71), 1.20, .74, .31, .18)
@@ -238,6 +240,99 @@ def atlas():
     nozzles([(-.69,.02,-1.42),(0,.02,-1.42),(.69,.02,-1.42)],.159,.25)
 
 
+
+def kesif():
+    """Ufuk K-7: layered survey saucer, split aft nacelles and sensor pod."""
+    from math import cos, sin, tau
+
+    def ellipse(levels, name, shade, segments=40):
+        verts = [(rx*cos(tau*i/segments), y, z+rz*sin(tau*i/segments))
+                 for y,z,rx,rz in levels for i in range(segments)]
+        n = segments
+        faces = [tuple(range(n)), tuple(reversed(range(len(verts)-n,len(verts))))]
+        for level in range(len(levels)-1):
+            j = level*n
+            faces.extend((j+i, j+n+i, j+n+(i+1)%n, j+(i+1)%n) for i in range(n))
+        return create(name, verts, faces, shade, 0.)
+
+    def arc(name, start, end, inner, outer, y, thickness, shade):
+        steps = 10
+        outline = []
+        for a,b,scale in [(start,end,outer),(end,start,inner)]:
+            outline.extend((scale*.91*cos(a+(b-a)*i/steps),
+                            .44+scale*.81*sin(a+(b-a)*i/steps))
+                           for i in range(steps+1))
+        return plate(name, outline, y, thickness, shade, .003)
+
+    # Two offset faceted shells create a premium silhouette without changing
+    # the ship's envelope or the existing exhaust transforms.
+    ellipse([(-.067,.44,.37,.34),(-.045,.44,.63,.57),(.012,.44,.83,.73),
+             (.056,.44,.90,.80),(.094,.44,.91,.81),(.111,.44,.878,.77)],
+            "Lower pearl ceramic pressure shell", "pearl")
+    ellipse([(.094,.44,.878,.77),(.106,.44,.912,.811),(.134,.44,.909,.808),
+             (.154,.44,.86,.77)],
+            "Titanium sensor belt", "frame")
+    ellipse([(.148,.44,.859,.763),(.171,.44,.825,.731),(.208,.44,.728,.642),
+             (.238,.44,.543,.507),(.255,.45,.392,.381)],
+            "Dorsal layered pearl hull", "pearl")
+    ellipse([(.242,.46,.314,.305),(.270,.46,.281,.272),(.305,.46,.222,.219),
+             (.322,.46,.190,.202)], "Brush-polished bridge collar", "titanium", 28)
+    ellipse([(.313,.48,.173,.174),(.343,.50,.151,.156),(.370,.51,.101,.111),
+             (.375,.51,.076,.088)], "Smoked panoramic survey bridge", "glass", 28)
+    ellipse([(.369,.49,.074,.066),(.387,.49,.071,.063),(.394,.49,.051,.039)],
+            "Dorsal navigation transponder", "frame", 20)
+
+    # Curved service panels and narrow metallic rails emphasize the separate
+    # hull sections; outboard LEDs sit on the belt, not over the glass.
+    for i in range(12):
+        a = i*tau/12
+        arc("Segmented spectral instrument shield", a+.07, a+.44, .74, .88,
+            .187, .040, "titanium" if i%3 else "horizon_blue")
+        if i%2==0:
+            arc("Champagne alignment marking", a+.12, a+.23, .80, .866,
+                .211, .008, "champagne")
+        arc("Belt service lighting", a+.13, a+.29, .994, 1.008,
+            .120, .012, "lamp")
+    for side in [-1,1]:
+        box("Flush rim position light", (side*.904,.125,.48), (.022,.032,.094),
+            "rednav" if side<0 else "greennav", .008)
+        stripe("Dorsal mission paint", side*.25,.251,.54,.246,.028,"horizon_blue",side*.27)
+
+    # Long-range instrument pod under the saucer and swept engine pylons.
+    loft("Ventral survey engineering hull", [(-.98,0,-.277,.104,.096),
+         (-.74,0,-.289,.205,.132),(-.37,0,-.290,.246,.151),
+         (.19,0,-.267,.218,.126),(.61,0,-.219,.146,.082)], "pearl", .022)
+    beam("Offset dorsal-to-ventral structural spar", (0,-.27,-.32), (0,.059,.27),
+         .125,"frame",.186)
+    cylinder("Ventral forward instrument collar", (0,-.215,.53), (0,-.208,.638),
+             .113,"titanium",28,.012)
+    cylinder("Deep-space scanner aperture", (0,-.208,.632), (0,-.204,.656),
+             .078,"glass",28,.008)
+    for x in [-.038,0.,.038]:
+        box("Scanner status emitter", (x,-.17,.653), (.018,.012,.015),"lamp",.003)
+
+    for side in [-1,1]:
+        beam("Swept bilateral propulsion pylon", (side*.162,-.24,-.57),
+             (side*.657,.324,-.83), .105,"titanium",.138)
+        beam("Layered pylon trailing stiffener", (side*.192,-.25,-.66),
+             (side*.648,.302,-.925), .069,"carbon",.102)
+        loft("Oval long-range warp nacelle", [(-1.261,side*.680,.362,.107,.091),
+             (-1.13,side*.681,.365,.142,.090),(-.91,side*.685,.371,.149,.096),
+             (-.47,side*.689,.363,.136,.092),(-.24,side*.696,.361,.103,.072),
+             (-.18,side*.692,.361,.075,.057)],"pearl",.018)
+        loft("Inset nacelle service panel", [(-1.17,side*.690,.418,.085,.049),
+             (-1.02,side*.693,.435,.109,.036),(-.50,side*.701,.431,.099,.039),
+             (-.265,side*.696,.422,.064,.026)],"horizon_blue",.014)
+        box("Recessed warp channel",
+            (side*.817,.370,-.77),(.023,.049,.710),"seam",.009)
+        for j in range(8):
+            box("Visible segmented propulsion channel",
+                (side*.833,.373,-1.05+j*.079),(.018,.024,.058),"plasma",.005)
+        stripe("Nacelle identifier stripe",side*.704,.472,-.44,.18,.025,"champagne")
+        box("Tail running lamp",(side*.698,.435,-1.195),(.055,.026,.079),"lamp",.007)
+    nozzles([(-.680,.362,-1.280),(.680,.362,-1.280)],.102,.16)
+
+
 def area(name, pos, energy, size, color):
     light=bpy.data.lights.new(name,"AREA")
     light.energy=energy
@@ -276,7 +371,7 @@ def studio(ship):
     data=bpy.data.cameras.new("Shipyard orthographic camera")
     cam=bpy.data.objects.new("Shipyard orthographic camera",data)
     scene.collection.objects.link(cam)
-    cam.location=V((6.7,4.3,4.9)) if ship!="atlas" else V((7.3,4.1,5.1))
+    cam.location=V((6.4,4.7,6.8)) if ship=="kesif" else (V((6.7,4.3,4.9)) if ship!="atlas" else V((7.3,4.1,5.1)))
     # Keep the game-space +Y vertical (Blender's default track helper uses a
     # Z-up reference, which makes a +Z-forward ship unhelpfully vertical).
     sight=(-cam.location).normalized()
@@ -292,10 +387,10 @@ def studio(ship):
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--blend-dir", type=Path)
-    parser.add_argument("--ship", choices=("poyraz","siper","atlas"))
+    parser.add_argument("--ship", choices=("poyraz","siper","atlas","kesif"))
     parser.add_argument("--no-render", action="store_true")
     args=parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
-    for ship, generate in [("poyraz",poyraz),("siper",siper),("atlas",atlas)]:
+    for ship, generate in [("poyraz",poyraz),("siper",siper),("atlas",atlas),("kesif",kesif)]:
         if args.ship and args.ship!=ship:
             continue
         palette(ship)
