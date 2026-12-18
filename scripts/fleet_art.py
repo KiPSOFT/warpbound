@@ -1,151 +1,314 @@
-"""Generate Warpbound's original low-poly fleet meshes and matching icons.
+"""Build the Poyraz, Siper and Atlas scenes and actual 3D renders with Blender.
 
-Run from any directory: python3 scripts/fleet_art.py (stdlib only).
-The mesh format is vertex count, position/normal/RGBA floats, then u16 indices.
+blender --background --factory-startup --python scripts/fleet_art.py
+Optional: -- --blend-dir /path --ship atlas --no-render
+Forward axis +Z; Warpbound uses rear socket locations documented in nozzles below.
 """
+import argparse
 from pathlib import Path
-from math import sqrt
-from struct import pack
-import zlib
+import sys
+
+import bpy
+from mathutils import Matrix, Vector as V
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from construction_art import ASSETS, MATS, box, create, cylinder, export, material
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSETS = ROOT / "crates/warpbound/assets"
 ICONS = ROOT / "web/assets"
-faces = []
+SHAPE = [(-.68,-1),(.68,-1),(1,-.57),(1,.57),(.68,1),(-.68,1),(-1,.57),(-1,-.57)]
 
-def sub(a, b):
-    return tuple(x-y for x,y in zip(a,b))
 
-def dot(a, b):
-    return sum(x*y for x,y in zip(a,b))
+def pbr(name, rgb, code, metal, roughness, clearcoat=0.0, emission=0.0):
+    mat = material(name, rgb, code)
+    mat.use_nodes = True
+    node = mat.node_tree.nodes.get("Principled BSDF")
+    linear = tuple(x**2.2 for x in rgb)
+    node.inputs["Base Color"].default_value = (*linear, 1.)
+    node.inputs["Metallic"].default_value = metal
+    node.inputs["Roughness"].default_value = roughness
+    node.inputs["Coat Weight"].default_value = clearcoat
+    node.inputs["Coat Roughness"].default_value = .25
+    if emission:
+        node.inputs["Emission Color"].default_value = (*linear, 1.)
+        node.inputs["Emission Strength"].default_value = emission
+    if code in (1.10, 1.20, 1.30):
+        tex = mat.node_tree.nodes.new("ShaderNodeTexNoise")
+        tex.inputs["Scale"].default_value = 870. if code == 1.20 else 1080.
+        tex.inputs["Detail"].default_value = 1.1
+        remap = mat.node_tree.nodes.new("ShaderNodeMapRange")
+        remap.inputs["To Min"].default_value = max(.05, roughness - .05)
+        remap.inputs["To Max"].default_value = roughness + .07
+        mat.node_tree.links.new(tex.outputs["Fac"], remap.inputs["Value"])
+        mat.node_tree.links.new(remap.outputs["Result"], node.inputs["Roughness"])
+    MATS[name] = mat
 
-def triangle(a,b,c,rgb):
-    ab,ac=sub(b,a),sub(c,a)
-    n=(ab[1]*ac[2]-ab[2]*ac[1], ab[2]*ac[0]-ab[0]*ac[2], ab[0]*ac[1]-ab[1]*ac[0])
-    norm=sqrt(dot(n,n))
-    if norm:
-        faces.append(((a,b,c),tuple(x/norm for x in n),rgb))
 
-def loft(levels, color):
-    """Join successive 8-sided chamfered cross-sections along forward (+Z)."""
-    rings=[]
-    for z,x,y,w,h in levels:
-        shape=[(-.72,-1),(.72,-1),(1,-.56),(1,.56),(.72,1),(-.72,1),(-1,.56),(-1,-.56)]
-        rings.append([(x+dx*w,y+dy*h,z) for dx,dy in shape])
-    for lo, hi in zip(rings,rings[1:]):
-        for i in range(8):
-            j=(i+1)%8
-            triangle(lo[i],lo[j],hi[j],color)
-            triangle(lo[i],hi[j],hi[i],color)
-    for i in range(1,7):
-        start,end=rings[0],rings[-1]
-        triangle(start[0],start[i+1],start[i],color)
-        triangle(end[0],end[i],end[i+1],color)
+def palette(kind):
+    # High material codes are exclusive to these models; existing ships retain
+    # the older shader ranges. RGB values are shared with Warpbound's exporter.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    MATS.clear()
+    pbr("pearl", (.83,.88,.94), 1.10, .44, .31, .31)
+    pbr("carbon", (.28,.33,.38), 1.10, .40, .38, .26)
+    pbr("sand", (.70,.69,.64), 1.10, .38, .37, .25)
+    pbr("titanium", (.55,.64,.71), 1.20, .74, .31, .18)
+    pbr("frame", (.33,.40,.46), 1.20, .69, .40, .1)
+    pbr("seam", (.10,.14,.18), 1.20, .75, .34, .15)
+    pbr("gold", (.97,.53,.14), 1.30, .34, .34, .23)
+    pbr("teal", (.19,.60,.55), 1.30, .40, .32, .32)
+    pbr("copper", (.90,.43,.26), 1.30, .48, .37, .23)
+    pbr("glass", (.15,.31,.40), 1.42, .58, .16, .8)
+    pbr("plasma", (.26,.88,1.0) if kind != "siper" else (.30,1.,.80), 1.54,
+        .2,.21,.2, 2.30)
+    pbr("lamp", (.74,.97,1.), 1.65, .1,.24,.20, 1.1)
+    pbr("rednav", (1.,.23,.11), 1.65, .1,.32,.20, .8)
+    pbr("greennav", (.19,.88,.54), 1.65, .1,.32,.20, .8)
 
-def plate(outline, y, thickness, rgb):
-    bot=[(x,y,z) for x,z in outline]
-    top=[(x,y+thickness,z) for x,z in outline]
-    for i in range(1,len(bot)-1):
-        triangle(top[0],top[i],top[i+1],rgb)
-        triangle(bot[0],bot[i+1],bot[i],rgb)
-    for i in range(len(bot)):
-        j=(i+1)%len(bot)
-        triangle(bot[i],bot[j],top[j],rgb)
-        triangle(bot[i],top[j],top[i],rgb)
 
-def block(x,y,start,end,w,h,rgb):
-    loft([(start,x,y,w*.72,h*.72),(start+.11,x,y,w,h),
-          (end-.11,x,y,w,h),(end,x,y,w*.76,h*.76)],rgb)
+def loft(name, levels, shade, bevel=.024, section=SHAPE):
+    """Beveled hull loft along Warpbound's flight axis."""
+    k = len(section)
+    verts = [(x+ix*w, y+iy*h, z)
+             for z,x,y,w,h in levels for ix,iy in section]
+    fs = [tuple(reversed(range(k))), tuple(range(len(verts)-k,len(verts)))]
+    for ring in range(len(levels)-1):
+        for i in range(k):
+            j=(i+1)%k
+            fs.append((ring*k+i,ring*k+j,(ring+1)*k+j,(ring+1)*k+i))
+    obj = create(name, verts, fs, shade, bevel)
+    return obj
 
-NAVY=(.24,.34,.43)
-METAL=(.66,.78,.81)
-BLACK=(.10,.18,.24)
-GLASS=(.10,.58,.80)
-AZURE=(.25,.85,1.0)
-AMBER=(.97,.56,.17)
-MINT=(.32,.79,.63)
-RED=(.87,.28,.17)
+
+def plate(name, outline, y, thickness, shade, bevel=.014):
+    # In the XZ plane, clockwise winds toward up (+Y).
+    area = sum(x*outline[(i+1)%len(outline)][1] - z*outline[(i+1)%len(outline)][0]
+               for i,(x,z) in enumerate(outline))
+    if area>0:
+        outline = outline[::-1]
+    n = len(outline)
+    verts = [(x,y+d,z) for d in (-thickness/2,thickness/2) for x,z in outline]
+    fs = [tuple(reversed(range(n))), tuple(range(n,2*n))]
+    fs += [(i,(i+1)%n,(i+1)%n+n,i+n) for i in range(n)]
+    return create(name, verts, fs, shade, bevel)
+
+
+def stripe(name, x, y, z, length, width, shade, yaw=0):
+    o=box(name,(x,y,z),(width,.019,length),shade, .004)
+    o.rotation_euler.y=yaw
+    return o
+
+
+def nozzles(sockets, radius, front=.21):
+    for x,y,z in sockets:
+        # Recess the glow a few mm from the visible rear lip and align the
+        # lip's outer plane with world.rs ship_engines() for exhaust effects.
+        cylinder("Machined engine bell", (x,y,z+.014), (x,y,z+front),
+                 radius, "frame", 16, .012)
+        cylinder("Insulating ceramic thermal collar", (x,y,z+.042),
+                 (x,y,z+.104), radius*1.07, "seam", 16, .009)
+        cylinder("Nozzle lip aperture", (x,y,z+.001), (x,y,z+.022),
+                 radius*.83, "seam", 16, .005)
+        cylinder("Active plasma throat", (x,y,z-.005), (x,y,z+.015),
+                 radius*.62, "plasma", 12, .005)
+        for d in [-1,1]:
+            box("Engine service bolt", (x+radius*.90*d,y,z+.064),
+                (.030,.055,.060), "titanium", .006)
+
 
 def poyraz():
-    loft([(-1.08,0,0,.26,.15),(-.62,0,0,.30,.20),(.42,0,0,.24,.15),(1.46,0,-.035,.035,.035)],METAL)
-    plate([(-.92,-.83),(-.26,-.63),(0,.49),(.26,-.63),(.92,-.83),(0,-.95)],.02,.07,AMBER)
-    loft([(-.44,0,.15,.16,.07),(.08,0,.17,.15,.10),(.65,0,.11,.043,.025)],GLASS)
-    for side in (-1,1):
-        block(side*.31,.035,-1.14,-.56,.105,.105,NAVY)
-        block(side*.31,.035,-1.17,-.94,.067,.065,AZURE)
-        # Trailing fins set the silhouette apart from the starter shuttle.
-        loft([(-.91,side*.69,.11,.10,.12),(-.49,side*.59,.068,.035,.025)],AMBER)
+    loft("Carbon flight spine", [(-1.1,0,0,.31,.135),(-.72,0,0,.39,.166),
+         (-.2,0,.00,.38,.167),(.59,0,.018,.25,.12),(1.46,0,-.038,.055,.050)],
+         "carbon")
+    loft("Pearl aero upper cowling", [(-.92,0,.123,.28,.075),(-.51,0,.15,.38,.085),
+         (.35,0,.162,.27,.072),(.82,0,.09,.17,.06),(1.49,0,-.023,.025,.022)], "pearl", .025)
+    loft("Aerodynamic canopy coaming", [(-.55,0,.171,.21,.09),(-.09,0,.227,.225,.116),
+         (.33,0,.201,.178,.101),(.81,0,.105,.085,.032)], "seam", .015)
+    loft("One-piece smoked cockpit canopy", [(-.47,0,.230,.174,.056),(-.08,0,.279,.183,.085),
+         (.33,0,.249,.145,.071),(.73,0,.148,.049,.025)], "glass", .022)
+    for side in [-1,1]:
+        def mirrored(points):
+            return [(side*x,z) for x,z in points]
+        plate("Swept wing in ceramic composite",mirrored([(.24,.62),(.36,.55),
+              (1.08,-.57),(1.13,-.81),(.71,-.97),(.29,-.60)]),
+              .014,.121,"pearl",.029)
+        plate("Orange wingtip contrast",mirrored([(.80,-.30),(1.08,-.57),
+              (1.13,-.81),(.91,-.89),(.79,-.70)]),.071,.040,"gold",.008)
+        plate("Aileron slot",mirrored([(.46,-.61),(.79,-.75),(.90,-.72),
+              (.70,-.60),(.48,-.54)]),.080,.022,"seam",.005)
+        stripe("Wing separation accent",side*.57,.085,-.16,.59,.035,"titanium",side*-.65)
+        loft("Recessed nacelle", [(-1.13,side*.31,.035,.13,.111),(-.86,side*.31,.035,.15,.155),
+             (-.38,side*.33,.065,.139,.121),(.03,side*.28,.048,.075,.078)],"titanium",.020)
+        box("Vent strake", (side*.415,.111,-.54), (.035,.078,.48),"carbon",.008)
+        for z in [-.68,-.56,-.44]:
+            box("Waste heat vent slots",(side*.426,.172,z),(.045,.015,.048),"seam", .002)
+        plate("Leading-edge intake", mirrored([(.23,.35),(.32,.17),(.39,-.09),(.28,-.16)]),
+              .144,.085,"seam",.007)
+        box("Navigation emitter",(side*1.035,.089,-.687),
+            (.075,.025,.063),"rednav" if side<0 else "greennav", .007)
+        stripe("Sport livery along canopy",side*.19,.200,.49,.343,.021,"gold",side*-.37)
+    stripe("Pointer nose stripe",0,.126,.91,.37,.042,"gold")
+    nozzles([(-.31,.035,-1.17),(.31,.035,-1.17)],.123)
+
 
 def siper():
-    loft([(-1.07,0,0,.48,.28),(-.78,0,0,.53,.30),(.58,0,0,.50,.24),
-          (1.12,0,-.04,.33,.18),(1.24,0,-.04,.26,.135)],NAVY)
-    block(0,.22,.42,1.01,.30,.10,GLASS)
-    for side in (-1,1):
-        block(side*.55,.01,-1.11,.44,.25,.225,MINT)
-        block(side*.61,-.035,-1.16,-.85,.13,.133,AZURE)
-        block(side*.71,.24,-.77,.12,.115,.105,METAL)
-        block(side*.77,-.011,.34,.65,.085,.115,AMBER)
-    block(0,.29,-.70,.35,.25,.095,METAL)
-    block(0,-.252,-.22,.56,.23,.08,BLACK)
+    loft("Deep-keel carbon pressure body", [(-1.11,0,-.03,.47,.26),(-.68,0,-.025,.60,.32),
+         (0.44,0,.02,.54,.30),(.88,0,.00,.40,.24),(1.25,0,-.037,.26,.137)],
+         "carbon",.041)
+    loft("Titanium faceted crew cabin", [(-.91,0,.16,.33,.12),(-.56,0,.218,.43,.157),
+         (.31,0,.23,.35,.14),(.75,0,.17,.28,.12),(1.18,0,.02,.205,.076)],
+         "titanium",.031)
+    loft("Front observation ribbon", [(.51,0,.243,.305,.079),(.79,0,.211,.29,.105),
+         (1.02,0,.129,.238,.065),(1.21,0,.056,.19,.035)], "glass",.021)
+    loft("Raised central landing collar", [(-.59,0,.308,.22,.096),(-.45,0,.365,.30,.107),
+         (.23,0,.374,.290,.092),(.41,0,.317,.19,.064)],"teal",.024)
+    box("Dorsal utility gasket",(0,.470,-.055),(.36,.054,.49),"seam",.010)
+    box("Dorsal titanium access panel",(0,.501,-.055),(.288,.028,.39),"titanium",.010)
+    for side in [-1,1]:
+        sx=side*.61
+        loft("Frontier armored service outrigger", [(-1.11,sx,-.025,.205,.192),
+             (-.82,side*.66,-.013,.266,.244),(.50,side*.68,-.017,.257,.22),
+             (.95,sx,-.04,.179,.135)],"teal",.035)
+        loft("Outer expendable graphite rail", [(-1.02,side*.784,-.04,.11,.169),
+             (-.64,side*.872,-.02,.124,.206),(.48,side*.89,-.01,.125,.18),
+             (.88,side*.759,-.044,.097,.13)],"carbon",.022)
+        loft("Ceramic stepped outrigger shell", [(-.91,side*.64,.12,.18,.091),
+             (-.65,side*.70,.203,.219,.078),(.25,side*.70,.193,.23,.076),
+             (.69,side*.652,.118,.16,.054)],"pearl",.025)
+        for a,z in enumerate([-.64,-.35,-.06,.23]):
+            box("External panel seam",(side*.708,.275-a*.009,z),
+                 (.345,.022,.027),"seam",.005)
+        for z in [-.49,.40]:
+            stripe("Service lug yellow highlight",side*.86,.232,z,.12,.057,"gold")
+        cylinder("Mooring bumpers",(side*.972,-.091,-.73),(side*.972,-.091,.41),
+                 .032,"titanium",10,.005)
+        for z in [-.57,.23]:
+            box("Docking foot fairing",(side*.62,-.236,z),(.26,.137,.19),"frame",.020)
+            box("Folded graphite foot",(side*.62,-.319,z),(.21,.064,.162),"seam",.014)
+        box("Assignment status row",(side*.787,.163,.624),
+            (.133,.027,.055),"rednav" if side<0 else "greennav",.005)
+        for z in [-.56,-.30,-.04,.22]:
+            box("Three-quarter thrust cooling strip",(side*.986,.054,z),(.035,.074,.104),
+                "plasma",.006)
+    nozzles([(-.61,-.035,-1.16),(.61,-.035,-1.16)],.167,.25)
+
 
 def atlas():
-    loft([(-1.28,0,0,.52,.30),(-.94,0,0,.62,.31),(.83,0,0,.61,.29),(1.32,0,0,.40,.28)],BLACK)
-    for i,x in enumerate((-.69,0,.69)):
-        block(x,.06,-1.07,.79,.35,.34,AMBER if i==1 else RED)
-        for z in (-.76,-.14,.47):
-            block(x,.36,z,z+.22,.32,.044,METAL)
-        block(x,.02,-1.36,-.97,.20,.17,NAVY)
-        block(x,.02,-1.42,-1.13,.133,.119,AZURE)
-    block(0,.33,.45,1.27,.36,.168,METAL)
-    block(0,.395,.93,1.32,.31,.09,GLASS)
-    for side in (-1,1):
-        block(side*.84,-.215,-.40,.68,.10,.11,METAL)
+    loft("Heavy-cargo structural keel", [(-1.36,0,-.086,.58,.234),(-1.09,0,-.15,.81,.36),
+         (.53,0,-.16,.78,.34),(1.15,0,-.146,.51,.24),(1.37,0,-.066,.33,.181)],
+         "carbon",.051)
+    loft("Pressurized forward command deck", [(.19,0,.145,.44,.238),(.53,0,.204,.44,.257),
+         (1.12,0,.191,.40,.230),(1.43,0,.105,.28,.111)],"sand",.039)
+    loft("Raised broad modular bridge canopy", [(.43,0,.351,.385,.093),(.68,0,.381,.39,.109),
+         (1.09,0,.342,.336,.103),(1.39,0,.224,.238,.063)],"glass",.020)
+    for cx in [-.69,0,.69]:
+        # Three independent rectangular cargo channels over the main spine.
+        y=.078 if cx else .10
+        box("Precision slide cargo pallet",(cx,y-.31,-.48),(.622,.26,1.48),"frame",.036)
+        for z in [-1.01,-.61,-.19]:
+            loft("Ribbed modular sealed container",
+                 [(z-.172,cx,y,.283,.32),(z-.137,cx,y,.303,.337),
+                  (z+.113,cx,y,.303,.337),(z+.155,cx,y,.270,.315)],
+                 "copper" if cx else "carbon",.020)
+            box("Raised longitudinal lash panel",(cx,y+.333,z),
+                (.364,.033,.245),"titanium" if cx else "sand",.007)
+            for offset in [-.241,.241]:
+                box("Exposed attachment dog",(cx+offset,y+.315,z),(.079,.068,.117),
+                    "seam",.009)
+        for z in [-1.16,.066]:
+            box("Graphite end-guard cowl",(cx,y,z),(.634,.775,.183),"carbon",.049)
+        loft("Rear engine case", [(-1.385,cx,.02,.18,.172),(-1.24,cx,.02,.223,.203),
+             (-1.02,cx,.02,.244,.220),(-.79,cx,-.06,.202,.177)],"titanium",.022)
+    for side in [-1,1]:
+        loft("Load-protecting outer folding beam", [(-1.13,side*.973,-.142,.132,.133),
+             (-.88,side*1.040,-.137,.110,.209),(.36,side*1.055,-.143,.099,.184),
+             (.60,side*.943,-.12,.099,.118)],"titanium",.021)
+        for z in [-.74,-.30,.15]:
+            box("Reflective whip-mark plates",(side*1.126,-.116,z),
+                (.028,.115,.146),"gold",.005)
+        cylinder("Hydraulics for cargo rail",(side*.940,.111,-1.11),
+                 (side*.940,.111,.34),.034,"seam",8,.008)
+        box("Secondary range-finding panel",(side*.36,.208,1.26),(.13,.087,.105),
+            "lamp",.013)
+        for z in [.61,.84]:
+            box("Sealed side viewport separation",(side*.385,.303,z),(.079,.122,.034),
+                "titanium",.012)
+    box("Forward registration stripe",(0,.258,1.36),(.16,.021,.090),"copper",.008)
+    nozzles([(-.69,.02,-1.42),(0,.02,-1.42),(.69,.02,-1.42)],.159,.25)
 
-def mesh(path):
-    n=len(faces)*3
-    assert 0<n<65536
-    vertices=[]
-    for points, normal, color in faces:
-        vertices.extend(pack("<10f",*p,*normal,*color,1) for p in points)
-    path.write_bytes(pack("<I",n)+b"".join(vertices)+pack("<"+"H"*n,*range(n)))
 
-def icon(path):
-    size=256
-    pixel=bytearray(size*size*4)
-    # Orthographic hangar view; project the actual model rather than a second drawing.
-    right=(.84,0.,-.54)
-    up=(.22,.91,.34)
-    view=(.49,-.40,.76)
-    def project(p):
-        return size/2+68*dot(p,right),size/2-68*dot(p,up)
-    def edge(a,b,p):
-        return (b[0]-a[0])*(p[1]-a[1])-(b[1]-a[1])*(p[0]-a[0])
-    ordered=sorted(faces,key=lambda f:sum(dot(p,view) for p in f[0]))
-    for points, n, rgb in ordered:
-        a,b,c=map(project,points)
-        d=edge(a,b,c)
-        if abs(d)<1e-7:
+def area(name, pos, energy, size, color):
+    light=bpy.data.lights.new(name,"AREA")
+    light.energy=energy
+    light.shape="DISK"
+    light.size=size
+    light.color=color
+    obj=bpy.data.objects.new(name, light)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.location=pos
+    obj.rotation_euler=(-V(pos)).to_track_quat("-Z","Y").to_euler()
+
+
+def studio(ship):
+    scene=bpy.context.scene
+    scene.render.engine="CYCLES"
+    scene.cycles.device="CPU"
+    scene.cycles.samples=24
+    scene.cycles.seed=817
+    scene.cycles.use_denoising=True
+    scene.render.film_transparent=True
+    scene.render.resolution_x=512
+    scene.render.resolution_y=512
+    scene.render.resolution_percentage=100
+    scene.render.image_settings.file_format="PNG"
+    scene.render.image_settings.color_mode="RGBA"
+    scene.render.image_settings.color_depth="8"
+    scene.view_settings.view_transform="AgX"
+    scene.world=bpy.data.worlds.new("Deep-space bounce lighting")
+    scene.world.use_nodes=True
+    scene.world.node_tree.nodes["Background"].inputs["Color"].default_value=(.18,.26,.37,1)
+    scene.world.node_tree.nodes["Background"].inputs["Strength"].default_value=.31
+    area("Large neutral softbox",(-3.5,5.,4.),530,4.2,(.92,.97,1.))
+    area("Warm forward plate key",(2.,3.1,4.8),390,3.7,(1.,.88,.77))
+    area("Cyan engine rim",(2.,3.2,-4.4),660,3.5,(.52,.79,1.))
+    area("Soft floor bounce",(.7,-2.8,1.2),105,3.5,(.61,.72,.86))
+    data=bpy.data.cameras.new("Shipyard orthographic camera")
+    cam=bpy.data.objects.new("Shipyard orthographic camera",data)
+    scene.collection.objects.link(cam)
+    cam.location=V((6.7,4.3,4.9)) if ship!="atlas" else V((7.3,4.1,5.1))
+    # Keep the game-space +Y vertical (Blender's default track helper uses a
+    # Z-up reference, which makes a +Z-forward ship unhelpfully vertical).
+    sight=(-cam.location).normalized()
+    right=sight.cross(V((0,1,0))).normalized()
+    up=right.cross(sight)
+    cam.rotation_euler=Matrix((right,up,-sight)).transposed().to_euler()
+    data.type="ORTHO"
+    data.ortho_scale=3.42 if ship!="atlas" else 3.70
+    scene.camera=cam
+    return scene
+
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--blend-dir", type=Path)
+    parser.add_argument("--ship", choices=("poyraz","siper","atlas"))
+    parser.add_argument("--no-render", action="store_true")
+    args=parser.parse_args(sys.argv[sys.argv.index("--")+1:] if "--" in sys.argv else [])
+    for ship, generate in [("poyraz",poyraz),("siper",siper),("atlas",atlas)]:
+        if args.ship and args.ship!=ship:
             continue
-        shade=.56+.40*max(0,dot(n,(-.3,.81,.48)))
-        fill=bytes([min(255,round(255*pow(x*shade,.8))) for x in rgb]+[255])
-        bounds=lambda axis:(max(0,int(min(p[axis] for p in (a,b,c)))),min(size-1,int(max(p[axis] for p in (a,b,c)))+1))
-        x0,x1=bounds(0)
-        y0,y1=bounds(1)
-        for y in range(y0,y1+1):
-            for x in range(x0,x1+1):
-                pt=(x+.5,y+.5)
-                if all(edge(f,g,pt)*d>=0 for f,g in ((a,b),(b,c),(c,a))):
-                    offset=(y*size+x)*4
-                    pixel[offset:offset+4]=fill
-    def chunk(kind,data):
-        return pack(">I",len(data))+kind+data+pack(">I",zlib.crc32(kind+data))
-    rows=b"".join(b"\x00"+pixel[i:i+size*4] for i in range(0,len(pixel),size*4))
-    header=pack(">IIBBBBB",size,size,8,6,0,0,0)
-    path.write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",header)+chunk(b"IDAT",zlib.compress(rows,9))+chunk(b"IEND",b""))
+        palette(ship)
+        generate()
+        export(ASSETS/(ship+".mesh"))
+        scene=studio(ship)
+        scene.render.filepath=str(ICONS/("ship-"+ship+".png"))
+        if args.blend_dir:
+            args.blend_dir.mkdir(parents=True,exist_ok=True)
+            bpy.ops.wm.save_as_mainfile(filepath=str(args.blend_dir/(ship+".blend")))
+        if not args.no_render:
+            bpy.ops.render.render(write_still=True)
 
-if __name__ == "__main__":
-    for build in (poyraz,siper,atlas):
-        faces.clear()
-        build()
-        mesh(ASSETS/(build.__name__+".mesh"))
-        icon(ICONS/("ship-"+build.__name__+".png"))
+
+if __name__=="__main__":
+    main()
