@@ -39,11 +39,14 @@ layout(set=0,binding=0,std140) uniform Scene {
       float s = sin(uSpin);
       vec3 rotPos = vec3(aPos.x * c + aPos.z * s, aPos.y, -aPos.x * s + aPos.z * c);
       vec3 rotNorm = normalize(vec3(aNorm.x * c + aNorm.z * s, aNorm.y, -aNorm.x * s + aNorm.z * c));
-      vec3 worldPos = uObjPos + rotPos * uRadius;
+      // objX.x is the atmosphere effect selector in PLANET.FS. Rebuild the
+      // right axis from the two unit axes shared with the ring draw.
+      mat3 axes = mat3(cross(uObjUp, uObjFwd), uObjUp, uObjFwd);
+      vec3 worldPos = uObjPos + (axes * rotPos) * uRadius;
       vec3 rel = worldPos - uCamPos;
       vec3 viewPos = vec3(dot(rel, uCamRight), dot(rel, uCamUp), dot(rel, uCamFwd));
       vObjPos = aPos;
-      vWorldNorm = rotNorm;
+      vWorldNorm = axes * rotNorm;
       vViewDir = normalize(uCamPos - worldPos);
       gl_Position = uProj * vec4(viewPos, 1.0);
     }

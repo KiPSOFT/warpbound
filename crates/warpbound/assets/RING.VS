@@ -32,11 +32,7 @@ layout(set=0,binding=0,std140) uniform Scene {
     layout(location=1) out vec3 vWorldPos;
 
     void main() {
-      float tx = 0.38;
-      float tz = -0.24;
-      vec3 p = aPos;
-      p = vec3(p.x, p.y * cos(tx) - p.z * sin(tx), p.y * sin(tx) + p.z * cos(tx));
-      p = vec3(p.x * cos(tz) - p.y * sin(tz), p.x * sin(tz) + p.y * cos(tz), p.z);
+      vec3 p = mat3(uObjRight, uObjUp, uObjFwd) * aPos;
       vec3 worldPos = uObjPos + p * uRadius;
       vec3 rel = worldPos - uCamPos;
       vec3 viewPos = vec3(dot(rel, uCamRight), dot(rel, uCamUp), dot(rel, uCamFwd));

@@ -177,6 +177,19 @@ CREATE TABLE IF NOT EXISTS station_projects (
   completed_unix INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS station_delivery_receipts (
+  seq INTEGER PRIMARY KEY,
+  pilot_name TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  attempt_id TEXT NOT NULL,
+  intent_json TEXT NOT NULL,
+  message TEXT NOT NULL,
+  UNIQUE (pilot_name, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_delivery_receipts_pilot_seq
+  ON station_delivery_receipts(pilot_name, seq DESC);
+
 CREATE TABLE IF NOT EXISTS universea_proposals (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,

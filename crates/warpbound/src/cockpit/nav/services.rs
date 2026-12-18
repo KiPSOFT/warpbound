@@ -492,12 +492,19 @@ pub(super) fn shipyard(
                     );
                 }
             } else {
+                let catalog = rows(&d["ships_catalog"]);
                 title(
                     ui,
-                    tr(en, "TERSANE GEMİLERİ (4 SINIF)", "SHIPYARD (4 CLASSES)"),
+                    &format!(
+                        "{} ({} {})",
+                        tr(en, "TERSANE GEMİLERİ", "SHIPYARD"),
+                        catalog.len(),
+                        tr(en, "SINIF", "CLASSES"),
+                    ),
                 );
-                list(ui, "fleet", 324., |ui| {
-                    for v in rows(&d["ships_catalog"]) {
+                let fleet_height = if ui.ctx().screen_rect().height() >= 780. { 440. } else { 324. };
+                list(ui, "fleet", fleet_height, |ui| {
+                    for v in catalog {
                         let id = v["id"].as_str().unwrap_or("");
                         let active = v["active"] == true;
                         let owned = v["owned"] == true;
@@ -553,6 +560,16 @@ pub(super) fn shipyard(
                                                 ),
                                             );
                                         }
+                                        meta(
+                                            ui,
+                                            format!(
+                                                "{} {} · {} {}",
+                                                v["speed"],
+                                                tr(en, "m/sn", "m/s"),
+                                                v["hull"],
+                                                tr(en, "gövde", "hull"),
+                                            ),
+                                        );
                                         meta(ui, v["desc"].as_str().unwrap_or(""));
                                     });
                                 });
