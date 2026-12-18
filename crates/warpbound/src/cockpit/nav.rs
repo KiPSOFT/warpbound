@@ -647,6 +647,10 @@ fn tab_contents(
             });
         }
         2 => {
+            let project_command = frontier::projects(ui, s, net, en);
+            if frontier::docked_site(s).is_some() {
+                return project_command;
+            }
             let history: Vec<_> = rows(&net.data["completed_missions"])
                 .iter()
                 .rev()
@@ -661,7 +665,6 @@ fn tab_contents(
                     )
                 })
                 .collect();
-            let project_command = frontier::projects(ui, s, net, en);
             command = services::missions(
                 ui,
                 d,
@@ -925,8 +928,89 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
 }
 
 #[cfg(test)]
-mod chart_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn missions_tab_scopes_offers_to_origin_and_keeps_site_deliveries_separate() {
+        const PORT: &str = "merkez_limani";
+        const ELSEWHERE: &str = "yorunge_pazari";
+        let mut sim = Simulation::new();
+        let system = sim.pilot.system_id.clone();
+        let mut net = network::Network::default();
+        net.data = json!({"station_projects": [
+            {"id":PORT,"system_id":system,"name":"Fixture Project","status":"active","requirements":{"metal":8}},
+            {"id":ELSEWHERE,"system_id":system,"name":"Other Project","status":"active","requirements":{"metal":5}}
+        ]});
+        let state: Value = serde_json::from_str(&sim.state_json()).unwrap();
+        assert!(rows(&state["board_missions"]).iter().any(|m| m["origin_station_id"] == PORT));
+        let render = |sim: &Simulation, net: &mut network::Network| {
+            let d = json!({
+                "docked_station_id":sim.pilot.docked_station_id,
+                "board_missions":[
+                    {"id":"from_here","title":"Local offer","origin_station_id":PORT,"target_station_id":ELSEWHERE,"reward":780},
+                    {"id":"from_other","title":"Remote offer","origin_station_id":ELSEWHERE,"target_station_id":"another","reward":1240},
+                    {"id":"to_here","title":"Incoming offer","origin_station_id":ELSEWHERE,"target_station_id":PORT,"reward":2200}
+                ],
+                "active_missions":[
+                    {"title":"Local delivery","target_station_id":PORT},
+                    {"title":"Remote delivery","target_station_id":ELSEWHERE}
+                ]
+            });
+            let frame = Context::default().run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    tab_contents(ui, sim, &d, 2, true, &Default::default(), &mut false, false, net);
+                });
+            });
+            fn labels(shape: &egui::epaint::Shape, output: &mut String) {
+                match shape {
+                    egui::epaint::Shape::Vec(children) => {
+                        for child in children {
+                            labels(child, output);
+                        }
+                    }
+                    egui::epaint::Shape::Text(text) => {
+                        output.push_str(&text.galley.job.text);
+                        output.push('\n');
+                    }
+                    _ => {}
+                }
+            }
+            let mut output = String::new();
+            for clip in frame.shapes {
+                labels(&clip.shape, &mut output);
+            }
+            output
+        };
+
+        sim.pilot.docked_station_id = Some(PORT.into());
+        net.data["station_projects"][0]["status"] = json!("completed");
+        let port = render(&sim, &mut net);
+        assert!(port.contains("Local offer") && port.contains("780 GPL"), "{port}");
+        assert!(port.contains("Local delivery"), "{port}");
+        for hidden in ["Remote offer", "Incoming offer", "Remote delivery", "Other Project"] {
+            assert!(!port.contains(hidden), "{port}");
+        }
+
+        sim.pilot.docked_station_id = Some(ELSEWHERE.into());
+        let elsewhere = render(&sim, &mut net);
+        assert!(elsewhere.contains("Remote offer") && !elsewhere.contains("Local offer"), "{elsewhere}");
+        assert!(elsewhere.contains("Remote delivery") && !elsewhere.contains("Local delivery"), "{elsewhere}");
+
+        sim.pilot.docked_station_id = Some(PORT.into());
+        sim.universe.systems[0].stations[0].under_construction = true;
+        net.data["station_projects"][0]["status"] = json!("active");
+        let site = render(&sim, &mut net);
+        assert!(site.contains("Fixture Project"), "{site}");
+        for hidden in ["Other Project", "MISSION BOARD", "Local offer", "Local delivery", "GPL"] {
+            assert!(!site.contains(hidden), "{site}");
+        }
+
+        sim.pilot.docked_station_id = None;
+        let flight = render(&sim, &mut net);
+        assert!(flight.contains("Local delivery") && flight.contains("Remote delivery"), "{flight}");
+        assert!(!flight.contains("Local offer") && !flight.contains("Remote offer"), "{flight}");
+    }
 
     #[test]
     fn unnamed_worlds_are_not_map_targets_until_globally_named() {

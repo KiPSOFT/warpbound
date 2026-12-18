@@ -2847,10 +2847,11 @@ impl Simulation {
         // Active missions
         let write_mission = |out: &mut String, m: &Mission| {
             out.push_str(&format!(
-                "{{\"id\":{},\"title\":{},\"kind\":{},\"target_station_id\":{},\"target_system_id\":{},\"target_station_name\":{},\"commodity\":{},\"commodity_name\":{},\"amount\":{},\"reward\":{},\"time_remaining\":{:.0},\"cargo_provided\":{}}}",
+                "{{\"id\":{},\"title\":{},\"kind\":{},\"origin_station_id\":{},\"target_station_id\":{},\"target_system_id\":{},\"target_station_name\":{},\"commodity\":{},\"commodity_name\":{},\"amount\":{},\"reward\":{},\"time_remaining\":{:.0},\"cargo_provided\":{}}}",
                 escape_json(&m.id),
                 escape_json(&m.title),
                 escape_json(&m.kind),
+                escape_json(&m.origin_station_id),
                 escape_json(&m.target_station_id),
                 escape_json(&m.target_system_id),
                 escape_json(&m.target_station_name),

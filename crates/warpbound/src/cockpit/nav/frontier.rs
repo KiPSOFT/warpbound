@@ -144,12 +144,11 @@ pub(super) fn projects(
     en: bool,
 ) -> Option<Value> {
     let mut command = None;
-    let mut projects: Vec<_> = rows(&net.data["station_projects"])
-        .iter()
-        .filter(|project| project["system_id"] == s.pilot.system_id.as_str())
-        .collect();
-    projects.sort_by_key(|project| project["id"].as_str() != s.pilot.docked_station_id.as_deref());
-    for project in projects {
+    let docked_id = s.pilot.docked_station_id.as_deref();
+    for project in rows(&net.data["station_projects"]).iter().filter(|project| {
+        project["system_id"] == s.pilot.system_id.as_str()
+            && docked_id.is_none_or(|id| project["id"].as_str() == Some(id))
+    }) {
         let Some(id) = project["id"].as_str() else {
             continue;
         };
