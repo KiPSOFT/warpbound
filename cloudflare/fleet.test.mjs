@@ -37,9 +37,9 @@ test("new fleet ships can be purchased, parked and reloaded through the Worker",
   };
   try {
     for (const [i, [id, price, cargoWithUpgrade, fullFuel, hull]] of [
-      ["poyraz", 4900, 23, 145, 82],
-      ["siper", 18800, 63, 245, 280],
-      ["atlas", 26000, 124, 225, 245],
+      ["poyraz", 9500, 23, 145, 82],
+      ["siper", 16500, 63, 245, 280],
+      ["atlas", 21000, 124, 225, 245],
     ].entries()) {
       const token = String(i + 1).repeat(64);
       sql.prepare(
