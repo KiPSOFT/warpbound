@@ -61,6 +61,21 @@
       "name": "Horizon K-7 (Explorer)",
       "role": "Deep Space Exploration & Scanning",
       "desc": "Long-range warp core and advanced spectrum scanner to chart distant worlds and hidden corridors."
+    },
+    "poyraz": {
+      "name": "Gale P-2 (Express Courier)",
+      "role": "High-Speed Courier",
+      "desc": "The fleet’s fastest ship on short routes. Trades hull strength and cargo space for exceptional speed and acceleration."
+    },
+    "siper": {
+      "name": "Bastion S-6 (Frontier Support)",
+      "role": "Frontier Supply & Construction",
+      "desc": "A tough hull, long warp reach and a large tank for frontier supply runs. Scans slower than Horizon and carries less than Caravan."
+    },
+    "atlas": {
+      "name": "Atlas A-9 (Heavy Hauler)",
+      "role": "High-Volume Freight",
+      "desc": "The largest cargo hold fits big supply lists into one trip. Slower than Caravan, with shorter warp reach and higher fuel consumption."
     }
   },
   "messages": {

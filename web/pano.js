@@ -19,6 +19,9 @@
     yuk_gemisi: "Caravan Y-4 (Freighter)",
     madenci: "Driller D-3 (Mining Rig)",
     kesif: "Horizon K-7 (Explorer)",
+    poyraz: "Gale P-2 (Express Courier)",
+    siper: "Bastion S-6 (Frontier Support)",
+    atlas: "Atlas A-9 (Heavy Hauler)",
   };
   const COMMODITY_LABELS = {
     cevher: { tr: "Ham Cevher", en: "Raw Ore" },
