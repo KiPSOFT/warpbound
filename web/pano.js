@@ -3,6 +3,8 @@
   const LANG_KEY = "warpbound_lang";
   let lang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "tr";
   let panoData = null;
+  let panoError = false;
+  let panoRequest = 0;
   let activeAnnFilter = "all";
   let activeLbTab = "by_credits";
 
@@ -156,6 +158,7 @@
       : "🪐 Keşfedilen Yeni Yıldız Sistemleri (Universea Tarihi)";
 
     renderGuide();
+    renderNextFlight();
   }
 
   let guideData = null;
@@ -429,12 +432,73 @@
     }).join("");
   }
 
+
+  function nextFlight(projects) {
+    let best = null;
+    for (const project of Array.isArray(projects) ? projects : []) {
+      if (project?.status !== "active" || typeof project.id !== "string"
+          || !/^[a-z0-9_]{1,96}$/.test(project.id)) continue;
+      const requirements = Object.entries(COMMODITY_LABELS).map(([id, label]) => {
+        const needed = Math.max(0, Math.floor(Number(project.requirements?.[id]) || 0));
+        const delivered = Math.max(0, Math.floor(Number(project.delivered?.[id]) || 0));
+        return { label, needed, left: Math.max(0, needed - delivered) };
+      }).filter(({needed}) => Number.isSafeInteger(needed));
+      const total = requirements.reduce((sum, row) => sum + row.needed, 0);
+      const materials = requirements.filter(({left}) => left > 0);
+      const remaining = materials.reduce((sum, row) => sum + row.left, 0);
+      if (!remaining) continue;
+      const progress = 1 - remaining / total;
+      if (!best || progress > best.progress) best = { project, materials, progress };
+    }
+    return best;
+  }
+
+  function renderNextFlight() {
+    const el = $("next-flight-body");
+    $("next-flight-title").textContent = isEn() ? "Next Flight" : "Sıradaki Uçuş";
+    if (panoError) {
+      el.textContent = isEn() ? "Could not check the construction sites. Try Refresh." : "Şantiyeler kontrol edilemedi. Yenile’ye basıp tekrar dene.";
+      return;
+    }
+    if (!panoData) {
+      el.textContent = isEn() ? "Checking for active construction sites…" : "Aktif şantiyeler kontrol ediliyor…";
+      return;
+    }
+    const flight = nextFlight(panoData.station_projects);
+    if (!flight) {
+      el.innerHTML = `<p>${isEn()
+        ? "No construction sites currently need materials. To open a new frontier, scan a warp anomaly and turn in the discovery."
+        : "Şu anda malzeme bekleyen şantiye yok. Yeni bir sınır sistemi açmak için warp anomalisini tara ve keşif verisini teslim et."}</p>
+        <a class="btn btn-primary" href="/">${isEn() ? "Return to cockpit" : "Kokpite dön"}</a>`;
+      return;
+    }
+    const { project, materials } = flight;
+    const station = isEn() ? (project.name_en || project.name) : project.name;
+    const system = trSystemName(project.system_id, isEn() ? (project.system_name_en || project.system_name) : project.system_name);
+    const cargo = materials.map(({label, left}) =>
+      `<li class="chip">${fmtNum(left)} t ${esc(label[lang])}</li>`
+    ).join("");
+    const href = "/?" + new URLSearchParams({ project: project.id });
+    el.innerHTML = `
+      <h3>${esc(station)} <span class="muted">· ${esc(system)}</span></h3>
+      <p>${isEn() ? "Still needed at the construction site:" : "Şantiyenin beklediği malzemeler:"}</p>
+      <ul class="chip-row">${cargo}</ul>
+      <p>${isEn()
+        ? "Use cargo you already have or check a working station’s market. Sign in before flying so you can deliver from Missions once docked."
+        : "Ambarındaki malzemeyi götür veya faal bir istasyonun pazarına bak. Uçmadan önce pilot hesabınla giriş yap; yanaşınca Görevler’den teslim et."}</p>
+      <a class="btn btn-primary" href="${esc(href)}">${isEn() ? "Open route in cockpit" : "Rotayı kokpitte aç"}</a>`;
+  }
+
   async function loadPano() {
+    const request = ++panoRequest;
     try {
-      const res = await fetch("/api/pano");
+      const res = await fetch("/api/pano", { cache: "no-store" });
       const data = await res.json();
-      if (!data.ok) throw new Error(data.error || "Failed");
+      if (!res.ok || !data.ok) throw new Error(data.error || "Failed");
+      if (request !== panoRequest) return;
       panoData = data;
+      panoError = false;
+      renderNextFlight();
       if (data.version && $("pano-version")) {
         $("pano-version").textContent = `v${data.version}`;
       }
@@ -448,6 +512,9 @@
       renderAnnouncements();
       renderLeaderboard();
     } catch (err) {
+      if (request !== panoRequest) return;
+      panoError = true;
+      renderNextFlight();
       $("announcements-list").innerHTML = `<div class="card" style="color:var(--red);">${isEn() ? "Failed to load board data" : "Pano verileri yüklenemedi"}: ${esc(err.message)}</div>`;
     }
   }
