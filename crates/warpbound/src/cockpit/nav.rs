@@ -1,4 +1,5 @@
 use super::*;
+pub(super) mod board_route;
 mod frontier;
 pub(super) mod services;
 use controls::EDGE;
@@ -425,6 +426,22 @@ impl Interface {
                 scroll.show(ui, |ui| {
                     ui.set_width((ui.available_width() - 13.).max(150.));
                     ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    if self.tab == 2 {
+                        if let Some(id) = self.board_project.as_deref() {
+                            let mut dismiss = false;
+                            let route = board_route::card(
+                                ui, s, &self.net.data["station_projects"], id, en,
+                                self.net.online(), &mut dismiss,
+                            );
+                            if dismiss {
+                                self.board_project = None;
+                            }
+                            if route.is_some() {
+                                command = route;
+                                return;
+                            }
+                        }
+                    }
                     if let Some(cmd) = tab_contents(
                         ui,
                         s,
