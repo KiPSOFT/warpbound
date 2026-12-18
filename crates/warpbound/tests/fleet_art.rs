@@ -39,9 +39,9 @@ fn material_codes(name: &str) -> BTreeSet<i32> {
 }
 
 #[test]
-fn new_fleet_uses_blender_materials_and_transparent_shipyard_art() {
+fn updated_fleet_uses_blender_materials_and_transparent_shipyard_art() {
     let allowed = BTreeSet::from([110, 120, 130, 142, 154, 165]);
-    for name in ["poyraz", "siper", "atlas"] {
+    for name in ["poyraz", "siper", "atlas", "kesif"] {
         let codes = material_codes(name);
         assert!(
             codes.is_subset(&allowed),
@@ -61,7 +61,7 @@ fn new_fleet_uses_blender_materials_and_transparent_shipyard_art() {
         assert!(preview.pixels().filter(|p| p[3] > 240).count() > 8_000);
     }
 
-    for name in ["mekik", "yuk_gemisi", "madenci", "kesif", "kragor"] {
+    for name in ["mekik", "yuk_gemisi", "madenci", "kragor"] {
         assert!(
             material_codes(name).iter().all(|&code| code <= 100),
             "{name}: legacy materials must stay on the original shader path"

@@ -1598,7 +1598,7 @@ mod tests {
             }
             let snapshot_dir = std::env::var("WARPBOUND_FRAMES").ok().or_else(|| {
                 match name {
-                    "external_poyraz" | "external_siper" | "external_atlas" => {
+                    "external_poyraz" | "external_siper" | "external_atlas" | "external_kesif" => {
                         std::env::var("WARPBOUND_FLEET_FRAMES").ok()
                     }
                     _ if name.starts_with("construction_") => {
