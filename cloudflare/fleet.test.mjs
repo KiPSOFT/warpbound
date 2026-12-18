@@ -8,19 +8,33 @@ import worker from "./worker.js";
 test("new fleet ships can be purchased, parked and reloaded through the Worker", async () => {
   const sql = new DatabaseSync(":memory:");
   sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
-  const DB = { prepare(query) {
-    const stmt = sql.prepare(query);
-    let args = [];
-    return {
-      bind(...values) {
-        args = [Object.fromEntries(values.map((value, i) => ["?" + (i + 1), value]))];
-        return this;
-      },
-      async first() { return stmt.get(...args); },
-      async all() { return { results: stmt.all(...args) }; },
-      async run() { return stmt.run(...args); },
-    };
-  }};
+  const DB = {
+    prepare(query) {
+      const stmt = sql.prepare(query);
+      let args = [];
+      return {
+        bind(...values) {
+          args = [Object.fromEntries(values.map((value, i) => ["?" + (i + 1), value]))];
+          return this;
+        },
+        async first() { return stmt.get(...args); },
+        async all() { return { results: stmt.all(...args) }; },
+        execute() { return { meta: { changes: Number(stmt.run(...args).changes) } }; },
+        async run() { return this.execute(); },
+      };
+    },
+    async batch(statements) {
+      sql.exec("BEGIN");
+      try {
+        const results = statements.map((stmt) => stmt.execute());
+        sql.exec("COMMIT");
+        return results;
+      } catch (error) {
+        sql.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
   try {
     for (const [i, [id, price, cargoWithUpgrade, fullFuel, hull]] of [
       ["poyraz", 4900, 23, 145, 82],
