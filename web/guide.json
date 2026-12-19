@@ -6,6 +6,47 @@
   "subtitle_en": "Survival, exploration, trading, and combat guide for a living galaxy",
   "sections": [
     {
+      "id": "first-flight",
+      "icon": "✦",
+      "accent": "gold",
+      "title_tr": "İlk Uçuş",
+      "title_en": "First Flight",
+      "intro_tr": "Hesap açmadan misafir olarak uçuşa başlayabilirsin. İlk kurye görevin hazır, yükün ambarda.",
+      "intro_en": "You can start flying as a guest without signing up. Your first courier job is ready and the cargo is aboard.",
+      "items": [
+        {
+          "key": "1. İlk yükü teslim et",
+          "key_en": "1. Deliver your first cargo",
+          "tr": "Seyrüsefer [M] → Sistem Haritası’nda Yörünge Pazarı’nı seç ve Otopilot’a bas. İstasyona yanaştığında ambardaki 4 ton tıbbi malzeme otomatik teslim edilir.",
+          "en": "Open Navigation [M] → System Map, select Orbital Market, and choose Autopilot. The 4 tonnes of medical supplies aboard are delivered automatically when you dock."
+        },
+        {
+          "key": "2. Yeni görev al",
+          "key_en": "2. Take another mission",
+          "tr": "Yanaştığın istasyonda Görevler → Görevi Al. İlk seferinde yükü istasyonun verdiği bir kurye görevi seç; hedef sistem ve istasyon adını görevde görebilirsin.",
+          "en": "While docked, open Missions and select Accept. For an easy run, pick a courier job with cargo provided. The mission shows its destination system and station."
+        },
+        {
+          "key": "3. Başka sisteme warp yap",
+          "key_en": "3. Warp to another system",
+          "tr": "Hedef başka sistemdeyse yakıtına bak; gerekiyorsa kalkmadan önce ikmal yap. İstasyondan ayrıl, Yıldız Haritası’nda hedef sistemi seç ve Warp Rotası’na bas. Aynı sistemdeki işler için warp gerekmez.",
+          "en": "If your destination is in another system, check your fuel and refuel before departure if needed. Undock, select the destination in the Star Map, and choose Warp Route. Skip this step for local jobs."
+        },
+        {
+          "key": "4. Hedef istasyona yanaş",
+          "key_en": "4. Dock at the destination",
+          "tr": "Hedef sistemde Sistem Haritası’ndan görevde yazan istasyonu seç ve Otopilot’a bas. Elle uçuyorsan istasyona yaklaşınca [F] ile yanaş. Teslimatı Görevler’den kontrol et.",
+          "en": "In the destination system, select the mission’s station on the System Map and choose Autopilot. If flying manually, press [F] when close enough to dock. Check your delivery in Missions."
+        },
+        {
+          "key": "5. Yakıt ikmali yap",
+          "key_en": "5. Refuel at the station",
+          "tr": "Yakıt hizmeti açık bir istasyona yanaştığında İkmal → Depoyu Doldur. Sonraki rotaya çıkmadan önce depoyu ve GPL bakiyeni kontrol et.",
+          "en": "While docked at an operating station with fuel service, open Services → Fill tank. Check your fuel and GPL balance before your next route."
+        }
+      ]
+    },
+    {
       "id": "what-you-can-do",
       "icon": "✦",
       "accent": "cyan",
