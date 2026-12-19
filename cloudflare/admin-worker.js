@@ -4,7 +4,7 @@
 // Serves HTML + external /admin.js (zero inline scripts — strict CSP safe!).
 
 import { BASE_WORLD } from "./world-data.js";
-import { previewPilotEmail, queuePilotEmailTest, readPilotEmailAdmin } from "./pilot-email.js";
+import { previewPilotAction, previewPilotEmail, queuePilotAction, queuePilotEmailTest, readPilotEmailAdmin } from "./pilot-email.js";
 import {
   getUniverseaConfig,
   setUniverseaConfig,
@@ -65,9 +65,9 @@ function publicMailStatus(result) {
       locale: p?.locale === "en" ? "en" : "tr",
     })),
     deliveries: (Array.isArray(result?.deliveries) ? result.deliveries : []).slice(0, 50).map(d => ({
-      kind: ["welcome","verified","newsletter","verification"].includes(d?.kind) ? d.kind : "unknown",
+      kind: ["welcome","verified","newsletter","verification","reset"].includes(d?.kind) ? d.kind : "unknown",
       is_test: Boolean(d?.is_test),
-      pilot_name: d?.is_test ? "" : mailText(d?.pilot_name, 80),
+      pilot_name: d?.is_test ? (d?.pilot_name === "KiPSOFT" ? "KiPSOFT" : "") : mailText(d?.pilot_name, 80),
       status: ["queued","pending","processing","sending","retry","sent","failed","skipped","cancelled"].includes(d?.status) ? d.status : "unknown",
       created_unix: mailCount(d?.created_unix),
       sent_unix: mailCount(d?.sent_unix),
@@ -321,7 +321,27 @@ const ADMIN_HTML = `<!DOCTYPE html>
         <button type="button" id="btn-refresh-email">↻ E-posta durumunu yenile</button>
         <div id="pilot-email-status" class="muted" role="status"></div>
         <div id="pilot-email-results"></div>
-        <h3>E-posta önizleme ve test</h3>
+        <section id="pilot-email-action" hidden aria-labelledby="pilot-email-action-title">
+          <h3 id="pilot-email-action-title">Pilot e-posta işlemi</h3>
+          <p id="pilot-email-action-context"></p>
+          <label for="pilot-email-action-locale">E-posta dili</label>
+          <select id="pilot-email-action-locale">
+            <option value="tr">Türkçe</option><option value="en">İngilizce</option>
+          </select>
+          <button type="button" id="btn-pilot-action-preview">Önizle</button>
+          <button type="button" id="btn-pilot-action-send" disabled>Gönderim kuyruğuna al</button>
+          <p id="pilot-email-action-status" class="muted" role="status"></p>
+          <div id="pilot-action-preview" hidden>
+            <p><strong>Konu:</strong> <span id="pilot-action-subject"></span></p>
+            <pre id="pilot-action-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+          </div>
+        </section>
+        <h3>KiPSOFT hesap testi</h3>
+        <p class="muted">Yalnızca KiPSOFT pilotunun kayıtlı adresine gerçek bağlantı gönderir. Önizleme bağlantı içermez.</p>
+        <button type="button" id="btn-kipsoft-welcome">Doğrulamayı test et</button>
+        <button type="button" id="btn-kipsoft-reset">Şifre sıfırlamayı test et</button>
+        <button type="button" id="btn-kipsoft-newsletter">Bülteni test et</button>
+        <h3>Örnek e-posta önizleme ve test</h3>
         <p class="muted">Önizleme e-posta göndermez. Test yalnız sunucuda tanımlı test adresine gider; pilotlara gönderilmez.</p>
         <label for="pilot-email-kind">Şablon</label>
         <select id="pilot-email-kind">
@@ -399,7 +419,7 @@ const ADMIN_JS = `(() => {
 
   const EMAIL_KINDS = {
     welcome: "Hoş geldin ve doğrulama bağlantısı", verification: "Doğrulama bağlantısı",
-    verified: "Adres doğrulandı", newsletter: "Haftalık bülten",
+    verified: "Adres doğrulandı", reset: "Şifre sıfırlama", newsletter: "Haftalık bülten",
   };
   const EMAIL_STATES = {
     queued: "Kuyrukta", pending: "Bekliyor", sending: "İşleniyor", processing: "İşleniyor",
@@ -415,16 +435,37 @@ const ADMIN_JS = `(() => {
     not_subscribed:"Bülten aboneliği yok", disabled:"Gönderim kapalı",
     withheld:"Güvenlik nedeniyle hata ayrıntısı gösterilmiyor",
   };
-  function mailTable(labels, cells, empty) {
+  function mailTable(labels, cells, empty, actions = null) {
     if (cells.length === 0) return '<p class="muted">' + esc(empty) + '</p>';
     return '<div class="mail-table-wrap"><table class="mail-table"><thead><tr>' +
       labels.map(label => '<th scope="col">' + esc(label) + '</th>').join("") +
       '</tr></thead><tbody>' +
-      cells.map(row => '<tr>' + row.map(cell => '<td>' + esc(cell) + '</td>').join("") + '</tr>').join("") +
+      cells.map((row, i) => '<tr>' + row.map(cell => '<td>' + esc(cell) + '</td>').join("") +
+        (actions ? '<td>' + actions(i) + '</td>' : '') + '</tr>').join("") +
       '</tbody></table></div>';
   }
 
+  const PILOT_ACTION_LABELS = {
+    welcome: "Doğrulamayı tekrar gönder", reset: "Şifre sıfırlama bağlantısı gönder",
+    newsletter: "Haftalık bülteni tekrar gönder",
+  };
+  function pilotActionButtons(pilot, index, data) {
+    return Object.entries(PILOT_ACTION_LABELS).map(([kind, label]) => {
+      const reason = !pilot.email ? "Pilotun kayıtlı e-posta adresi yok." :
+        kind === "welcome" && pilot.verified ? "Pilotun adresi zaten doğrulanmış." :
+        kind !== "welcome" && !pilot.verified ? "Pilotun adresi doğrulanmamış." :
+        kind === "newsletter" && !pilot.subscribed ? "Pilot haftalık bültene abone değil." :
+        kind === "newsletter" && data.newsletter_enabled !== true ? "Haftalık bülten gönderimi açık değil." :
+        kind !== "newsletter" && data.enabled !== true ? "Hesap e-postası gönderimi açık değil." : "";
+      return '<div><button type="button" data-pilot-action="' + kind + '" data-pilot-index="' + index + '"' +
+        (reason ? ' disabled' : '') + '>' + esc(label) + '</button>' +
+        (reason ? '<small class="muted"> ' + esc(reason) + '</small>' : '') + '</div>';
+    }).join("");
+  }
+
+  let visiblePilots = [];
   function renderPilotEmail(data) {
+    visiblePilots = data.pilots || [];
     const stats = data.stats || {};
     const summary = [
       ["Adresi doğrulanmış", stats.verified], ["Bültene abone", stats.subscribed],
@@ -439,14 +480,14 @@ const ADMIN_JS = `(() => {
         esc(label) + '</div><div class="val">' + esc(n ?? "—") + '</div></div>').join("") + '</div>' +
       '<p class="muted">Sağlayıcının kabulü, iletinin gelen kutusuna ulaştığı anlamına gelmez.</p>' +
       '<h3>Son pilot kayıtları</h3>' +
-      mailTable(["Pilot","E-posta","Adres doğrulama","Bülten","Dil"], (data.pilots || []).map(p => [
+      mailTable(["Pilot","E-posta","Adres doğrulama","Bülten","Dil","İşlemler"], (data.pilots || []).map(p => [
         p.pilot_name, p.email, p.verified ? "Doğrulandı" : "Doğrulanmadı",
         p.subscribed ? "Abone" : "Abone değil", p.locale === "en" ? "İngilizce" : "Türkçe",
-      ]), "Henüz pilot kaydı yok.") +
+      ]), "Henüz pilot kaydı yok.", i => pilotActionButtons(visiblePilots[i], i, data)) +
       '<h3>Son gönderim kayıtları</h3>' +
       mailTable(["Tür","Pilot","Durum","Oluşturulma","Kabul zamanı","Deneme","Hata"], (data.deliveries || []).map(d => [
         (d.is_test ? "Test · " : "") + (EMAIL_KINDS[d.kind] || "Bilinmiyor"),
-        d.is_test ? "Yapılandırılmış test adresi" : d.pilot_name, EMAIL_STATES[d.status] || "Bilinmiyor",
+        d.is_test ? (d.pilot_name || "Yapılandırılmış test adresi") : d.pilot_name, EMAIL_STATES[d.status] || "Bilinmiyor",
         fmtTime(d.created_unix), fmtTime(d.sent_unix), d.attempts,
         EMAIL_ERRORS[d.error] || (d.error ? d.error.replace(/^(?:provider_)?http_/, "Sağlayıcı HTTP ") : "—"),
       ]), "Henüz gönderim kaydı yok.");
@@ -526,6 +567,74 @@ const ADMIN_JS = `(() => {
       if ($("pilot-email-panel").open) void loadPilotEmail();
     } catch (err) {
       if (version === mailPreviewVersion) status.textContent = err.message || "Test kuyruğa alınamadı.";
+    }
+  }
+
+  let actionVersion = 0;
+  let selectedAction = null;
+  let reviewedAction = null;
+
+  function clearPilotActionPreview() {
+    actionVersion++;
+    reviewedAction = null;
+    $("btn-pilot-action-send").disabled = true;
+    $("pilot-action-preview").hidden = true;
+    $("pilot-action-subject").textContent = "";
+    $("pilot-action-text").textContent = "";
+    $("pilot-email-action-status").textContent = "";
+  }
+
+  function selectPilotAction(pilot, kind, test = false) {
+    clearPilotActionPreview();
+    selectedAction = { pilot_name: pilot.pilot_name, kind, test };
+    $("pilot-email-action").hidden = false;
+    $("pilot-email-action-locale").value = pilot.locale === "en" ? "en" : "tr";
+    $("pilot-email-action-context").textContent =
+      (test ? "Test · " : "") + pilot.pilot_name + " · " + PILOT_ACTION_LABELS[kind];
+    $("btn-pilot-action-preview").focus();
+  }
+
+  async function previewSelectedPilotAction() {
+    if (!selectedAction) return;
+    clearPilotActionPreview();
+    const version = actionVersion;
+    const choice = { ...selectedAction, locale: $("pilot-email-action-locale").value };
+    const status = $("pilot-email-action-status");
+    status.textContent = "Önizleme hazırlanıyor…";
+    try {
+      const result = await api("/api/pilot-email/action/preview", {
+        method: "POST", body: JSON.stringify(choice), cache: "no-store",
+      });
+      if (version !== actionVersion) return;
+      $("pilot-action-subject").textContent = result.subject;
+      $("pilot-action-text").textContent = result.text;
+      $("pilot-action-preview").hidden = false;
+      reviewedAction = choice;
+      $("btn-pilot-action-send").disabled = false;
+      status.textContent = "Henüz gönderilmedi. Güvenlik için bağlantı önizlemede gösterilmez.";
+    } catch (err) {
+      if (version === actionVersion) status.textContent = err.message || "Önizleme hazırlanamadı.";
+    }
+  }
+
+  async function queueSelectedPilotAction() {
+    if (!reviewedAction || $("btn-pilot-action-send").disabled) return;
+    const choice = reviewedAction;
+    const label = (choice.test ? "Test · " : "") + PILOT_ACTION_LABELS[choice.kind];
+    if (!window.confirm(choice.pilot_name + " · " + label + " (" +
+        (choice.locale === "en" ? "İngilizce" : "Türkçe") +
+        "). Pilotun kayıtlı adresine gönderilmek üzere kuyruğa alınsın mı?")) return;
+    const version = actionVersion;
+    const status = $("pilot-email-action-status");
+    reviewedAction = null;
+    $("btn-pilot-action-send").disabled = true;
+    status.textContent = "Gönderim isteği işleniyor…";
+    try {
+      await api("/api/pilot-email/action", { method: "POST", body: JSON.stringify(choice) });
+      if (version === actionVersion) status.textContent = "Kuyruğa alındı. Son gönderim kayıtlarından takip edebilirsin.";
+      if ($("pilot-email-panel").open) void loadPilotEmail();
+    } catch (err) {
+      if (version === actionVersion) status.textContent = err.message || "Gönderim kuyruğa alınamadı.";
     }
   }
 
@@ -699,8 +808,25 @@ const ADMIN_JS = `(() => {
     else {
       $("pilot-email-results").replaceChildren();
       clearMailPreview();
+      clearPilotActionPreview();
+      selectedAction = null;
+      visiblePilots = [];
+      $("pilot-email-action").hidden = true;
     }
   });
+  $("pilot-email-results").addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-pilot-action]");
+    if (!button || button.disabled) return;
+    const pilot = visiblePilots[Number(button.dataset.pilotIndex)];
+    if (pilot) selectPilotAction(pilot, button.dataset.pilotAction);
+  });
+  for (const kind of ["welcome", "reset", "newsletter"]) {
+    $("btn-kipsoft-" + kind).onclick = () => selectPilotAction(
+      visiblePilots.find(p => p.pilot_name === "KiPSOFT") || { pilot_name: "KiPSOFT", locale: "tr" }, kind, true);
+  }
+  $("pilot-email-action-locale").onchange = clearPilotActionPreview;
+  $("btn-pilot-action-preview").onclick = previewSelectedPilotAction;
+  $("btn-pilot-action-send").onclick = queueSelectedPilotAction;
   $("pilot-email-kind").onchange = clearMailPreview;
   $("pilot-email-locale").onchange = clearMailPreview;
   $("btn-email-preview").onclick = showMailPreview;
@@ -842,6 +968,54 @@ export default {
       } catch {
         return mailResponse({ ok: false, error: "E-posta kayıtları alınamadı." }, 503);
       }
+    }
+
+    if (path === "/api/pilot-email/action" || path === "/api/pilot-email/action/preview") {
+      const preview = path.endsWith("/preview");
+      if (request.method !== "POST") {
+        return mailResponse({ ok: false, error: "Bu HTTP yöntemi desteklenmiyor." }, 405);
+      }
+      const origin = request.headers.get("Origin");
+      if (origin && origin !== url.origin) return mailResponse({ ok: false, error: "Geçersiz istek kaynağı." }, 403);
+      if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+        return mailResponse({ ok: false, error: "JSON içerik bekleniyor." }, 415);
+      }
+      let args;
+      try {
+        args = await request.json();
+      } catch {
+        return mailResponse({ ok: false, error: "Geçersiz e-posta isteği." }, 400);
+      }
+      if (!args || typeof args !== "object" || Array.isArray(args) ||
+          Object.keys(args).some(key => !["pilot_name", "kind", "locale", "test"].includes(key)) ||
+          typeof args.pilot_name !== "string" || args.pilot_name.length > 80 ||
+          !args.pilot_name.trim() || /[\x00-\x1f\x7f]/.test(args.pilot_name) ||
+          !["welcome", "reset", "newsletter"].includes(args.kind) ||
+          !["tr", "en"].includes(args.locale) || typeof args.test !== "boolean" ||
+          (args.test && args.pilot_name !== "KiPSOFT")) {
+        return mailResponse({ ok: false, error: "Geçerli bir pilot, şablon ve dil seçin. Hesap testi yalnızca KiPSOFT için yapılabilir." }, 400);
+      }
+      try {
+        const result = await (preview ? previewPilotAction(db, args) : queuePilotAction(db, args));
+        if (preview && result.status === "ok") {
+          return mailResponse({ ok: true, subject: result.subject, text: result.text });
+        }
+        if (!preview && result.status === "queued") return mailResponse({ ok: true, status: "queued" }, 202);
+        const known = {
+          not_configured: [503, "Bu e-posta gönderimi sunucuda açık değil."],
+          not_found: [404, "Pilot veya kayıtlı e-posta adresi bulunamadı."],
+          not_verified: [409, "Pilotun e-posta adresi henüz doğrulanmamış."],
+          already_verified: [409, "Pilotun e-posta adresi zaten doğrulanmış."],
+          not_subscribed: [409, "Pilot haftalık bültene abone değil."],
+          rate_limited: [429, "Gönderim sınırına ulaşıldı. Biraz sonra tekrar deneyin."],
+          invalid: [400, "Bu pilot ve e-posta işlemi geçerli değil."],
+        };
+        const error = Object.hasOwn(known, result.status) ? known[result.status] : null;
+        if (error) return mailResponse({ ok: false, error: error[1] }, error[0]);
+      } catch {
+        // Keep provider errors, links, and internal configuration private.
+      }
+      return mailResponse({ ok: false, error: "E-posta işlemi tamamlanamadı." }, 503);
     }
 
     if (path === "/api/pilot-email/preview" || path === "/api/pilot-email/test") {

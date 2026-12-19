@@ -9,7 +9,9 @@ const adminUrl = new URL("./admin-worker.js", import.meta.url);
 const providerFixture = "data:text/javascript," + encodeURIComponent(
   'export async function readPilotEmailAdmin(db){if(db.error) throw Error(db.error); return db.data;}' +
   'export async function previewPilotEmail(db,args){db.previews.push(args);return {subject:args.kind,text:"<b>Sample " + args.locale + "</b>", token:db.secret};}' +
-  'export async function queuePilotEmailTest(db,args){db.tests.push(args);return {status:db.status || "queued", recipient:db.secret};}'
+  'export async function queuePilotEmailTest(db,args){db.tests.push(args);return {status:db.status || "queued", recipient:db.secret};}' +
+  'export async function previewPilotAction(db,args){db.previews.push(args);return {status:db.status || "ok",subject:args.kind,text:"[link omitted]", token:db.secret};}' +
+  'export async function queuePilotAction(db,args){db.tests.push(args);return {status:db.status || "queued",recipient:db.secret};}'
 );
 const source = readFileSync(adminUrl, "utf8").replace(/from "(\.\/[^"]+)"/g,
   (_, path) => 'from "' + (path === "./pilot-email.js" ? providerFixture : new URL(path, adminUrl).href) + '"');
@@ -157,4 +159,69 @@ test("the admin UI previews as plain text and asks before enqueuing", async () =
   element("pilot-email-kind").onchange();
   assert.equal(element("btn-email-test").disabled, true);
   assert.equal(element("pilot-email-preview-text").textContent, "");
+});
+
+test("per-pilot actions are owner-only and accept an exact pilot, never an email or link", async () => {
+  const db = { previews: [], tests: [], secret };
+  const queue = "/api/pilot-email/action", preview = queue + "/preview";
+  const choice = { pilot_name: "KiPSOFT", kind: "reset", locale: "en", test: true };
+  assert.equal((await check(queue, "", "POST", db, choice)).status, 401);
+  assert.equal((await check(preview, "", "POST", db, choice)).status, 401);
+  assert.equal((await check(preview, access, "GET", db)).status, 405);
+  assert.equal((await check(queue, access, "POST", db, {...choice, pilot_name:"other"})).status, 400);
+  assert.equal((await check(queue, access, "POST", db, {...choice, recipient:"other@example.test"})).status, 400);
+  assert.equal((await check(queue, access, "POST", db, {...choice, url:"https://example.test/reset"})).status, 400);
+  assert.equal((await check(queue, access, "POST", db, choice, {Origin:"https://other.example.test"})).status, 403);
+  const view = await check(preview, access, "POST", db, choice);
+  assert.deepEqual(await view.json(), {ok:true,subject:"reset",text:"[link omitted]"});
+  assert.match(view.headers.get("Cache-Control"), /no-store/);
+  assert.deepEqual(db.previews, [choice]);
+  assert.deepEqual(db.tests, []);
+  const other = {pilot_name:"Normal Pilot",kind:"newsletter",locale:"tr",test:false};
+  db.status = "not_subscribed";
+  assert.equal((await check(queue, access, "POST", db, other)).status, 409);
+  db.status = "queued";
+  const accepted = await check(queue, access, "POST", db, choice);
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), {ok:true,status:"queued"});
+  assert.deepEqual(db.tests, [other, choice]);
+});
+
+test("pilot buttons expose only safe labels, and KiPSOFT confirmation identifies pilot, template and locale", async () => {
+  const js = await (await check("/admin.js")).text();
+  const cells = new Map();
+  const element = id => {
+    if (!cells.has(id)) cells.set(id, { open: true, innerHTML:"", focus() {},
+      events:{}, addEventListener(k,v) {this.events[k] = v;}, replaceChildren() {},
+    });
+    return cells.get(id);
+  };
+  const requests = [];
+  const confirmations = [];
+  runInNewContext(js, {
+    sessionStorage: { getItem: () => "" },
+    document: { getElementById: element, querySelectorAll: () => [] },
+    window: { confirm: prompt => { confirmations.push(prompt); return true; } },
+    fetch: async (path, opts) => {
+      requests.push([path,opts.body]);
+      return Response.json(path.endsWith("/action/preview") ? {subject:"RESET",text:injected} :
+        {...data,enabled:true,pilots:[{...data.pilots[0],subscribed:false}]});
+    },
+  });
+  await element("btn-refresh-email").onclick();
+  const render = element("pilot-email-results").innerHTML;
+  assert.match(render, /data-pilot-action="newsletter" data-pilot-index="0" disabled/);
+  assert.match(render, /Pilot haftalık bültene abone değil/);
+  assert.match(render, /data-pilot-action="reset" data-pilot-index="0">/);
+  assert.doesNotMatch(render, /<img /);
+  element("btn-kipsoft-reset").onclick();
+  element("pilot-email-action-locale").value = "en";
+  await element("btn-pilot-action-send").onclick();
+  assert.equal(requests.length, 1);
+  await element("btn-pilot-action-preview").onclick();
+  assert.equal(element("pilot-action-text").textContent, injected);
+  await element("btn-pilot-action-send").onclick();
+  assert.match(confirmations[0], /KiPSOFT.*Şifre sıfırlama.*İngilizce/);
+  assert.deepEqual(JSON.parse(requests[2][1]), {pilot_name:"KiPSOFT",kind:"reset",test:true,locale:"en"});
+  assert.equal(requests[2][0], "/api/pilot-email/action");
 });
