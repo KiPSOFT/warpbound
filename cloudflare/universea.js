@@ -9,6 +9,14 @@ import {
   stationServicePosition,
 } from "./station-demand.js";
 
+import {
+  campaignConfig,
+  ensureKragorCampaign,
+  kragorConstructionOptions,
+  resolveKragorDeadlines,
+  startChosenKragorConstruction,
+} from "./kragor-campaign.js";
+
 export const DEFAULT_UNIVERSEA_MODEL = "google/gemini-2.5-flash";
 
 // System prompt is stored in D1 (universea_config.system_prompt) and configured via the Admin Console.
@@ -1334,6 +1342,17 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
   // Autonomous Universea galactic news bulletin
   const announcementResult = await generateUniverseaAnnouncement(env, db, baseWorld, `${trigger}:news`).catch(() => null);
 
+  const kragorCfg = campaignConfig(env);
+  const kragorOptions = await (async () => {
+    await ensureKragorCampaign(db);
+    await resolveKragorDeadlines(db, now, kragorCfg);
+    const currentWorld = demandStation ? await loadDynamicUniverse(db, baseWorld) : world;
+    return kragorConstructionOptions(db, now, kragorCfg, currentWorld);
+  })().catch(error => {
+    console.error("Unable to list Kragor construction options:", error);
+    return [];
+  });
+
   // Generate 1–2 strategic proposals for Admin Approval Queue
   const liveContext = await buildUniverseaLiveContext(db, baseWorld, world, cfg);
   const userPrompt = `WARPBOUND Evren Durumu Özeti:
@@ -1342,14 +1361,17 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 - Aktif sistemler: ${Object.values(world.allSystems).map((s) => `${s.id} (${s.name})`).join(", ")}
 - Aktif istasyonlar (sistemleriyle): ${Object.values(world.allStations).map((s) => `${s.id} (${s.name} @ ${world.allSystems[s.system_id]?.name || s.system_id})`).join(", ")}
 - Mevcut bekleyen öneri sayısı: ${pendingPropCnt?.cnt || 0}
+- Gizli Kragor inşaatı için kullanılabilir sistemler (koordinatlar oyun motorunda kalır): ${JSON.stringify(kragorOptions)}
 
 ${liveContext}
 
 Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret ("galactic_event" ve "economy_balance"). İstasyon projeleri ölçülen ikmal açığına göre ayrı bir kuralla başlatılır.
 - ${fleetChoices}
 - Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
+- Varsa en fazla bir uygun sistemi yeni gizli Kragor üssü için seç; listeden tam sistem kimliğini kullan. Önceki üsler, sistem sahipliği ve işleyen limanlara göre karar ver. Yeni bir üs uygun değilse veya liste boşsa null döndür. Konum seçme.
 JSON formatı:
 {
+  "kragor_construction_system_id": "uygun sistem kimliği" | null,
   "proposals": [
     {
       "kind": "galactic_event" | "economy_balance",
@@ -1372,6 +1394,20 @@ JSON formatı:
     userPrompt,
     model: cfg.model,
   });
+
+  // Failed, missing, or invalid model output never starts a random base.
+  const chosenSystem = ai.ok ? ai.data?.kragor_construction_system_id : null;
+  const kragorConstruction = kragorOptions.some(option => option.system_id === chosenSystem)
+    ? await (async () => {
+        const currentWorld = await loadDynamicUniverse(db, baseWorld);
+        const selectedAt = nowUnix();
+        const currentOptions = await kragorConstructionOptions(db, selectedAt, kragorCfg, currentWorld);
+        return startChosenKragorConstruction(db, selectedAt, kragorCfg, currentWorld, chosenSystem, currentOptions);
+      })().catch(error => {
+        console.error("Unable to start chosen Kragor construction:", error);
+        return null;
+      })
+    : null;
 
   let proposals = ai.ok && Array.isArray(ai.data?.proposals) ? ai.data.proposals : [];
   if (proposals.length === 0) {
@@ -1426,7 +1462,7 @@ JSON formatı:
   }
 
   await setUniverseaConfig(db, { last_cron_unix: now });
-  return { ok: true, used_ai: Boolean(ai.ok), created_proposals: created, demand_station: demandStation, mission_result: missionResult, announcement_result: announcementResult, error: ai.error || null };
+  return { ok: true, used_ai: Boolean(ai.ok), created_proposals: created, demand_station: demandStation, kragor_construction: kragorConstruction, mission_result: missionResult, announcement_result: announcementResult, error: ai.error || null };
 }
 
 // --- 3b. Autonomous Universea Galactic Announcement / News Bulletin ---

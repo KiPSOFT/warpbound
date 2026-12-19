@@ -4,10 +4,11 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import {
   campaignConfig, campaignSnapshot, ensureKragorCampaign, kragorCampaignAction,
-  runKragorCampaign,
+  kragorConstructionOptions, resolveKragorDeadlines, startChosenKragorConstruction,
 } from "./kragor-campaign.js";
 import { BASE_WORLD } from "./world-data.js";
 import worker from "./worker.js";
+import { runUniverseaDirectorCycle } from "./universea.js";
 
 function fixture() {
   const sql = new DatabaseSync(":memory:");
@@ -59,18 +60,29 @@ test("scheduler matures sites with nobody online, never starts one in Merkez, an
   const { db } = fixture();
   await ensureKragorCampaign(db);
   await ensureKragorCampaign(db);
-  await Promise.all([runKragorCampaign(db, START, cfg, BASE_WORLD), runKragorCampaign(db, START, cfg, BASE_WORLD)]);
+  const options = await kragorConstructionOptions(db, START, cfg, BASE_WORLD);
+  assert.deepEqual(await kragorConstructionOptions(db, START, campaignConfig({KRAGOR_CAMPAIGN_SYSTEMS:"merkez"}), BASE_WORLD), []);
+  const defaultOptions = await kragorConstructionOptions(db, START, campaignConfig(), BASE_WORLD);
+  assert.ok(defaultOptions.some(o=>o.system_id === "kusak"));
+  assert.ok(!defaultOptions.some(o=>o.system_id === "karanlik_kusak"), "Uncharted Karanlık Kuşak is not offered to the model");
+  await db.prepare("INSERT INTO warp_lanes (lane_id, discovered) VALUES ('sinir_karanlik', 1)").run();
+  assert.ok((await kragorConstructionOptions(db, START, campaignConfig(), BASE_WORLD))
+    .some(o=>o.system_id === "karanlik_kusak"), "Newly charted systems become eligible");
+
+  assert.deepEqual(options.map(o => o.system_id), ["sinir"]);
+  assert.equal(await startChosenKragorConstruction(db, START, cfg, BASE_WORLD, "merkez", options), null);
+  await Promise.all([1,2].map(() => startChosenKragorConstruction(db, START, cfg, BASE_WORLD, "sinir", options)));
   let view = await campaignSnapshot(db, START, cfg, BASE_WORLD);
   assert.deepEqual(view.systems.map(s => s.system_id), ["sinir"]);
   assert.equal(system(view).bases.length, 1);
   assert.equal(system(view).bases[0].state, "constructing");
   assert.equal(system(view).bases[0].ready_unix, START + 86400);
   assert.ok(!Object.hasOwn(system(view).bases[0], "pos"));
-  await runKragorCampaign(db, START + 86400, cfg, BASE_WORLD);
+  await resolveKragorDeadlines(db, START + 86400, cfg);
   view = await campaignSnapshot(db, START + 86400, cfg, BASE_WORLD);
   assert.equal(system(view).active_bases, 1);
   assert.equal(system(view).owner, "federation");
-  assert.equal(system(view).bases.filter(b => b.state === "constructing").length, 1);
+  assert.equal(system(view).bases.filter(b => b.state === "constructing").length, 0);
 });
 
 test("shared strikes require per-pilot detection and enforce ownership hysteresis", async () => {
@@ -147,4 +159,52 @@ test("public Pano and the authenticated action entry point agree without leaking
   assert.equal((await pano()).threshold, 2);
   assert.equal((await action("strike_kragor_base")).status, 200);
   assert.equal((await pano()).bases[0].hp, 82);
+});
+
+test("the real strategic director starts only the selected eligible system; invalid output or no model never falls back", async () => {
+  const { db, sql } = fixture();
+  const now = Math.floor(Date.now() / 1000);
+  const env = { DB:db, OPENROUTER_API_KEY:"fixture-key-not-real", KRAGOR_CAMPAIGN_SYSTEMS:"merkez,sinir,kusak" };
+  await db.prepare("INSERT OR REPLACE INTO universea_config (key,value) VALUES ('system_prompt','Fixture only')").run();
+  await worker.fetch(new Request("https://fixture.test/api/pano"), env, {});
+  await seedBase(db, 21, { created:now - 110000, ready:now - 20000, active:now - 20000 });
+  let chosen = "merkez";
+  let recordedPrompt = "";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url,"https://openrouter.ai/api/v1/chat/completions");
+    const args = JSON.parse(init.body);
+    assert.equal(args.messages[0].content,"Fixture only", "system prompt loaded from D1");
+    const user = args.messages[1].content;
+    if (user.startsWith("WARPBOUND Evren Durumu Özeti:")) recordedPrompt = user;
+    return Response.json({choices:[{message:{content:JSON.stringify({
+      proposals:[],kragor_construction_system_id:chosen,
+    })}}]});
+  };
+  try {
+    assert.equal((await runUniverseaDirectorCycle(env,db,BASE_WORLD,"fixture_invalid")).kragor_construction,null);
+    assert.match(recordedPrompt, /"system_id":"kusak"/);
+    assert.match(recordedPrompt, /"system_id":"sinir"/);
+    assert.doesNotMatch(recordedPrompt, /"system_id":"merkez"/);
+    chosen = null;
+    assert.equal((await runUniverseaDirectorCycle(env,db,BASE_WORLD,"fixture_no_choice")).kragor_construction,null);
+    chosen = "kusak";
+    const good = await runUniverseaDirectorCycle(env,db,BASE_WORLD,"fixture_explicit_choice");
+    assert.equal(good.kragor_construction?.system_id,"kusak");
+    assert.equal((await runUniverseaDirectorCycle(env,db,BASE_WORLD,"fixture_repeat")).kragor_construction,null);
+    const badProvider = await runUniverseaDirectorCycle({DB:db},db,BASE_WORLD,"fixture_no_provider");
+    assert.equal(badProvider.kragor_construction,null);
+    const rows = sql.prepare("SELECT system_id, active_unix, ready_unix FROM kragor_bases ORDER BY created_unix").all();
+    assert.deepEqual(rows.map(x=>x.system_id),["sinir","kusak"]);
+    assert.equal(rows[0].active_unix,now-20000,"pre-existing active base survives transition");
+    assert.equal(rows[1].active_unix,null);
+    assert.ok(rows[1].ready_unix >= now + 86400);
+    const pano = await (await worker.fetch(new Request("https://fixture.test/api/pano"),env,{})).json();
+    const publicBase = pano.kragor_campaign.systems.find(s=>s.system_id==="kusak").bases[0];
+    assert.equal(publicBase.state,"constructing");
+    assert.equal(publicBase.pos,undefined,"public Pano gets no exact coordinates");
+  } finally {
+    globalThis.fetch = originalFetch;
+    sql.close();
+  }
 });
