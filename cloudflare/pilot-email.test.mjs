@@ -5,7 +5,7 @@ import {readFileSync} from "node:fs";
 import worker from "./worker.js";
 import {runPilotEmailTick,readPilotEmailAdmin,previewPilotEmail,queuePilotEmailTest,previewPilotAction,queuePilotAction} from "./pilot-email.js";
 
-function fixture() {
+function fixture(hooks={}) {
   const sql=new DatabaseSync(":memory:");
   sql.exec(readFileSync(new URL("./schema.sql",import.meta.url),"utf8"));
   const DB={
@@ -13,7 +13,7 @@ function fixture() {
       const args=Object.fromEntries(values.map((v,i)=>["?"+(i+1),v]));
       const stmt=()=>sql.prepare(query);
       const execute=()=>({meta:{changes:Number(stmt().run(args).changes)}});
-      return {bind:(...v)=>DB.prepare(query,v),execute,run:async()=>execute(),
+      return {bind:(...v)=>DB.prepare(query,v),execute,run:async()=>{await hooks.beforeRun?.(query);return execute();},
         first:async()=>stmt().get(args),all:async()=>({results:stmt().all(args)})};
     },
     async batch(stmts){
@@ -137,7 +137,8 @@ test("explicit admin-only test keeps all pilot mail and the newsletter off",asyn
 });
 
 test("owner actions: exact test pilot, real links, isolated consent, and single-use reset invalidates the old session",async()=>{
-  const {sql,DB}=fixture();
+  const hooks={};
+  const {sql,DB}=fixture(hooks);
   const base={DB,PILOT_EMAIL_TEST_ENABLED:"true",PILOT_EMAIL_FROM:"pilot@example.invalid",
     RESEND_API_KEY:"fixture-key",PILOT_EMAIL_ORIGIN:"https://game.example.invalid"};
   const enabled={...base,PILOT_EMAIL_ENABLED:"true",PILOT_NEWSLETTER_ENABLED:"true"};
@@ -191,9 +192,23 @@ test("owner actions: exact test pilot, real links, isolated consent, and single-
     assert.equal((await json("/api/login",{email:"owner@example.invalid",password:old})).ok,true);
     assert.equal((await form(link.pathname+link.search,{password:next,repeat_password:next})).status,400);
     assert.equal((await form(link.pathname,{token,password:next,repeat_password:"invalid"})).status,400);
+    let releaseSave, saveStarted;
+    const staleSaveGate = new Promise(resolve=>{releaseSave=resolve;});
+    const staleSaveEntered = new Promise(resolve=>{saveStarted=resolve;});
+    hooks.beforeRun=async query=>{
+      if(query.includes("INSERT OR REPLACE INTO pilots")){
+        saveStarted();
+        await staleSaveGate;
+      }
+    };
+    const staleAction=json("/api/action",{cmd:"undock",token:account.token});
+    await staleSaveEntered;
     const paths=await Promise.all([form(link.pathname,{token,password:next,repeat_password:next,pilot_name:"Other Pilot"}),
       form(link.pathname,{token,password:next,repeat_password:next})]);
     assert.deepEqual(paths.map(p=>p.status).sort(),[200,400]);
+    releaseSave();
+    assert.equal((await staleAction).ok,false,"an in-flight old session cannot overwrite the new password or resurrect its token");
+    hooks.beforeRun=null;
     assert.equal((await form(link.pathname,{token,password:old,repeat_password:old})).status,400);
     assert.equal((await json("/api/login",{email:"owner@example.invalid",password:old})).ok,false);
     assert.equal((await json("/api/sync",{token:account.token,initial:true})).ok,false);
