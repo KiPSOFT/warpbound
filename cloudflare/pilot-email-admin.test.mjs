@@ -54,45 +54,71 @@ test("mail data needs admin authorization, is not cached and cannot issue a send
   assert.doesNotMatch(await failed.text(), new RegExp(secret));
 });
 
-test("admin script escapes private cells, shows provider acceptance and hides them on closing", async () => {
-  const html = await (await check("/")).text();
-  assert.match(html, /<details id="pilot-email-panel">/);
-  assert.match(html, /<div id="main-view" class="container hidden">/);
-  assert.doesNotMatch(html, /pilot@example\.test/);
-  const js = await (await check("/admin.js")).text();
+function mountAdmin(js, fetch) {
   const cells = new Map();
+  let focused = null;
   const element = id => {
     if (!cells.has(id)) cells.set(id, {
-      open: false, disabled: false, innerHTML: "", textContent: "", events: {},
+      id, hidden: id.startsWith("panel-") && id !== "panel-overview", disabled: false,
+      innerHTML: "", textContent: "", events: {}, attrs: {},
+      focus() { focused = id; },
+      setAttribute(name, value) { this.attrs[name] = value; },
+      getAttribute(name) { return name === "aria-controls" ? id.replace("tab-", "panel-") : this.attrs[name]; },
       addEventListener(name, cb) { this.events[name] = cb; },
       replaceChildren() { this.innerHTML = ""; },
+      querySelector() { return null; },
     });
     return cells.get(id);
   };
-  const result = await (await check("/api/pilot-email", access)).json();
-  let seen = 0;
+  const tabNames = ["overview","chat","proposals","systems","email","settings","logs"];
   runInNewContext(js, {
     sessionStorage: { getItem: () => "", setItem() {}, removeItem() {} },
-    document: { getElementById: element, querySelectorAll: () => [] },
-    fetch: async (path, options) => {
-      assert.equal(path, "/api/pilot-email");
-      assert.equal(options.method, undefined);
-      assert.equal(options.cache, "no-store");
-      seen++;
-      return Response.json(result);
+    document: {
+      getElementById: element,
+      querySelectorAll: selector => selector.includes("role=tab") ? tabNames.map(name => element("tab-" + name)) : [],
     },
+    fetch,
   });
-  assert.equal(seen, 0, "mail is fetched only after opening its own panel");
-  element("pilot-email-panel").open = true;
-  await element("btn-refresh-email").onclick();
+  return { element, focused: () => focused };
+}
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("the admin entry point has accessible tabs and fetches private mail only on the email tab", async () => {
+  const html = await (await check("/")).text();
+  assert.match(html, /role="tablist" aria-label="Yönetim bölümleri"/);
+  assert.match(html, /id="tab-email" aria-controls="panel-email" aria-selected="false" tabindex="-1"/);
+  assert.match(html, /id="panel-email" role="tabpanel" aria-labelledby="tab-email" tabindex="0" hidden/);
+  assert.match(html, /<div id="main-view" class="container hidden">/);
+  assert.equal((html.match(/önizlemesi/gi) || []).length, 1);
+  assert.doesNotMatch(html, /btn-kipsoft|btn-email-test|pilot@example\.test/);
+  const js = await (await check("/admin.js")).text();
+  const result = await (await check("/api/pilot-email", access)).json();
+  let seen = 0;
+  const { element, focused } = mountAdmin(js, async (path, options) => {
+    assert.equal(path, "/api/pilot-email");
+    assert.equal(options.method, undefined);
+    assert.equal(options.cache, "no-store");
+    seen++;
+    return Response.json(result);
+  });
+  assert.equal(seen, 0);
+  element("tab-systems").events.keydown({ key:"ArrowRight", preventDefault() {} });
+  await flush();
+  assert.equal(seen, 1);
+  assert.equal(focused(), "tab-email");
+  assert.equal(element("tab-email").attrs["aria-selected"], "true");
+  assert.equal(element("panel-email").hidden, false);
+  assert.equal(element("panel-overview").hidden, true);
   const view = element("pilot-email-results").innerHTML;
   assert.match(view, /Sağlayıcı kabul etti/);
   assert.match(view, /Hesap e-postaları: Bilinmiyor/);
   assert.match(view, /Haftalık bülten: Kapalı/);
   assert.match(view, /&lt;img src=x onerror=alert\(1\)&gt;/);
-  assert.doesNotMatch(view, /<img |secret-provider-result/);
-  element("pilot-email-panel").open = false;
-  element("pilot-email-panel").events.toggle();
+  assert.doesNotMatch(view, /<img |secret-provider-result|Test doğrulama e-postası gönder/);
+  element("tab-proposals").onclick();
+  assert.equal(element("panel-email").hidden, true);
+  assert.equal(element("panel-proposals").hidden, false);
   assert.equal(element("pilot-email-results").innerHTML, "");
 });
 
@@ -124,43 +150,6 @@ test("only authorized admins can preview or enqueue a test; the request cannot s
   assert.equal((await check(path, access, "POST", db, choice)).status, 503);
 });
 
-test("the admin UI previews as plain text and asks before enqueuing", async () => {
-  const js = await (await check("/admin.js")).text();
-  const cells = new Map();
-  const element = id => {
-    if (!cells.has(id)) cells.set(id, { open: true, addEventListener() {},
-      replaceChildren() {}, value: id.endsWith("kind") ? "newsletter" : "en",
-    });
-    return cells.get(id);
-  };
-  let confirmed = false;
-  const calls = [];
-  runInNewContext(js, {
-    sessionStorage: { getItem: () => "" },
-    document: { getElementById: element, querySelectorAll: () => [] },
-    URLSearchParams,
-    window: { confirm: () => confirmed },
-    fetch: async (path, options) => {
-      calls.push([path, options.method, options.body]);
-      return Response.json(path.includes("/preview") ? {subject: "Subject", text: injected} : data);
-    },
-  });
-  await element("btn-email-test").onclick();
-  assert.deepEqual(calls, []);
-  await element("btn-email-preview").onclick();
-  assert.equal(element("pilot-email-preview-text").textContent, injected);
-  assert.equal(element("btn-email-test").disabled, false);
-  await element("btn-email-test").onclick();
-  assert.deepEqual(calls, [["/api/pilot-email/preview?kind=newsletter&locale=en", undefined, undefined]]);
-  confirmed = true;
-  await element("btn-email-test").onclick();
-  assert.deepEqual(calls[1], ["/api/pilot-email/test", "POST", '{"kind":"newsletter","locale":"en"}']);
-  assert.match(element("pilot-email-test-status").textContent, /kuyruğa alındı/);
-  element("pilot-email-kind").onchange();
-  assert.equal(element("btn-email-test").disabled, true);
-  assert.equal(element("pilot-email-preview-text").textContent, "");
-});
-
 test("per-pilot actions are owner-only and accept an exact pilot, never an email or link", async () => {
   const db = { previews: [], tests: [], secret };
   const queue = "/api/pilot-email/action", preview = queue + "/preview";
@@ -187,41 +176,44 @@ test("per-pilot actions are owner-only and accept an exact pilot, never an email
   assert.deepEqual(db.tests, [other, choice]);
 });
 
-test("pilot buttons expose only safe labels, and KiPSOFT confirmation identifies pilot, template and locale", async () => {
+test("one KiPSOFT row opens one safe preview and sends only after explicit confirmation", async () => {
   const js = await (await check("/admin.js")).text();
-  const cells = new Map();
-  const element = id => {
-    if (!cells.has(id)) cells.set(id, { open: true, innerHTML:"", focus() {},
-      events:{}, addEventListener(k,v) {this.events[k] = v;}, replaceChildren() {},
-    });
-    return cells.get(id);
-  };
-  const requests = [];
-  const confirmations = [];
-  runInNewContext(js, {
-    sessionStorage: { getItem: () => "" },
-    document: { getElementById: element, querySelectorAll: () => [] },
-    window: { confirm: prompt => { confirmations.push(prompt); return true; } },
-    fetch: async (path, opts) => {
-      requests.push([path,opts.body]);
-      return Response.json(path.endsWith("/action/preview") ? {subject:"RESET",text:injected} :
-        {...data,enabled:true,pilots:[{...data.pilots[0],subscribed:false}]});
-    },
-  });
-  await element("btn-refresh-email").onclick();
-  const render = element("pilot-email-results").innerHTML;
-  assert.match(render, /data-pilot-action="newsletter" data-pilot-index="0" disabled/);
-  assert.match(render, /Pilot haftalık bültene abone değil/);
-  assert.match(render, /data-pilot-action="reset" data-pilot-index="0">/);
-  assert.doesNotMatch(render, /<img /);
-  element("btn-kipsoft-reset").onclick();
-  element("pilot-email-action-locale").value = "en";
-  await element("btn-pilot-action-send").onclick();
-  assert.equal(requests.length, 1);
-  await element("btn-pilot-action-preview").onclick();
-  assert.equal(element("pilot-action-text").textContent, injected);
-  await element("btn-pilot-action-send").onclick();
-  assert.match(confirmations[0], /KiPSOFT.*Şifre sıfırlama.*İngilizce/);
-  assert.deepEqual(JSON.parse(requests[2][1]), {pilot_name:"KiPSOFT",kind:"reset",test:true,locale:"en"});
-  assert.equal(requests[2][0], "/api/pilot-email/action");
+  const db = { previews: [], tests: [], secret, data: {
+    ...data, enabled: true, test_configured: true,
+    pilots: [{ ...data.pilots[0], subscribed: false },
+      { pilot_name: "KiPSOFT", email:"owner@example.test", verified:false, subscribed:false, locale:"en" }],
+  } };
+  const { element } = mountAdmin(js, (path, opts) =>
+    check(path, access, opts.method, db, opts.body ? JSON.parse(opts.body) : undefined));
+  element("tab-email").onclick();
+  await flush();
+  const view = element("pilot-email-results").innerHTML;
+  assert.match(view, /data-pilot-action="newsletter" data-pilot-index="0" data-pilot-test="false" disabled/);
+  assert.match(view, /Bülten aboneliği yok/);
+  assert.match(view, /data-pilot-action="welcome" data-pilot-index="1" data-pilot-test="true">Test doğrulama/);
+  assert.match(view, /data-pilot-action="reset" data-pilot-index="1" data-pilot-test="true" disabled/);
+  assert.match(view, /data-pilot-action="newsletter" data-pilot-index="1" data-pilot-test="true" disabled/);
+  assert.doesNotMatch(view, /data-pilot-index="0" data-pilot-test="true"|<img /);
+  const select = () => element("pilot-email-results").events.click({target:{closest:() => ({
+    dataset:{pilotAction:"welcome",pilotIndex:"1",pilotTest:"true"},
+  })}});
+  const send = element("btn-pilot-action-send");
+  await send.onclick();
+  assert.deepEqual(db.tests, []);
+  select();
+  await flush();
+  const choice = {pilot_name:"KiPSOFT",kind:"welcome",test:true,locale:"en"};
+  assert.deepEqual(db.previews, [choice]);
+  assert.match(element("pilot-email-action-context").textContent, /KiPSOFT \(owner@example.test\) · Test doğrulama/);
+  assert.equal(element("pilot-action-text").textContent, "[link omitted]");
+  assert.equal(send.disabled, false);
+  element("btn-pilot-action-cancel").onclick();
+  await send.onclick();
+  assert.deepEqual(db.tests, [], "closing the preview never sends");
+  select();
+  await flush();
+  await send.onclick();
+  await send.onclick();
+  assert.deepEqual(db.tests, [choice], "one explicit send click queues one email");
+  assert.match(element("pilot-email-action-status").textContent, /Kuyruğa alındı/);
 });

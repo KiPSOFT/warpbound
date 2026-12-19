@@ -359,7 +359,7 @@ export async function readPilotEmailAdmin(db,_env={}) {
       "COALESCE(SUM(status='failed'),0) AS failed FROM pilot_email_outbox").first(),
     db.prepare("SELECT p.pilot_name,p.email,m.verified_unix IS NOT NULL AS verified,COALESCE(m.subscribed,0) AS subscribed,COALESCE(m.locale,'tr') AS locale "+
       "FROM pilots p LEFT JOIN pilot_email_preferences m ON m.pilot_name=p.pilot_name AND m.email=p.email "+
-      "WHERE p.email<>'' ORDER BY verified DESC,subscribed DESC,p.pilot_name LIMIT 100").all(),
+      "WHERE p.email<>'' ORDER BY (p.pilot_name=?1) DESC,verified DESC,subscribed DESC,p.pilot_name LIMIT 100").bind(OWNER_TEST_PILOT).all(),
     db.prepare("SELECT kind,pilot_name,status,created_unix,sent_unix,attempts,error,is_test FROM pilot_email_outbox ORDER BY created_unix DESC LIMIT 100").all(),
   ]);
   const fresh=status?.checked_at>=seconds()-1800;

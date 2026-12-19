@@ -180,6 +180,12 @@ const ADMIN_HTML = `<!DOCTYPE html>
     .mail-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .mail-table th, .mail-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
     .mail-table th { color: var(--muted); font-weight: 650; }
+    [hidden] { display: none !important; }
+    .admin-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+    .admin-tabs [aria-selected="true"] { border-color: var(--cyan); color: var(--cyan); }
+    .admin-tabs button:focus-visible, [role="tabpanel"]:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .pilot-actions { display: grid; gap: 6px; min-width: 180px; }
+    .pilot-actions small { display:block; }
     .mail-flags { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
     .chat-box { display: flex; flex-direction: column; gap: 12px; }
     .chat-chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -224,6 +230,16 @@ const ADMIN_HTML = `<!DOCTYPE html>
   </div>
 
   <div id="main-view" class="container hidden">
+    <div class="admin-tabs" role="tablist" aria-label="Yönetim bölümleri">
+      <button type="button" role="tab" id="tab-overview" aria-controls="panel-overview" aria-selected="true" tabindex="0">Genel Bakış</button>
+      <button type="button" role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="false" tabindex="-1">Sohbet</button>
+      <button type="button" role="tab" id="tab-proposals" aria-controls="panel-proposals" aria-selected="false" tabindex="-1">Öneriler</button>
+      <button type="button" role="tab" id="tab-systems" aria-controls="panel-systems" aria-selected="false" tabindex="-1">Yıldız Sistemleri</button>
+      <button type="button" role="tab" id="tab-email" aria-controls="panel-email" aria-selected="false" tabindex="-1">E-postalar</button>
+      <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Ayarlar</button>
+      <button type="button" role="tab" id="tab-logs" aria-controls="panel-logs" aria-selected="false" tabindex="-1">Çağrı Geçmişi</button>
+    </div>
+    <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" tabindex="0">
     <div class="grid-stats">
       <div class="stat-card"><div class="lbl">Kayıtlı Pilot</div><div class="val" id="st-pilots">0</div></div>
       <div class="stat-card"><div class="lbl">Ort. Bakiye (GPL)</div><div class="val" id="st-credits">0</div></div>
@@ -249,6 +265,9 @@ const ADMIN_HTML = `<!DOCTYPE html>
       </div>
     </div>
 
+    </div>
+
+    <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" tabindex="0" hidden>
     <div class="section">
       <h2>
         <span>💬 Universea ile Sohbet (Canlı Galaksi Hafızalı)</span>
@@ -270,6 +289,9 @@ const ADMIN_HTML = `<!DOCTYPE html>
       </div>
     </div>
 
+    </div>
+
+    <div id="panel-proposals" role="tabpanel" aria-labelledby="tab-proposals" tabindex="0" hidden>
     <div class="section">
       <h2>
         <span>📋 Admin Onay Kuyruğu (Universea Önerileri)</span>
@@ -278,6 +300,41 @@ const ADMIN_HTML = `<!DOCTYPE html>
       <div id="proposals-list"></div>
     </div>
 
+    </div>
+
+    <div id="panel-systems" role="tabpanel" aria-labelledby="tab-systems" tabindex="0" hidden>
+    <div class="section">
+      <h2>🪐 Universea Tarafından Açılan Yıldız Sistemleri</h2>
+      <div id="dyn-systems-list"></div>
+    </div>
+
+    </div>
+
+    <div id="panel-email" role="tabpanel" aria-labelledby="tab-email" tabindex="0" hidden>
+    <section class="section" aria-labelledby="pilot-email-title">
+      <h2 id="pilot-email-title">✉️ Pilot E-postaları</h2>
+        <button type="button" id="btn-refresh-email">↻ E-posta durumunu yenile</button>
+        <div id="pilot-email-status" class="muted" role="status"></div>
+        <section id="pilot-email-action" class="section" hidden aria-labelledby="pilot-email-action-title">
+          <h3 id="pilot-email-action-title" tabindex="-1">E-posta önizlemesi</h3>
+          <p id="pilot-email-action-context"></p>
+          <label for="pilot-email-action-locale">E-posta dili</label>
+          <select id="pilot-email-action-locale">
+            <option value="tr">Türkçe</option><option value="en">İngilizce</option>
+          </select>
+          <p id="pilot-email-action-status" class="muted" role="status"></p>
+          <div id="pilot-action-preview" hidden>
+            <p><strong>Konu:</strong> <span id="pilot-action-subject"></span></p>
+            <pre id="pilot-action-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+          </div>
+          <button type="button" id="btn-pilot-action-send" class="btn-primary" disabled>E-postayı gönder</button>
+          <button type="button" id="btn-pilot-action-cancel">Kapat</button>
+        </section>
+        <div id="pilot-email-results"></div>
+    </section>
+    </div>
+
+    <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" tabindex="0" hidden>
     <div class="section">
       <h2>⚙️ Universea OpenRouter Model &amp; Prompt Ayarları</h2>
       <div class="form-grid" style="margin-bottom:14px;">
@@ -309,63 +366,13 @@ const ADMIN_HTML = `<!DOCTYPE html>
       <button class="btn-primary" id="btn-save-cfg">💾 Ayarları Kaydet</button>
     </div>
 
-    <div class="section">
-      <h2>🪐 Universea Tarafından Açılan Yıldız Sistemleri</h2>
-      <div id="dyn-systems-list"></div>
     </div>
 
-    <section class="section" aria-labelledby="pilot-email-title">
-      <h2 id="pilot-email-title">✉️ Pilot E-postaları</h2>
-      <details id="pilot-email-panel">
-        <summary>Abonelikleri ve gönderim kayıtlarını göster</summary>
-        <button type="button" id="btn-refresh-email">↻ E-posta durumunu yenile</button>
-        <div id="pilot-email-status" class="muted" role="status"></div>
-        <div id="pilot-email-results"></div>
-        <section id="pilot-email-action" hidden aria-labelledby="pilot-email-action-title">
-          <h3 id="pilot-email-action-title">Pilot e-posta işlemi</h3>
-          <p id="pilot-email-action-context"></p>
-          <label for="pilot-email-action-locale">E-posta dili</label>
-          <select id="pilot-email-action-locale">
-            <option value="tr">Türkçe</option><option value="en">İngilizce</option>
-          </select>
-          <button type="button" id="btn-pilot-action-preview">Önizle</button>
-          <button type="button" id="btn-pilot-action-send" disabled>Gönderim kuyruğuna al</button>
-          <p id="pilot-email-action-status" class="muted" role="status"></p>
-          <div id="pilot-action-preview" hidden>
-            <p><strong>Konu:</strong> <span id="pilot-action-subject"></span></p>
-            <pre id="pilot-action-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-          </div>
-        </section>
-        <h3>KiPSOFT hesap testi</h3>
-        <p class="muted">Yalnızca KiPSOFT pilotunun kayıtlı adresine gerçek bağlantı gönderir. Önizleme bağlantı içermez.</p>
-        <button type="button" id="btn-kipsoft-welcome">Doğrulamayı test et</button>
-        <button type="button" id="btn-kipsoft-reset">Şifre sıfırlamayı test et</button>
-        <button type="button" id="btn-kipsoft-newsletter">Bülteni test et</button>
-        <h3>Örnek e-posta önizleme ve test</h3>
-        <p class="muted">Önizleme e-posta göndermez. Test yalnız sunucuda tanımlı test adresine gider; pilotlara gönderilmez.</p>
-        <label for="pilot-email-kind">Şablon</label>
-        <select id="pilot-email-kind">
-          <option value="welcome">Hoş geldin</option>
-          <option value="verified">Adres doğrulandı</option>
-          <option value="newsletter">Haftalık bülten</option>
-        </select>
-        <label for="pilot-email-locale">Dil</label>
-        <select id="pilot-email-locale">
-          <option value="tr">Türkçe</option><option value="en">İngilizce</option>
-        </select>
-        <button type="button" id="btn-email-preview">Önizle</button>
-        <button type="button" id="btn-email-test" disabled>Test e-postasını kuyruğa al</button>
-        <p id="pilot-email-test-status" class="muted" role="status"></p>
-        <div id="pilot-email-preview" hidden>
-          <p><strong>Konu:</strong> <span id="pilot-email-preview-subject"></span></p>
-          <pre id="pilot-email-preview-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
-        </div>
-      </details>
-    </section>
-
+    <div id="panel-logs" role="tabpanel" aria-labelledby="tab-logs" tabindex="0" hidden>
     <div class="section">
       <h2>🧾 Universea Çağrı Geçmişi (OpenRouter Logları)</h2>
       <div id="logs-list"></div>
+    </div>
     </div>
   </div>
 
@@ -449,18 +456,30 @@ const ADMIN_JS = `(() => {
     welcome: "Doğrulamayı tekrar gönder", reset: "Şifre sıfırlama bağlantısı gönder",
     newsletter: "Haftalık bülteni tekrar gönder",
   };
+  const TEST_ACTION_LABELS = {
+    welcome: "Test doğrulama e-postası gönder", reset: "Test şifre sıfırlama e-postası gönder",
+    newsletter: "Test bülteni gönder",
+  };
+
   function pilotActionButtons(pilot, index, data) {
-    return Object.entries(PILOT_ACTION_LABELS).map(([kind, label]) => {
-      const reason = !pilot.email ? "Pilotun kayıtlı e-posta adresi yok." :
-        kind === "welcome" && pilot.verified ? "Pilotun adresi zaten doğrulanmış." :
-        kind !== "welcome" && !pilot.verified ? "Pilotun adresi doğrulanmamış." :
-        kind === "newsletter" && !pilot.subscribed ? "Pilot haftalık bültene abone değil." :
-        kind === "newsletter" && data.newsletter_enabled !== true ? "Haftalık bülten gönderimi açık değil." :
-        kind !== "newsletter" && data.enabled !== true ? "Hesap e-postası gönderimi açık değil." : "";
-      return '<div><button type="button" data-pilot-action="' + kind + '" data-pilot-index="' + index + '"' +
-        (reason ? ' disabled' : '') + '>' + esc(label) + '</button>' +
-        (reason ? '<small class="muted"> ' + esc(reason) + '</small>' : '') + '</div>';
-    }).join("");
+    function buttons(labels, test) {
+      return Object.entries(labels).map(([kind, label]) => {
+        const reason = !pilot.email ? "Kayıtlı e-posta adresi yok." :
+          !test && kind === "welcome" && pilot.verified ? "Adres zaten doğrulanmış." :
+          kind !== "welcome" && !pilot.verified ? "Önce adres doğrulanmalı." :
+          test && data.test_configured !== true ? "Test gönderimi açık değil." :
+          !test && kind === "newsletter" && !pilot.subscribed ? "Bülten aboneliği yok." :
+          !test && kind === "newsletter" && data.newsletter_enabled !== true ? "Bülten gönderimi açık değil." :
+          !test && kind !== "newsletter" && data.enabled !== true ? "Hesap e-postaları açık değil." : "";
+        return '<div><button type="button" data-pilot-action="' + kind + '" data-pilot-index="' + index +
+          '" data-pilot-test="' + (test ? 'true' : 'false') + '"' +
+          (reason ? ' disabled' : '') + '>' + esc(label) + '</button>' +
+          (reason ? '<small class="muted">' + esc(reason) + '</small>' : '') + '</div>';
+      }).join("");
+    }
+    const tests = pilot.pilot_name === "KiPSOFT" ?
+      '<strong>KiPSOFT testleri</strong>' + buttons(TEST_ACTION_LABELS, true) : '';
+    return '<div class="pilot-actions">' + buttons(PILOT_ACTION_LABELS, false) + tests + '</div>';
   }
 
   let visiblePilots = [];
@@ -501,72 +520,13 @@ const ADMIN_JS = `(() => {
     status.textContent = "E-posta kayıtları yükleniyor…";
     try {
       const data = await api("/api/pilot-email", { cache: "no-store" });
-      if ($("pilot-email-panel").open) renderPilotEmail(data);
+      if (!$("panel-email").hidden) renderPilotEmail(data);
       status.textContent = "";
     } catch {
       $("pilot-email-results").replaceChildren();
       status.textContent = "E-posta kayıtları alınamadı. Yeniden deneyin.";
     } finally {
       button.disabled = false;
-    }
-  }
-
-  let mailPreviewVersion = 0;
-  let reviewedMail = null;
-
-  function currentMailChoice() {
-    return { kind: $("pilot-email-kind").value, locale: $("pilot-email-locale").value };
-  }
-
-  function clearMailPreview() {
-    mailPreviewVersion++;
-    reviewedMail = null;
-    $("btn-email-test").disabled = true;
-    $("pilot-email-preview").hidden = true;
-    $("pilot-email-preview-subject").textContent = "";
-    $("pilot-email-preview-text").textContent = "";
-    $("pilot-email-test-status").textContent = "";
-  }
-
-  async function showMailPreview() {
-    clearMailPreview();
-    const version = mailPreviewVersion;
-    const choice = currentMailChoice();
-    const status = $("pilot-email-test-status");
-    status.textContent = "Önizleme hazırlanıyor…";
-    try {
-      const query = new URLSearchParams(choice);
-      const result = await api("/api/pilot-email/preview?" + query, { cache: "no-store" });
-      if (version !== mailPreviewVersion || !$("pilot-email-panel").open) return;
-      $("pilot-email-preview-subject").textContent = result.subject;
-      $("pilot-email-preview-text").textContent = result.text;
-      $("pilot-email-preview").hidden = false;
-      reviewedMail = choice;
-      $("btn-email-test").disabled = false;
-      status.textContent = "Örnek içerik gösteriliyor. Bu işlem e-posta göndermedi.";
-    } catch {
-      if (version === mailPreviewVersion) status.textContent = "Önizleme hazırlanamadı.";
-    }
-  }
-
-  async function queueMailTest() {
-    const button = $("btn-email-test");
-    if (!reviewedMail || button.disabled) return;
-    const choice = reviewedMail;
-    if (!window.confirm("Bu şablon sunucuda tanımlı test adresine gönderilmek üzere kuyruğa alınsın mı?")) return;
-    const version = mailPreviewVersion;
-    reviewedMail = null;
-    button.disabled = true;
-    const status = $("pilot-email-test-status");
-    status.textContent = "Test isteği işleniyor…";
-    try {
-      await api("/api/pilot-email/test", { method: "POST", body: JSON.stringify(choice) });
-      if (version === mailPreviewVersion) {
-        status.textContent = "Test kuyruğa alındı. Gönderim sonucunu son gönderim kayıtlarından takip edebilirsin.";
-      }
-      if ($("pilot-email-panel").open) void loadPilotEmail();
-    } catch (err) {
-      if (version === mailPreviewVersion) status.textContent = err.message || "Test kuyruğa alınamadı.";
     }
   }
 
@@ -590,8 +550,10 @@ const ADMIN_JS = `(() => {
     $("pilot-email-action").hidden = false;
     $("pilot-email-action-locale").value = pilot.locale === "en" ? "en" : "tr";
     $("pilot-email-action-context").textContent =
-      (test ? "Test · " : "") + pilot.pilot_name + " · " + PILOT_ACTION_LABELS[kind];
-    $("btn-pilot-action-preview").focus();
+      pilot.pilot_name + " (" + pilot.email + ") · " +
+      (test ? TEST_ACTION_LABELS[kind] : PILOT_ACTION_LABELS[kind]);
+    $("pilot-email-action-title").focus();
+    void previewSelectedPilotAction();
   }
 
   async function previewSelectedPilotAction() {
@@ -611,7 +573,7 @@ const ADMIN_JS = `(() => {
       $("pilot-action-preview").hidden = false;
       reviewedAction = choice;
       $("btn-pilot-action-send").disabled = false;
-      status.textContent = "Henüz gönderilmedi. Güvenlik için bağlantı önizlemede gösterilmez.";
+      status.textContent = "Henüz gönderilmedi. Gerçek bağlantı yalnızca alıcıya gönderilir.";
     } catch (err) {
       if (version === actionVersion) status.textContent = err.message || "Önizleme hazırlanamadı.";
     }
@@ -620,10 +582,6 @@ const ADMIN_JS = `(() => {
   async function queueSelectedPilotAction() {
     if (!reviewedAction || $("btn-pilot-action-send").disabled) return;
     const choice = reviewedAction;
-    const label = (choice.test ? "Test · " : "") + PILOT_ACTION_LABELS[choice.kind];
-    if (!window.confirm(choice.pilot_name + " · " + label + " (" +
-        (choice.locale === "en" ? "İngilizce" : "Türkçe") +
-        "). Pilotun kayıtlı adresine gönderilmek üzere kuyruğa alınsın mı?")) return;
     const version = actionVersion;
     const status = $("pilot-email-action-status");
     reviewedAction = null;
@@ -632,7 +590,7 @@ const ADMIN_JS = `(() => {
     try {
       await api("/api/pilot-email/action", { method: "POST", body: JSON.stringify(choice) });
       if (version === actionVersion) status.textContent = "Kuyruğa alındı. Son gönderim kayıtlarından takip edebilirsin.";
-      if ($("pilot-email-panel").open) void loadPilotEmail();
+      if (!$("panel-email").hidden) void loadPilotEmail();
     } catch (err) {
       if (version === actionVersion) status.textContent = err.message || "Gönderim kuyruğa alınamadı.";
     }
@@ -803,34 +761,58 @@ const ADMIN_JS = `(() => {
     adminKey = "";
     location.reload();
   };
-  $("pilot-email-panel").addEventListener("toggle", () => {
-    if ($("pilot-email-panel").open) void loadPilotEmail();
-    else {
-      $("pilot-email-results").replaceChildren();
-      clearMailPreview();
-      clearPilotActionPreview();
-      selectedAction = null;
-      visiblePilots = [];
-      $("pilot-email-action").hidden = true;
+  function closePilotAction(restoreFocus = false) {
+    const previous = selectedAction;
+    clearPilotActionPreview();
+    selectedAction = null;
+    $("pilot-email-action").hidden = true;
+    if (restoreFocus && previous) {
+      const index = visiblePilots.findIndex(p => p.pilot_name === previous.pilot_name);
+      const button = $("pilot-email-results").querySelector(
+        'button[data-pilot-index="' + index + '"][data-pilot-action="' + previous.kind +
+        '"][data-pilot-test="' + previous.test + '"]');
+      (button && !button.disabled ? button : $("btn-refresh-email")).focus();
     }
+  }
+
+  const adminTabs = Array.from(document.querySelectorAll(".admin-tabs [role=tab]"));
+  function setAdminTab(tab, focus) {
+    for (const other of adminTabs) {
+      const active = other === tab;
+      other.setAttribute("aria-selected", String(active));
+      other.tabIndex = active ? 0 : -1;
+      $(other.getAttribute("aria-controls")).hidden = !active;
+    }
+    if (focus) tab.focus();
+    if (tab.id === "tab-email") void loadPilotEmail();
+    else {
+      closePilotAction();
+      visiblePilots = [];
+      $("pilot-email-results").replaceChildren();
+    }
+  }
+  adminTabs.forEach((tab, index) => {
+    tab.onclick = () => setAdminTab(tab, false);
+    tab.addEventListener("keydown", event => {
+      let next;
+      if (event.key === "ArrowRight") next = (index + 1) % adminTabs.length;
+      else if (event.key === "ArrowLeft") next = (index + adminTabs.length - 1) % adminTabs.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = adminTabs.length - 1;
+      else return;
+      event.preventDefault();
+      setAdminTab(adminTabs[next], true);
+    });
   });
   $("pilot-email-results").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-pilot-action]");
     if (!button || button.disabled) return;
     const pilot = visiblePilots[Number(button.dataset.pilotIndex)];
-    if (pilot) selectPilotAction(pilot, button.dataset.pilotAction);
+    if (pilot) selectPilotAction(pilot, button.dataset.pilotAction, button.dataset.pilotTest === "true");
   });
-  for (const kind of ["welcome", "reset", "newsletter"]) {
-    $("btn-kipsoft-" + kind).onclick = () => selectPilotAction(
-      visiblePilots.find(p => p.pilot_name === "KiPSOFT") || { pilot_name: "KiPSOFT", locale: "tr" }, kind, true);
-  }
-  $("pilot-email-action-locale").onchange = clearPilotActionPreview;
-  $("btn-pilot-action-preview").onclick = previewSelectedPilotAction;
+  $("pilot-email-action-locale").onchange = previewSelectedPilotAction;
   $("btn-pilot-action-send").onclick = queueSelectedPilotAction;
-  $("pilot-email-kind").onchange = clearMailPreview;
-  $("pilot-email-locale").onchange = clearMailPreview;
-  $("btn-email-preview").onclick = showMailPreview;
-  $("btn-email-test").onclick = queueMailTest;
+  $("btn-pilot-action-cancel").onclick = () => closePilotAction(true);
   $("btn-refresh-email").onclick = () => loadPilotEmail();
   $("btn-refresh").onclick = () => loadOverview().then(() => toast("Güncellendi."));
 
