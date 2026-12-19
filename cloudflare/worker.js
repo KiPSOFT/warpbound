@@ -171,7 +171,9 @@ function jsonResp(obj, status = 200) {
   });
 }
 
-let schemaEnsured = false;
+// Cache by binding, not process: preview fixtures and workers can use
+// distinct D1 databases while sharing this module.
+const ensuredSchemas = new WeakSet();
 
 const BLOCKED_NAME_TERMS = [
   "fuck", "shit", "bitch", "cunt", "nigger", "nigga", "faggot", "retard", "whore", "slut",
@@ -413,7 +415,7 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
 }
 
 async function ensureSeedData(db) {
-  if (!schemaEnsured) {
+  if (!ensuredSchemas.has(db)) {
     await db.prepare(
       `CREATE TABLE IF NOT EXISTS station_projects (
         id TEXT PRIMARY KEY,
@@ -456,7 +458,7 @@ async function ensureSeedData(db) {
   ON station_delivery_receipts(pilot_name, seq DESC)`),
     ]);
     await ensurePilotRankSchema(db);
-    schemaEnsured = true;
+    ensuredSchemas.add(db);
   }
   const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();
   if (!mCount || mCount.c === 0) {
