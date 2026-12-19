@@ -1761,25 +1761,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mobile_skip_button_ends_entry_and_keeps_pilot_docked() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(390., 844.));
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        ui.en = true;
+        ui.touch_ui = true;
+        ui.docked = true;
+        ui.entry = Some(0.);
+        let mut sim = Simulation::new();
+        sim.pilot.docked_station_id = Some("merkez_limani".into());
+        let input = |time, events| RawInput {
+            screen_rect: Some(rect),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        for time in [0.2, 0.3] {
+            let _ = ctx.run(input(time, vec![]), |c| {
+                ui.show(c, &mut sim, &mut None, (0., 0.))
+            });
+        }
+        let region = ctx
+            .memory(|m| m.area_rect(Id::new("skip-docking-cinematic")))
+            .unwrap();
+        assert!(region.height() >= mobile::TARGET);
+        let point = region.center();
+        for (time, pressed) in [(0.4, true), (0.5, false)] {
+            let pointer = Event::PointerButton {
+                pos: point,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let _ = ctx.run(
+                input(time, vec![Event::PointerMoved(point), pointer]),
+                |c| ui.show(c, &mut sim, &mut None, (0., 0.)),
+            );
+        }
+        assert!(ui.entry.is_none(), "skip button did not end cinematic");
+        assert_eq!(
+            sim.pilot.docked_station_id.as_deref(),
+            Some("merkez_limani")
+        );
+    }
+
+    #[test]
     fn mobile_hud_keeps_primary_touch_regions_separate_after_rotation() {
         let ctx = Context::default();
         let mut ui = Interface::new(&ctx);
         ui.touch_ui = true;
         let mut sim = Simulation::new();
-        for (width, height) in [(320.,568.), (390.,844.), (780.,360.), (667.,270.), (390.,844.)] {
+        for (width, height) in [
+            (320., 568.),
+            (390., 844.),
+            (780., 360.),
+            (667., 270.),
+            (390., 844.),
+        ] {
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
             for _ in 0..3 {
-                let _ = ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
-                    ui.show(ctx, &mut sim, &mut None, (0., 0.));
-                });
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        ui.show(ctx, &mut sim, &mut None, (0., 0.));
+                    },
+                );
             }
             let [Some(top), Some(pad), Some(actions)] = ui.flight_ui_regions else {
                 panic!("missing mobile control region");
             };
-            assert!(screen.expand(0.5).contains_rect(top), "{width}x{height}: {top:?}");
-            assert!(screen.expand(0.5).contains_rect(pad), "{width}x{height}: {pad:?}");
-            assert!(screen.expand(0.5).contains_rect(actions), "{width}x{height}: {actions:?}");
-            assert!(!pad.intersects(actions), "{width}x{height}: {pad:?} vs {actions:?}");
+            assert!(
+                screen.expand(0.5).contains_rect(top),
+                "{width}x{height}: {top:?}"
+            );
+            assert!(
+                screen.expand(0.5).contains_rect(pad),
+                "{width}x{height}: {pad:?}"
+            );
+            assert!(
+                screen.expand(0.5).contains_rect(actions),
+                "{width}x{height}: {actions:?}"
+            );
+            assert!(
+                !pad.intersects(actions),
+                "{width}x{height}: {pad:?} vs {actions:?}"
+            );
             assert!(!top.intersects(pad));
             assert!(top.height() >= 44. && pad.height() >= 88.);
         }
