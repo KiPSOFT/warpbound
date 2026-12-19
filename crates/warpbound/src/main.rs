@@ -599,7 +599,16 @@ impl ApplicationHandler for App {
                         el.exit();
                     }
                     Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => r.resize(),
-                    Err(wgpu::SurfaceError::Timeout) | Ok(()) => r.window.request_redraw(),
+                    Ok(()) => {
+                        self.tts.finish_dock_announcement(
+                            &self.sim,
+                            r.cockpit.entry_active(),
+                            !muted && r.cockpit.tts(),
+                            r.cockpit.en(),
+                        );
+                        r.window.request_redraw();
+                    }
+                    Err(wgpu::SurfaceError::Timeout) => r.window.request_redraw(),
                     Err(err) => panic!("{err}"),
                 }
             }
