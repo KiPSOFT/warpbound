@@ -119,6 +119,11 @@ impl FrontierAction {
 
 }
 
+fn registration_email_fields(body: &mut Value, opt_in: bool, en: bool) {
+    body["newsletter_opt_in"] = json!(opt_in);
+    body["locale"] = json!(if en { "en" } else { "tr" });
+}
+
 #[derive(Default)]
 pub(super) struct Network {
     pub email: String,
@@ -132,6 +137,7 @@ pub(super) struct Network {
     pub session_replaced: bool,
     pub auth: bool,
     pub login: bool,
+    pub registration_newsletter_opt_in: bool,
     pub persistent: bool,
     pub initialized: bool,
     pub storage_error: bool,
@@ -466,6 +472,8 @@ impl Network {
                         return true;
                     };
                     body["guest_save"] = save;
+                    registration_email_fields(&mut body, self.registration_newsletter_opt_in, self.en);
+                    self.registration_newsletter_opt_in = false;
                 }
                 self.pending = Some((path, request(path, body)));
                 return true;
@@ -496,6 +504,7 @@ impl Network {
             "account" => {
                 self.auth = true;
                 self.login = false;
+                self.registration_newsletter_opt_in = false;
                 return true;
             }
             _ if !self.online() && !matches!(cmd["cmd"].as_str(), Some("station" | "direct" | "galaxy")) => {
@@ -530,7 +539,9 @@ impl Network {
             | "mine_ore"
             | "scan_kragor_base"
             | "strike_kragor_base"
-            | "claim_bounty" => {
+            | "claim_bounty"
+            | "email_preferences"
+            | "resend_verification" => {
                 if (cmd["cmd"] == "deliver_discoveries" && self.delivering())
                     || (FrontierAction::from_body(&cmd).is_some() && self.frontier_busy())
                 {
@@ -716,6 +727,7 @@ impl Network {
                         "docked_pilots",
                         "pending_system_proposals",
                         "station_projects",
+                        "email_preferences",
                     ] {
                         obj.remove(ui_only);
                     }
@@ -947,4 +959,32 @@ fn live_universea() {
         board["stats"]["dynamic_systems_count"],
         board["dynamic_systems"].as_array().unwrap().len()
     );
+}
+
+
+#[test]
+fn registration_mail_consent_is_explicit_and_defaults_to_off() {
+    let mut body = json!({"email": "fixture@example.invalid"});
+    registration_email_fields(&mut body, Network::default().registration_newsletter_opt_in, false);
+    assert_eq!(body["newsletter_opt_in"], false);
+    assert_eq!(body["locale"], "tr");
+    registration_email_fields(&mut body, true, true);
+    assert_eq!(body["newsletter_opt_in"], true);
+    assert_eq!(body["locale"], "en");
+}
+
+
+#[test]
+fn pilot_email_actions_queue_only_for_an_authenticated_account() {
+    let mut network = Network::default();
+    let mut sim = Simulation::new();
+    let choice = json!({"cmd":"email_preferences","newsletter_opt_in":false,"locale":"en"});
+    assert!(!network.route(&mut sim, choice.clone()));
+    assert!(network.queue.is_empty());
+    network.backup = Some(Box::new(Simulation::new()));
+    assert!(network.route(&mut sim, choice.clone()));
+    let resend = json!({"cmd":"resend_verification","locale":"en"});
+    assert!(network.route(&mut sim, resend.clone()));
+    assert_eq!(network.queue.pop_front(), Some(("action", choice)));
+    assert_eq!(network.queue.pop_front(), Some(("action", resend)));
 }

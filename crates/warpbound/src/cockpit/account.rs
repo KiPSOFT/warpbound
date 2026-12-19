@@ -123,6 +123,54 @@ pub fn detected_desktop_download() -> Option<(&'static str, &'static str)> {
         None
     }
 }
+fn pilot_email_preferences(ui: &mut Ui, data: &Value, en: bool, busy: bool) -> Option<Value> {
+    // Do not present an account as unverified when an older server does not
+    // advertise any email support.
+    let verified = data["verified"].as_bool()?;
+    let mut command = None;
+    ui.separator();
+    ui.label(RichText::new(tr(en, "E-posta tercihleri", "Email preferences")).strong());
+    let locale = if en { "en" } else { "tr" };
+    if verified {
+        ui.colored_label(CYAN, tr(en, "E-posta doğrulandı", "Email verified"));
+    } else {
+        ui.colored_label(GOLD, tr(en, "E-posta henüz doğrulanmadı", "Email not yet verified"));
+        ui.small(tr(en,
+            "Doğrulama oyuna giriş için gerekli değildir.",
+            "Verification is not required to play.",
+        ));
+        if ui.add_enabled(!busy && data["enabled"] != false,
+            Button::new(tr(en, "Doğrulama bağlantısını yeniden iste", "Request another verification link")))
+            .clicked()
+        {
+            command = Some(json!({"cmd":"resend_verification","locale":locale}));
+        }
+        if data["enabled"] == false {
+            ui.small(tr(en, "E-posta gönderimi henüz açık değil.", "Email sending is not enabled yet."));
+        }
+    }
+    let mut subscribed = data["subscribed"].as_bool().unwrap_or(false);
+    if ui.add_enabled(!busy, Checkbox::new(&mut subscribed,
+        tr(en, "Haftalık Galaksi Bülteni", "Weekly Galactic Bulletin"))).changed() {
+        command = Some(json!({
+            "cmd":"email_preferences",
+            "newsletter_opt_in":subscribed,
+            "locale":locale,
+        }));
+    }
+    ui.small(tr(en,
+        "İsteğe bağlıdır. Yalnızca doğrulanmış adreslere gönderilir.",
+        "Optional. Sent only to verified addresses.",
+    ));
+    if subscribed && data["locale"].as_str().is_some_and(|saved| saved != locale)
+        && ui.add_enabled(!busy, Button::new(tr(en,
+            "Bülten dilini Türkçe yap", "Set bulletin language to English"))).clicked()
+    {
+        command = Some(json!({"cmd":"email_preferences","newsletter_opt_in":true,"locale":locale}));
+    }
+    command
+}
+
 impl Interface {
     pub(super) fn account(&mut self, ctx: &Context, s: &mut Simulation) {
         let en = self.en;
@@ -181,6 +229,9 @@ impl Interface {
                     ui.label(RichText::new(format!("{r_icon} {} · {r_title}", n.name)).strong().color(GOLD));
                     rank_progress(ui, &n.data["pilot"]["rank"], en);
                     ui.label(&n.email);
+                    if let Some(action) = pilot_email_preferences(ui, &n.data["email_preferences"], en, n.busy()) {
+                        cmd = Some(action);
+                    }
                     let status = tr(
                         en,
                         "Veritabanı aktif · İlerleme hesaba kaydediliyor.",
@@ -199,7 +250,7 @@ impl Interface {
                     )
                     .clicked()
                     {
-                        cmd = Some("logout");
+                        cmd = Some(json!({"cmd":"logout"}));
                     }
                 } else {
                     ui.horizontal_wrapped(|ui| {
@@ -212,6 +263,7 @@ impl Interface {
                             {
                                 n.login = login;
                                 n.password.clear();
+                                n.registration_newsletter_opt_in = false;
                                 self.until = 0.;
                             }
                         }
@@ -254,6 +306,11 @@ impl Interface {
 "Kayıt olduğunuzda yerel misafir ilerlemeniz yeni hesabınıza aktarılır.",
 "Your local guest progress transfers to your new account.");
                         ui.colored_label(DIM, message);
+                        ui.add_enabled(!n.busy(), Checkbox::new(
+                            &mut n.registration_newsletter_opt_in,
+                            tr(en, "Haftalık Galaksi Bülteni’ni almak istiyorum (isteğe bağlı)",
+                                "Send me the weekly Galactic Bulletin (optional)"),
+                        ));
                     }
                     let ready = !n.busy()
                         && n.password.len() >= 6
@@ -274,7 +331,7 @@ impl Interface {
                         .clicked()
                         || ready && password.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
                     {
-                        cmd = Some(if n.login { "login" } else { "register" });
+                        cmd = Some(json!({"cmd":if n.login { "login" } else { "register" }}));
                     }
                     if n.busy() {
                         ui.spinner();
@@ -307,9 +364,11 @@ impl Interface {
         });
         if !n.auth {
             n.password.clear();
+            n.registration_newsletter_opt_in = false;
         }
         if let Some(action) = cmd {
-            self.command(s, json!({"cmd":action}));
+            self.net.en = en;
+            self.command(s, action);
         }
     }
 }
@@ -381,5 +440,35 @@ fn rank_profile_shows_localized_goals_even_after_spending() {
         assert!(text.contains(tr(en, "Kervan Kaptanı", "Caravan Captain")), "{text}");
         assert!(text.contains("3400 / 5000"), "{text}");
         assert!(text.contains("3 / 5"), "{text}");
+    }
+}
+
+
+#[test]
+fn email_profile_uses_server_verification_and_keeps_subscription_optional() {
+    fn collect(shape: &egui::epaint::Shape, result: &mut String) {
+        match shape {
+            egui::epaint::Shape::Text(text) => {
+                result.push_str(&text.galley.job.text);
+                result.push('\n');
+            }
+            egui::epaint::Shape::Vec(items) => items.iter().for_each(|item| collect(item, result)),
+            _ => {}
+        }
+    }
+    for en in [false, true] {
+        for verified in [false, true] {
+            let data = json!({"verified":verified,"subscribed":false,"locale":"tr"});
+            let frame = Context::default().run(RawInput::default(), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    assert!(pilot_email_preferences(ui, &data, en, false).is_none());
+                });
+            });
+            let mut labels = String::new();
+            for shape in frame.shapes { collect(&shape.shape, &mut labels); }
+            assert!(labels.contains(tr(en, "Haftalık Galaksi Bülteni", "Weekly Galactic Bulletin")), "{labels}");
+            assert_eq!(labels.contains(tr(en, "Doğrulama bağlantısını yeniden iste", "Request another verification link")), !verified, "{labels}");
+            assert_eq!(labels.contains(tr(en, "E-posta doğrulandı", "Email verified")), verified, "{labels}");
+        }
     }
 }
