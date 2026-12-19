@@ -1078,8 +1078,8 @@ export default {
       return env.ASSETS.fetch(request);
     }
 
-    if (path === "/api/email/verify" || path === "/api/email/unsubscribe") {
-      return handlePilotEmailLink(request,env);
+    if (path === "/api/email/verify" || path === "/api/email/unsubscribe" || path === "/api/email/reset") {
+      return handlePilotEmailLink(request,env,nowUnix(),passwordHash);
     }
 
     if (request.method === "GET" && path === "/api/health") {
@@ -1423,7 +1423,9 @@ export default {
       if (legacy) {
         row.pass_hash = await passwordHash(pass);
         row.token = randomHex(32);
-        await db.prepare("UPDATE pilots SET pass_hash=?1, token=?2 WHERE pilot_name=?3").bind(row.pass_hash, row.token, row.pilot_name).run();
+        const upgraded = await db.prepare("UPDATE pilots SET pass_hash=?1, token=?2 WHERE pilot_name=?3 AND pass_hash=?4")
+          .bind(row.pass_hash, row.token, row.pilot_name, expected).run();
+        if (Number(upgraded.meta?.changes||0)!==1) return jsonResp({ ok:false, error:"Oturum değişti. Tekrar giriş yapın." }, 409);
       }
       const loginSid = typeof body.client_session_id === "string" ? body.client_session_id.trim().slice(0, 64) : "";
       if (loginSid) {

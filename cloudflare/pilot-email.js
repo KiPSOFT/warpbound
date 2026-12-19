@@ -1,5 +1,6 @@
 // D1 outbox for Warpbound account mail and the voluntary weekly digest.
 const DAY=86400, WEEK=7*DAY, BATCH=12, COOLDOWN=600, MAX_ATTEMPTS=4;
+const RESET_TTL=1800, OWNER_TEST_PILOT="KiPSOFT";
 const tokenPattern=/^[0-9a-f]{64}$/;
 const emailPattern=/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const bindings=new WeakSet();
@@ -18,6 +19,7 @@ const schema=[
   "CREATE INDEX IF NOT EXISTS idx_pilot_email_outbox_resend ON pilot_email_outbox(email,kind,created_unix)",
   "CREATE INDEX IF NOT EXISTS idx_pilot_email_digest ON pilot_email_preferences(subscribed,verified_unix,pilot_name)",
   "CREATE TABLE IF NOT EXISTS pilot_email_status (id INTEGER PRIMARY KEY CHECK(id=1),enabled INTEGER NOT NULL,newsletter_enabled INTEGER NOT NULL,checked_at INTEGER NOT NULL,test_configured INTEGER NOT NULL DEFAULT 0)",
+  "CREATE TABLE IF NOT EXISTS pilot_email_runtime (id INTEGER PRIMARY KEY CHECK(id=1),origin TEXT NOT NULL,legacy_test_configured INTEGER NOT NULL)",
   "CREATE TABLE IF NOT EXISTS pilot_email_limits (source TEXT NOT NULL,window_start INTEGER NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(source,window_start))",
 ];
 export async function ensurePilotEmailSchema(db) {
@@ -38,10 +40,14 @@ export function pilotEmailConfig(env={}) {
   const enabled=env.PILOT_EMAIL_ENABLED==="true"&&configured;
   const testTo=String(env.PILOT_EMAIL_TEST_TO||"").trim();
   return {enabled,newsletter_enabled:enabled&&env.PILOT_NEWSLETTER_ENABLED==="true",from,origin,apiKey,
+    liveTest:configured&&env.PILOT_EMAIL_TEST_ENABLED==="true",
     testTo:configured&&env.PILOT_EMAIL_TEST_ENABLED==="true"&&emailPattern.test(testTo)?testTo:""};
 }
 async function observeConfig(db,cfg,now) {
-  await db.prepare("INSERT INTO pilot_email_status VALUES(1,?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,newsletter_enabled=excluded.newsletter_enabled,checked_at=excluded.checked_at,test_configured=excluded.test_configured").bind(Number(cfg.enabled),Number(cfg.newsletter_enabled),now,Number(Boolean(cfg.testTo))).run();
+  await db.batch([db.prepare("INSERT INTO pilot_email_status VALUES(1,?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled,newsletter_enabled=excluded.newsletter_enabled,checked_at=excluded.checked_at,test_configured=excluded.test_configured").bind(Number(cfg.enabled),Number(cfg.newsletter_enabled),now,Number(cfg.liveTest)),
+    db.prepare("INSERT INTO pilot_email_runtime VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET origin=excluded.origin,legacy_test_configured=excluded.legacy_test_configured")
+      .bind(cfg.origin,Number(Boolean(cfg.testTo)))]);
+
 }
 export async function emailPreferences(db,pilotName) {
   const [p,status]=await Promise.all([
@@ -104,28 +110,49 @@ export async function resendVerification(db,env,request,pilot,body,now=seconds()
 }
 
 function landing(kind,raw,state,locale,status=200) {
-  const en=locale==="en",verify=kind==="verify";
+  const en=locale==="en",verify=kind==="verify",reset=kind==="reset";
+  if(reset){
+    const title=en?"Set a new Warpbound password":"Yeni Warpbound şifresi belirle";
+    const form=state==="prompt"||state==="password";
+    const message=state==="ok" ? (en?"Password updated. Sign in again using your new password.":"Şifren değişti. Yeni şifrenle tekrar giriş yap.") :
+      (state==="password" ? (en?"Use matching passwords of 8–256 characters.":"Aynı, 8–256 karakter uzunluğunda bir şifre gir.") : (en?"This link is invalid, used, or expired.":"Bu bağlantı geçersiz, kullanılmış veya süresi dolmuş."));
+    const inner=(state!=="prompt"?"<p>"+message+"</p>":"")+(form ?
+      '<form method="post" action="/api/email/reset?lang='+locale+'"><input type="hidden" name="token" value="'+raw+'"><p><label>'+(en?"New password":"Yeni şifre")+' <input type="password" name="password" autocomplete="new-password" minlength="8" maxlength="256" required></label></p><p><label>'+(en?"Repeat password":"Şifreyi tekrar yaz")+' <input type="password" name="repeat_password" autocomplete="new-password" minlength="8" maxlength="256" required></label></p><button>'+(en?"Change password":"Şifreyi değiştir")+'</button></form>':"");
+    return emailLanding(title,inner,locale,status);
+  }
   const title=verify?(en?"Verify your pilot email":"Pilot e-postanı doğrula"):(en?"Unsubscribe from the Galactic Dispatch":"Galaksi Bülteni’nden ayrıl");
   const text=state==="ok"?(verify?(en?"Email address verified.":"E-posta adresin doğrulandı."):(en?"Subscription cancelled.":"Bülten aboneliğin iptal edildi.")):
     (en?"This link is invalid or expired.":"Bu bağlantı geçersiz veya süresi dolmuş.");
   const inner=state==="prompt"?'<form method="post" action="/api/email/'+kind+'?lang='+locale+'"><input type="hidden" name="token" value="'+raw+'"><button>'+title+'</button></form>':"<p>"+text+"</p>";
+  return emailLanding(title,inner,locale,status);
+}
+function emailLanding(title,inner,locale,status) {
+  const en=locale==="en";
   return new Response('<!doctype html><html lang="'+locale+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><main><h1>'+title+"</h1>"+inner+'<p><a href="'+(en?"/":"/tr/")+'">Warpbound</a></p></main></html>',
     {status,headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex","Content-Security-Policy":"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}});
 }
-export async function handlePilotEmailLink(req,env,now=seconds()) {
-  const url=new URL(req.url),kind=url.pathname.endsWith("/verify")?"verify":"unsubscribe",locale=lang(url.searchParams.get("lang"));
+export async function handlePilotEmailLink(req,env,now=seconds(),hashPassword) {
+  const url=new URL(req.url),kind=url.pathname.split("/").at(-1),locale=lang(url.searchParams.get("lang"));
+  if(!["verify","unsubscribe","reset"].includes(kind)) return new Response(null,{status:404});
+  let password="",repeat="";
   let raw=url.searchParams.get("token")||"";
   if(req.method==="GET"||req.method==="HEAD") return tokenPattern.test(raw)?landing(kind,raw,"prompt",locale):landing(kind,"","invalid",locale,400);
   if(req.method!=="POST") return new Response(null,{status:405});
   // A browser confirms from a form with the token in its body. A mailbox
   // provider can perform RFC 8058 opt-out by POSTing its explicit marker.
   try {
-    const form=await req.formData();
+    if(kind==="reset" && (!req.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded") ||
+      Number(req.headers.get("Content-Length")||0)>4096)) return landing(kind,"","invalid",locale,400);
+    const form=kind==="reset"?new URLSearchParams(await readSmallBody(req)):await req.formData();
     if(raw){
       if(kind!=="unsubscribe"||form.get("List-Unsubscribe")!=="One-Click")
         return landing(kind,"","invalid",locale,400);
     } else {
       raw=String(form.get("token")||"");
+      if(kind==="reset"){
+        password=String(form.get("password")||"").trim();
+        repeat=String(form.get("repeat_password")||"").trim();
+      }
     }
   } catch { return landing(kind,"","invalid",locale,400); }
   if(!tokenPattern.test(raw)) return landing(kind,"","invalid",locale,400);
@@ -137,6 +164,23 @@ export async function handlePilotEmailLink(req,env,now=seconds()) {
     "JOIN pilots p ON p.pilot_name=t.pilot_name AND p.email=t.email "+
     "WHERE t.digest=?1 AND t.kind=?2 AND t.expires_unix>=?3").bind(hash,kind,now).first();
   if(!owner) return landing(kind,"","invalid",locale,400);
+  if(kind==="reset"){
+    if(owner.consumed_unix!=null || typeof hashPassword!=="function") return landing(kind,"","invalid",locale,400);
+    if(password.length<8||password.length>256||password!==repeat) return landing(kind,raw,"password",locale,400);
+    const passHash=await hashPassword(password),sessionToken=nonce(),receipt=nonce();
+    const [used,reset]=await db.batch([
+      db.prepare("UPDATE pilot_email_tokens SET consumed_unix=?2,consumed_by=?3 WHERE digest=?1 AND kind='reset' AND consumed_unix IS NULL AND expires_unix>=?2 "+
+        "AND EXISTS(SELECT 1 FROM pilots p JOIN pilot_email_preferences m ON m.pilot_name=p.pilot_name AND m.email=p.email WHERE p.pilot_name=pilot_email_tokens.pilot_name AND p.email=pilot_email_tokens.email AND m.verified_unix IS NOT NULL)")
+        .bind(hash,now,receipt),
+      db.prepare("UPDATE pilots SET pass_hash=?3,token=?4,exploration_json=CASE WHEN json_valid(exploration_json) THEN json_remove(exploration_json,'$.active_session_id') ELSE exploration_json END "+
+        "WHERE pilot_name=?1 AND email=?2 AND EXISTS(SELECT 1 FROM pilot_email_tokens WHERE digest=?5 AND consumed_by=?6)")
+        .bind(owner.pilot_name,owner.email,passHash,sessionToken,hash,receipt),
+      db.prepare("UPDATE pilot_email_tokens SET consumed_unix=?3 WHERE pilot_name=?1 AND email=?2 AND kind='reset' AND consumed_unix IS NULL "+
+        "AND EXISTS(SELECT 1 FROM pilot_email_tokens WHERE digest=?4 AND consumed_by=?5)")
+        .bind(owner.pilot_name,owner.email,now,hash,receipt),
+    ]);
+    return changes(used)===1&&changes(reset)===1?landing(kind,"","ok",lang(owner.locale)):landing(kind,"","invalid",locale,400);
+  }
   if(owner.consumed_unix!=null) return landing(kind,"","ok",lang(owner.locale));
   const receipt=nonce();
   // Only the request that consumes the token may update consent. This avoids
@@ -147,8 +191,8 @@ export async function handlePilotEmailLink(req,env,now=seconds()) {
       consumed,
       db.prepare("UPDATE pilot_email_preferences SET verified_unix=?4 WHERE pilot_name=?1 AND email=?2 AND verified_unix IS NULL "+
         "AND EXISTS(SELECT 1 FROM pilot_email_tokens WHERE digest=?3 AND consumed_by=?5)").bind(owner.pilot_name,owner.email,hash,now,receipt),
-      db.prepare("INSERT OR IGNORE INTO pilot_email_outbox(delivery_key,pilot_name,email,kind,locale,created_unix,ready_unix) "+
-        "SELECT ?1,pilot_name,email,'verified',locale,?4,?4 FROM pilot_email_preferences WHERE pilot_name=?2 AND email=?3 AND verified_unix=?4 "+
+      db.prepare("INSERT OR IGNORE INTO pilot_email_outbox(delivery_key,pilot_name,email,kind,locale,created_unix,ready_unix,is_test) "+
+        "SELECT ?1,pilot_name,email,'verified',locale,?4,?4,COALESCE((SELECT is_test FROM pilot_email_outbox WHERE token_digest=?5),0) FROM pilot_email_preferences WHERE pilot_name=?2 AND email=?3 AND verified_unix=?4 "+
         "AND EXISTS(SELECT 1 FROM pilot_email_tokens WHERE digest=?5 AND consumed_by=?6)")
         .bind("verified:"+owner.pilot_name+":"+await digest(owner.email),owner.pilot_name,owner.email,now,hash,receipt),
     ]);
@@ -160,6 +204,20 @@ export async function handlePilotEmailLink(req,env,now=seconds()) {
     ]);
   }
   return landing(kind,"","ok",lang(owner.locale));
+}
+
+async function readSmallBody(req) {
+  const reader=req.body?.getReader();
+  if(!reader) return "";
+  const decoder=new TextDecoder();
+  let size=0,text="";
+  while(true){
+    const {done,value}=await reader.read();
+    if(done) return text+decoder.decode();
+    size+=value.length;
+    if(size>4096){ await reader.cancel(); throw new Error("Form too large"); }
+    text+=decoder.decode(value,{stream:true});
+  }
 }
 
 // Monday 06:00 UTC. Each job is keyed by its current issue and pilot, so a
@@ -174,11 +232,7 @@ async function queueDigest(db,now) {
     "AND NOT EXISTS(SELECT 1 FROM pilot_email_outbox o WHERE o.week_start=?1 AND o.pilot_name=m.pilot_name) "+
     "ORDER BY m.pilot_name LIMIT ?2").bind(week,BATCH).all()).results||[];
   if(!recipients.length) return;
-  const eventRows=(await db.prepare("SELECT text,text_en FROM global_notices WHERE ts_unix>=?1 AND ts_unix<?2 "+
-    "AND kind IN ('station','discovery','event','universea','kragor','intel') ORDER BY ts_unix DESC,id DESC LIMIT 5")
-    .bind(week-WEEK,week).all()).results||[];
-  const content=JSON.stringify(eventRows.map(r=>({tr:String(r.text||"").replace(/[\r\n]+/g," ").slice(0,280),
-    en:String(r.text_en||"").replace(/[\r\n]+/g," ").slice(0,280)})));
+  const content=await digestContent(db,week);
   const writes=[];
   for(const p of recipients){
     const raw=nonce(),hash=await digest(raw),key="digest:"+week+":"+p.pilot_name;
@@ -193,12 +247,24 @@ async function queueDigest(db,now) {
   await db.batch(writes);
 }
 
+async function digestContent(db,week) {
+  const eventRows=(await db.prepare("SELECT text,text_en FROM global_notices WHERE ts_unix>=?1 AND ts_unix<?2 "+
+    "AND kind IN ('station','discovery','event','universea','kragor','intel') ORDER BY ts_unix DESC,id DESC LIMIT 5")
+    .bind(week-WEEK,week).all()).results||[];
+  return JSON.stringify(eventRows.map(r=>({tr:String(r.text||"").replace(/[\r\n]+/g," ").slice(0,280),
+    en:String(r.text_en||"").replace(/[\r\n]+/g," ").slice(0,280)})));
+}
+
 // Plain-text messages and a stable frozen digest payload keep retries safe.
 export function renderPilotMail(job,cfg) {
   const en=job.locale==="en",home=cfg.origin+(en?"/":"/tr/"),pano=cfg.origin+(en?"/pano":"/tr/pano");
   const name=String(job.pilot_name||"").replace(/[\r\n]+/g," ").slice(0,50);
   const greeting=en?"Hi "+name+",":"Merhaba "+name+",";
-  const link=which=>cfg.origin+"/api/email/"+which+"?lang="+(en?"en":"tr")+"&token="+job.link_token;
+  const link=which=>job.link_token==null ? (en?"[Personal link added at send time]":"[Kişiye özel bağlantı gönderimde eklenir]") : cfg.origin+"/api/email/"+which+"?lang="+(en?"en":"tr")+"&token="+job.link_token;
+  if(job.kind==="reset") return {
+    subject:en?"Reset your Warpbound password":"Warpbound şifreni sıfırla",
+    text:greeting+"\n\n"+(en?"Use the secure link below to choose a new password. It expires in 30 minutes. If you did not request this, ignore this email.":"Yeni şifreni belirlemek için aşağıdaki güvenli bağlantıyı kullan. Bağlantı 30 dakika geçerli. Bu isteği sen yapmadıysan e-postayı yok sayabilirsin.")+"\n"+link("reset")+"\n"+home,
+  };
   if(job.kind==="welcome") return {
     subject:en?"Welcome to Warpbound, pilot":"Warpbound’a hoş geldin, pilot",
     text:greeting+"\n\n"+(en?"Your pilot account is ready. Verify your email address:":"Pilot hesabın hazır. E-posta adresini doğrula:")+"\n"+link("verify")+"\n\n"+(en?"The link is valid for three days. If you did not sign up, ignore this message.":"Bağlantı üç gün geçerli. Bu hesabı sen açmadıysan mesajı yok sayabilirsin.")+"\n"+home,
@@ -224,15 +290,15 @@ async function dispatchDue(db,cfg,now,providerFetch) {
   await db.prepare("UPDATE pilot_email_outbox SET status='failed',error='attempt_limit',link_token=NULL,lease_key=NULL,lease_until=NULL "+
     "WHERE status='queued' AND attempts>=?1 AND COALESCE(lease_until,0)<=?2").bind(MAX_ATTEMPTS,now).run();
   const list=(await db.prepare("SELECT delivery_key FROM pilot_email_outbox WHERE status='queued' AND ready_unix<=?1 "+
-    "AND COALESCE(lease_until,0)<=?1 AND attempts<?2 AND (?5=1 OR is_test=0) AND (?4=1 OR is_test=1) ORDER BY is_test DESC, CASE kind WHEN 'welcome' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END,created_unix LIMIT ?3")
-    .bind(now,MAX_ATTEMPTS,BATCH,Number(cfg.enabled),Number(Boolean(cfg.testTo))).all()).results||[];
+    "AND COALESCE(lease_until,0)<=?1 AND attempts<?2 AND ((is_test=0 AND ?4=1) OR (is_test=1 AND ?5=1) OR (is_test=2 AND ?6=1)) ORDER BY is_test DESC, CASE kind WHEN 'welcome' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END,created_unix LIMIT ?3")
+    .bind(now,MAX_ATTEMPTS,BATCH,Number(cfg.enabled),Number(Boolean(cfg.testTo)),Number(cfg.liveTest)).all()).results||[];
   for(const row of list) {
     const lease=nonce();
     const claim=await db.prepare("UPDATE pilot_email_outbox SET attempts=attempts+1,lease_key=?2,lease_until=?4 "+
       "WHERE delivery_key=?1 AND status='queued' AND ready_unix<=?3 AND COALESCE(lease_until,0)<=?3 AND attempts<?5")
       .bind(row.delivery_key,lease,now,now+150,MAX_ATTEMPTS).run();
     if(changes(claim)!==1) continue;
-    const job=await db.prepare("SELECT o.*,m.subscribed,m.verified_unix,p.email AS current_email,t.expires_unix "+
+    const job=await db.prepare("SELECT o.*,m.subscribed,m.verified_unix,p.email AS current_email,t.expires_unix,t.consumed_unix "+
       "FROM pilot_email_outbox o LEFT JOIN pilot_email_preferences m ON m.pilot_name=o.pilot_name AND m.email=o.email "+
       "LEFT JOIN pilots p ON p.pilot_name=o.pilot_name LEFT JOIN pilot_email_tokens t ON t.digest=o.token_digest "+
       "WHERE o.delivery_key=?1 AND o.lease_key=?2").bind(row.delivery_key,lease).first();
@@ -243,14 +309,18 @@ async function dispatchDue(db,cfg,now,providerFetch) {
     if(job.attempts>1 && job.created_unix<now-20*3600) {
       await finish("failed","retry_window_expired",now); continue;
     }
-    if((job.is_test===1&&!cfg.testTo) || (job.is_test!==1 && (job.current_email!==job.email || (job.kind==="welcome"&&(job.verified_unix!=null||job.expires_unix<=now))
-      || (job.kind==="newsletter"&&(!cfg.newsletter_enabled||job.subscribed!==1||job.verified_unix==null||
-        now>=job.week_start+WEEK))))) {
+    const liveTest=job.is_test===2,exampleTest=job.is_test===1;
+    if((exampleTest&&!cfg.testTo) || (!exampleTest && (job.current_email!==job.email ||
+      (liveTest&&(!cfg.liveTest||job.pilot_name!==OWNER_TEST_PILOT)) ||
+      (job.kind==="welcome"&&((!liveTest&&job.verified_unix!=null)||!(job.expires_unix>now)||job.consumed_unix!=null)) ||
+      (job.kind==="reset"&&(job.verified_unix==null||!(job.expires_unix>now+300)||job.consumed_unix!=null)) ||
+      (job.kind==="newsletter"&&(job.verified_unix==null||!(job.expires_unix>now)||(!liveTest&&(!cfg.newsletter_enabled||job.subscribed!==1||
+        (job.week_start!=null&&now>=job.week_start+WEEK)))))))) {
       await finish("cancelled","ineligible",now); continue;
     }
     try {
       const mail=job.is_test===1 ? await previewPilotEmail(db,job) : renderPilotMail(job,cfg);
-      if(job.is_test===1) mail.subject=(job.locale==="en"?"[TEST] ":"[DENEME] ")+mail.subject;
+      if(job.is_test) mail.subject=(job.locale==="en"?"[TEST] ":"[DENEME] ")+mail.subject;
       // Stable provider idempotency key prevents an accepted mail being sent
       // twice after a timeout before the Worker can record the result.
       const response=await providerFetch("https://api.resend.com/emails",{
@@ -273,7 +343,7 @@ export async function runPilotEmailTick(db,env,now=seconds(),providerFetch=fetch
   await ensurePilotEmailSchema(db);
   const cfg=pilotEmailConfig(env);
   await observeConfig(db,cfg,now);
-  if(!cfg.enabled&&!cfg.testTo) return;
+  if(!cfg.enabled&&!cfg.testTo&&!cfg.liveTest) return;
   await db.prepare("DELETE FROM pilot_email_limits WHERE window_start<?1").bind(now-2*DAY).run();
   if(cfg.newsletter_enabled) await queueDigest(db,now);
   await dispatchDue(db,cfg,now,providerFetch);
@@ -313,6 +383,67 @@ export async function queuePilotEmailTest(db,{kind,locale}={},now=seconds()) {
     "AND NOT EXISTS(SELECT 1 FROM pilot_email_outbox WHERE is_test=1 AND created_unix>?6)")
     .bind("admin-test:"+nonce(),kind,lang(locale),now,now-1800,now-60).run();
   if(changes(queued)===1) return {status:"queued"};
-  const status=await db.prepare("SELECT 1 AS configured FROM pilot_email_status WHERE id=1 AND test_configured=1 AND checked_at>=?1").bind(now-1800).first();
+  const status=await db.prepare("SELECT 1 AS configured FROM pilot_email_status s JOIN pilot_email_runtime r ON r.id=s.id WHERE s.id=1 AND r.legacy_test_configured=1 AND s.checked_at>=?1").bind(now-1800).first();
   return {status:status?"rate_limited":"not_configured"};
 }
+
+const actionKinds=new Set(["welcome","reset","newsletter"]);
+async function pilotAction(db,input) {
+  const {pilot_name:name,kind,test,locale}=input;
+  if(typeof name!=="string"||name.length<2||name.length>24||!actionKinds.has(kind)||
+    (test!==true&&test!==false)||(test&&name!==OWNER_TEST_PILOT)||
+    (locale!=null&&!["tr","en"].includes(locale))) return {status:"invalid"};
+  await ensurePilotEmailSchema(db);
+  const pilot=await db.prepare("SELECT p.pilot_name,p.email,m.locale,m.subscribed,m.verified_unix FROM pilots p "+
+    "LEFT JOIN pilot_email_preferences m ON m.pilot_name=p.pilot_name AND m.email=p.email WHERE p.pilot_name=?1 AND p.email<>''").bind(name).first();
+  if(!pilot || !emailPattern.test(pilot.email)) return {status:"not_found"};
+  if(kind==="welcome"&&!test&&pilot.verified_unix!=null) return {status:"already_verified"};
+  if(kind!=="welcome"&&pilot.verified_unix==null) return {status:"not_verified"};
+  if(kind==="newsletter"&&!test&&pilot.subscribed!==1) return {status:"not_subscribed"};
+  return {status:"ok",pilot,locale:locale||lang(pilot.locale)};
+}
+
+export async function previewPilotAction(db,input={},now=seconds()){
+  const action=await pilotAction(db,input);
+  if(action.status!=="ok") return {status:action.status};
+  const {pilot,locale}=action;
+  const monday=4*DAY,week=monday+Math.floor((now-monday)/WEEK)*WEEK;
+  const runtime=await db.prepare("SELECT origin FROM pilot_email_runtime WHERE id=1").first();
+  const mail=renderPilotMail({kind:input.kind,locale,pilot_name:pilot.pilot_name,
+    content_json:input.kind==="newsletter"?await digestContent(db,week):null},{origin:runtime?.origin||"https://warpbound.online"});
+  return {status:"ok",subject:(input.test?(locale==="en"?"[TEST] ":"[DENEME] "):"")+mail.subject,text:mail.text};
+}
+
+export async function queuePilotAction(db,input={},now=seconds()){
+  const action=await pilotAction(db,input);
+  if(action.status!=="ok") return {status:action.status};
+  const {pilot,locale}=action,{kind,test}=input,isTest=test?2:0;
+  const runtime=await db.prepare("SELECT enabled,newsletter_enabled,test_configured,checked_at FROM pilot_email_status WHERE id=1").first();
+  if(!runtime||runtime.checked_at<now-1800||
+    (test?!runtime.test_configured:(!runtime.enabled||(kind==="newsletter"&&!runtime.newsletter_enabled)))) return {status:"not_configured"};
+  // Initialize a legacy account's preference record without modifying its consent.
+  if(kind==="welcome") await setEmailPreferences(db,pilot,{},now);
+  const monday=4*DAY,week=monday+Math.floor((now-monday)/WEEK)*WEEK;
+  const raw=nonce(),hash=await digest(raw),key="admin-action:"+nonce();
+  const content=kind==="newsletter"?await digestContent(db,week):null;
+  const validTokenKind={welcome:"verify",reset:"reset",newsletter:"unsubscribe"}[kind];
+  const ttl={welcome:3*DAY,reset:RESET_TTL,newsletter:370*DAY}[kind];
+  const [insert]=await db.batch([
+    db.prepare("INSERT INTO pilot_email_outbox(delivery_key,pilot_name,email,kind,locale,link_token,token_digest,created_unix,ready_unix,content_json,is_test) "+
+      "SELECT ?1,p.pilot_name,p.email,?4,?5,?6,?7,?8,?8,?9,?10 FROM pilots p "+
+      "JOIN pilot_email_preferences m ON m.pilot_name=p.pilot_name AND m.email=p.email WHERE p.pilot_name=?2 AND p.email=?3 "+
+      "AND ((?4='welcome' AND (m.verified_unix IS NULL OR ?10=2)) OR (?4<>'welcome' AND m.verified_unix IS NOT NULL "+
+      "AND (?4<>'newsletter' OR ?10=2 OR m.subscribed=1))) "+
+      "AND NOT EXISTS(SELECT 1 FROM pilot_email_outbox o WHERE o.pilot_name=?2 AND o.email=?3 AND o.kind=?4 AND o.created_unix>?11) "+
+      "AND EXISTS(SELECT 1 FROM pilot_email_status WHERE id=1 AND checked_at>=?12 AND "+
+      "((?10=2 AND test_configured=1) OR (?10=0 AND enabled=1 AND (?4<>'newsletter' OR newsletter_enabled=1))))")
+      .bind(key,pilot.pilot_name,pilot.email,kind,locale,raw,hash,now,content,isTest,now-COOLDOWN,now-1800),
+    db.prepare("INSERT INTO pilot_email_tokens(digest,pilot_name,email,kind,expires_unix) "+
+      "SELECT token_digest,pilot_name,email,?2,created_unix+?3 FROM pilot_email_outbox WHERE delivery_key=?1")
+      .bind(key,validTokenKind,ttl),
+  ]);
+  if(changes(insert)===1) return {status:"queued"};
+  const current=await pilotAction(db,input);
+  return {status:current.status==="ok"?"rate_limited":current.status};
+}
+export const queuePilotEmailAction=queuePilotAction;
