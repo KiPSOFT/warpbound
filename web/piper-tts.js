@@ -1,13 +1,12 @@
 // Client-side Neural TTS + WebAudio Radio DSP for WARPBOUND:
 // - Turkish (TR): wite-tech/clarvia-tts-tiny (21 MB ONNX, 24 kHz, 10 natural TR voices, Apache-2.0)
 // - English (EN): Piper en_US-lessac-medium (ONNX via piper-tts-web)
-// Models are cached permanently in browser storage on first load; falls back to Web Speech API while loading.
+// Models are cached in browser storage on first load; falls back to Web Speech API while loading.
+import { createEnglishVoice } from "./piper-en-client.js";
 
 const ORT_ESM = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/ort.min.mjs";
 const ORT_WASM_BASE = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.27.0/dist/";
 const CLARVIA_URL = "https://huggingface.co/wite-tech/clarvia-tts-tiny/resolve/main/onnx/model.onnx";
-const PIPER_ESM = "https://cdn.jsdelivr.net/npm/@mintplex-labs/piper-tts-web@1.0.5/+esm";
-const VOICE_EN = "en_US-lessac-medium";
 const CACHE_NAME = "warpbound-tts-v1";
 
 // Exact 56-symbol inventory of wite-tech/clarvia-tts-tiny
@@ -159,9 +158,7 @@ function phonemizeTurkish(text) {
 let ortMod = null;
 let clarviaSession = null;
 let clarviaPromise = null;
-let piperMod = null;
-let piperEnSession = null;
-let piperEnPromise = null;
+const englishVoice = createEnglishVoice();
 let audioCtx = null;
 let currentSource = null;
 let speakSeq = 0;
@@ -232,38 +229,6 @@ function ensureClarviaTr() {
   return clarviaPromise;
 }
 
-function ensurePiperEn() {
-  if (piperEnSession) return Promise.resolve(piperEnSession);
-  if (piperEnPromise) return piperEnPromise;
-  piperEnPromise = (async () => {
-    try {
-      if (!piperMod) {
-        piperMod = await import(/* @vite-ignore */ PIPER_ESM);
-      }
-      const stored = await piperMod.stored();
-      if (!Array.isArray(stored) || !stored.includes(VOICE_EN)) {
-        console.info(`[Warpbound TTS] Downloading Piper EN voice ${VOICE_EN}...`);
-        await piperMod.download(VOICE_EN);
-      }
-      piperEnSession = await piperMod.TtsSession.create({
-        voiceId: VOICE_EN,
-        wasmPaths: {
-          onnxWasm: ORT_WASM_BASE,
-          piperData: `${piperMod.WASM_BASE}.data`,
-          piperWasm: `${piperMod.WASM_BASE}.wasm`,
-        },
-      });
-      console.info(`[Warpbound TTS] Piper EN neural session ${VOICE_EN} ready.`);
-      return piperEnSession;
-    } catch (err) {
-      console.warn("[Warpbound TTS] Piper EN init failed:", err);
-      piperEnPromise = null;
-      return null;
-    }
-  })();
-  return piperEnPromise;
-}
-
 function makeDistortionCurve(amount) {
   const n = 256;
   const curve = new Float32Array(n);
@@ -307,6 +272,7 @@ function playBeep(ctx, role) {
 
 function stopCurrent() {
   speakSeq += 1;
+  englishVoice.cancel();
   if (currentSource) {
     try {
       currentSource.stop();
@@ -424,7 +390,7 @@ async function speakClarviaTr(text, role, seq) {
 
 window.warpboundTts = {
   preload(en) {
-    if (en) ensurePiperEn();
+    if (en) englishVoice.preload();
     else ensureClarviaTr();
   },
   stop() {
@@ -449,18 +415,22 @@ window.warpboundTts = {
       return;
     }
 
-    if (!piperEnSession) {
-      ensurePiperEn();
+    if (!englishVoice.ready) {
+      englishVoice.preload();
       speakFallback(text, true, role);
       return;
     }
     (async () => {
       try {
-        const wav = await piperEnSession.predict(text);
-        if (seq !== speakSeq || !wav) return;
+        const wav = await englishVoice.predict(text);
+        if (seq !== speakSeq) return;
+        if (!wav) {
+          speakFallback(text, true, role);
+          return;
+        }
         const ctx = getAudioCtx();
         if (!ctx || seq !== speakSeq) return;
-        const buf = await ctx.decodeAudioData(await wav.arrayBuffer());
+        const buf = await ctx.decodeAudioData(wav);
         if (seq !== speakSeq) return;
         const rate = role === "kragor" ? 0.85 : role === "npc" ? 0.99 : 1.03;
         playBufferWithDsp(buf, role, rate, seq);
@@ -476,7 +446,7 @@ try {
   if (localStorage.getItem("warpbound_tts") !== "0") {
     const isEn = localStorage.getItem("warpbound_lang") === "en";
     setTimeout(() => {
-      if (isEn) ensurePiperEn();
+      if (isEn) englishVoice.preload();
       else ensureClarviaTr();
     }, 900);
   }
