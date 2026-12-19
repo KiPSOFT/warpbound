@@ -16,7 +16,7 @@ use exploration::{
     compute_exploration_stats, deliver_pending_discoveries, make_discovery_for_body,
     PendingDiscovery, PersonalExploration, SharedDiscoveryRecord, SharedExploration,
 };
-use flight::{preview_route, step_free_flight, AutopilotStage, AutopilotState, FlightInput, FlightStatus};
+use flight::{preview_route, step_free_flight, AutopilotStage, AutopilotState, FlightInput, FlightStatus, ServerFlightTrack};
 use json::{escape_json, parse_json};
 use math::{Basis, Vec3};
 use render::{build_render_frame_json, generate_starfield, CombatRenderData, RaiderRender, RemoteShipRender, StarPoint};
@@ -1570,6 +1570,7 @@ impl Simulation {
             fuel_paid: false,
             warp_distance_ly: preview.distance_ly,
             turbo: false,
+            server_track: None,
         });
 
         self.pilot.last_notice = if let Some(warn) = preview.low_fuel_warning {
@@ -1957,12 +1958,19 @@ impl Simulation {
                     self.pilot.last_notice = notice.to_string();
                 }
             }
-            // Authoritative system/pos when docked, force_pose, system changed,
-            // or when in-system cruising autopilot drifted >2.5km (e.g. tab was backgrounded).
-            // Small normal network sync lag (<2.5km) is ignored during active autopilot to avoid camera jitter.
+            // Docking, recovery and changing systems still update the pose immediately.
+            // New Worker autopilot tracks correct timing instead; the old server
+            // response format retains the legacy distance-based recovery.'
             let force_pose = data.get("force_pose").and_then(|v| v.as_bool()).unwrap_or(false);
             let server_ap_obj = p.get("autopilot").and_then(|v| v.as_obj());
             let server_ap = server_ap_obj.is_some();
+            let incoming_track = p.get("autopilot")
+                .and_then(|v| v.get("track")).and_then(ServerFlightTrack::parse);
+            let same_track = incoming_track.as_ref().is_some_and(|track|
+                self.pilot.autopilot.as_ref().and_then(|ap| ap.server_track.as_ref())
+                    .is_some_and(|old| old.id == track.id));
+            let smooth_replan = incoming_track.as_ref().is_some_and(|track| !track.points.is_empty())
+                && self.pilot.autopilot.as_ref().is_some_and(|ap| ap.server_track.is_some());
             let server_ap_stage = p
                 .get("autopilot")
                 .and_then(|v| v.get("stage_code"))
@@ -1985,11 +1993,12 @@ impl Simulation {
             let ap_cruise_drift = server_ap
                 && local_ap_active
                 && !sys_changed
+                && incoming_track.is_none()
                 && server_ap_stage == "cruising"
                 && incoming_pos
                     .map(|sp| self.pilot.pos.dist(sp) > 2500.0)
                     .unwrap_or(false);
-            if force_pose
+            if (force_pose && !same_track && !smooth_replan)
                 || sys_changed
                 || self.pilot.docked_station_id.is_some()
                 || (server_ap && !local_ap_active)
@@ -2025,7 +2034,45 @@ impl Simulation {
                             && cur.target_body_id == t_body
                     }).unwrap_or(false);
 
-                    if same_target && !force_pose {
+                    if let Some(mut track) = incoming_track {
+                        if same_track && !sys_changed {
+                            if let Some(old) = self.pilot.autopilot.as_ref().and_then(|ap| ap.server_track.as_ref()) {
+                                track.playhead = old.playhead;
+                                track.offset = old.offset;
+                            }
+                        } else if smooth_replan && !sys_changed {
+                            if let Some(at) = track.point_at(track.playhead) {
+                                let offset = self.pilot.pos.sub(at);
+                                // Turbo is a speed change, not a visual teleport.
+                                if offset.len() < 1800.0 { track.offset = offset; }
+                            }
+                        }
+                        self.pilot.warp_intensity = match stage {
+                            AutopilotStage::WarpCharging => 0.5,
+                            AutopilotStage::WarpTransit => 1.0,
+                            AutopilotStage::WarpArrival => 1.0,
+                            _ => self.pilot.warp_intensity,
+                        };
+                        if sys_changed {
+                            if let (Some(pos), Some(ahead)) = (track.point_at(track.playhead),track.point_at(track.playhead+0.1)) {
+                                let direction = ahead.sub(pos);
+                                if direction.len() > 0.001 {
+                                    self.pilot.basis = Basis::from_forward(direction.norm());
+                                }
+                                self.pilot.vel = Vec3::ZERO;
+                            }
+                        }
+                        self.pilot.autopilot = Some(AutopilotState {
+                            target_system_id: t_sys.into(),
+                            target_station_id: t_st,
+                            target_body_id: t_body,
+                            target_name: ap.get("target_name").and_then(|v| v.as_str()).unwrap_or("").into(),
+                            remaining_hops: Vec::new(),
+                            stage, stage_timer: 0.0, stage_duration: 1.0, total_eta_sec: eta_sec,
+                            fuel_cost: 0.0, fuel_paid: true, warp_distance_ly: 0.0, turbo,
+                            server_track: Some(track),
+                        });
+                    } else if same_target && !force_pose {
                         if let Some(cur) = self.pilot.autopilot.as_mut() {
                             cur.total_eta_sec = eta_sec;
                             cur.turbo = turbo;
@@ -2065,9 +2112,13 @@ impl Simulation {
                             fuel_paid: true,
                             warp_distance_ly: 0.0,
                             turbo,
+                            server_track: None,
                         });
                     }
                 } else {
+                    if self.pilot.autopilot.as_ref().is_some_and(|ap| ap.server_track.is_some()) {
+                        self.pilot.vel = Vec3::ZERO;
+                    }
                     self.pilot.autopilot = None;
                     self.pilot.warp_intensity = 0.0;
                 }
@@ -3159,6 +3210,44 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
         None => return,
     };
 
+    if let Some(track) = ap.server_track.as_mut() {
+        // Server-clock error changes playback speed, never assigns a new pose
+        // mid-route. Progress is monotonic under delayed/quantized snapshots.
+        track.server_clock += dt;
+        let rate = (1.0 + (track.server_clock - track.playhead) * 0.75).clamp(0.70, 1.55);
+        track.playhead = (track.playhead + dt * rate).min(track.duration);
+        ap.total_eta_sec = (track.duration - track.playhead).max(0.0);
+        if let Some(at) = track.point_at(track.playhead) {
+            track.offset = track.offset.scale((-4.0*dt).exp());
+            let next = at.add(track.offset);
+            pilot.vel = next.sub(pilot.pos).scale(1.0/dt);
+            pilot.pos = next;
+            if pilot.vel.len() > 1.0 {
+                pilot.basis.steer_toward(pilot.vel.norm(),pilot.ship.spec().turn_rate*2.4*dt);
+            }
+            if track.warp && track.playhead < 1.1 {
+                ap.stage = AutopilotStage::WarpArrival;
+                pilot.warp_intensity = (1.0 - track.playhead/1.1).clamp(0.0,1.0);
+            } else {
+                pilot.warp_intensity = 0.0;
+                ap.stage = if track.station && ap.total_eta_sec < 1.3 {
+                    AutopilotStage::Docking
+                } else {
+                    AutopilotStage::Cruising
+                };
+            }
+        } else {
+            // Don't predict a system change before the Worker admits emergence.
+            pilot.vel = Vec3::ZERO;
+            if track.playhead >= -0.2 {
+                ap.stage = AutopilotStage::WarpTransit;
+            }
+            pilot.warp_intensity = if ap.stage == AutopilotStage::WarpCharging { 0.5 } else { 1.0 };
+        }
+        pilot.autopilot = Some(ap);
+        return;
+    }
+
     // Progressive fuel burn during autopilot & automatic cutoff when fuel runs out!
     if !ap.fuel_paid && ap.fuel_cost > 0.0 {
         let rem_t = ap.total_eta_sec.max(dt);
@@ -3480,6 +3569,57 @@ fn segment_blocked(sys: &universe::StarSystem, a: Vec3, b: Vec3) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flight_sync(id: &str, system: &str, stage: &str, now: f64, pose: Vec3, force: bool, approach: bool) -> String {
+        let points = if approach { "[[0,0,0],[0,0,6000],[6000,0,6000]]" } else { "[]" };
+        let warp = id == "warp";
+        format!(r#"{{"cmd":"sync_from_server","force_pose":{force},"pilot":{{"system_id":"{system}","pos":[{},{},{}],"autopilot":{{"target_system_id":"kusak","stage_code":"{stage}","eta_sec":30,"track":{{"id":"{id}","elapsed":{now},"duration":30,"points":{points},"station":true,"warp":{warp}}}}}}}}}"#,
+            pose.x,pose.y,pose.z)
+    }
+
+    #[test]
+    fn authoritative_flight_corrects_a_delayed_snapshot_without_teleporting() {
+        let mut sim = Simulation::new();
+        sim.handle_command_json(&flight_sync("cruise","kusak","cruising",0.0,Vec3::ZERO,true,true));
+        for _ in 0..30 { sim.step(0.05); }
+        let before = sim.pilot.pos;
+        assert!((before.z - 605.0).abs() < 30.0, "{before:?}");
+        // Deliberately push the authoritative pose >2.5 km ahead; an old sync
+        // snapped immediately and the client could then snap back next tick.
+        sim.handle_command_json(&flight_sync("cruise","kusak","cruising",10.0,Vec3::new(0.,0.,4000.),false,true));
+        assert_eq!(sim.pilot.pos,before);
+        for _ in 0..36 {
+            let previous = sim.pilot.pos;
+            sim.step(0.05);
+            assert!(sim.pilot.pos.z >= previous.z);
+            assert!(sim.pilot.pos.dist(previous) <= 31.1);
+        }
+        let past = sim.pilot.pos;
+        sim.handle_command_json(&flight_sync("cruise","kusak","cruising",1.0,Vec3::new(0.,0.,400.),true,true));
+        sim.step(0.05);
+        assert!(sim.pilot.pos.z > past.z);
+        assert!(sim.pilot.pos.dist(past) <= 31.1);
+    }
+
+    #[test]
+    fn repeated_warp_packets_never_fake_emergence_or_erase_destination_approach() {
+        let mut sim = Simulation::new();
+        let initial = sim.pilot.pos;
+        sim.handle_command_json(&flight_sync("warp","merkez","warp_charging",-6.0,initial,true,false));
+        for i in 0..4 {
+            sim.handle_command_json(&flight_sync("warp","merkez","warp_transit",-4.0+i as f64,initial,false,false));
+            for _ in 0..20 { sim.step(0.05); }
+            assert_eq!(sim.pilot.system_id,"merkez");
+            assert_eq!(sim.pilot.pos,initial);
+        }
+        sim.handle_command_json(&flight_sync("warp","kusak","warp_arrival",0.2,Vec3::new(0.,0.,80.),false,true));
+        assert_eq!(sim.pilot.system_id,"kusak");
+        assert_eq!(sim.pilot.autopilot.as_ref().unwrap().stage,AutopilotStage::WarpArrival);
+        for _ in 0..26 { sim.step(0.05); }
+        assert_eq!(sim.pilot.autopilot.as_ref().unwrap().stage,AutopilotStage::Cruising);
+        assert!(sim.pilot.pos.z > 500.0 && sim.pilot.pos.z < 650.0);
+        assert!(sim.pilot.docked_station_id.is_none());
+    }
 
     #[test]
     fn only_surveyed_live_kragor_bases_enter_the_renderer() {

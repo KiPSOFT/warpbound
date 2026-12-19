@@ -74,6 +74,60 @@ pub struct AutopilotState {
     pub fuel_paid: bool,
     pub warp_distance_ly: f64,
     pub turbo: bool,
+    pub server_track: Option<ServerFlightTrack>,
+}
+
+/// Playback of the Worker route. Local guest flight keeps its separate physics.
+#[derive(Clone, Debug)]
+pub struct ServerFlightTrack {
+    pub id: String,
+    pub points: Vec<Vec3>,
+    pub length: f64,
+    pub playhead: f64,
+    pub server_clock: f64,
+    pub duration: f64,
+    pub station: bool,
+    pub warp: bool,
+    pub offset: Vec3,
+}
+
+impl ServerFlightTrack {
+    pub fn parse(value: &crate::json::Json) -> Option<Self> {
+        let id = value.get("id")?.as_str()?.to_string();
+        let elapsed = value.get("elapsed")?.as_f64()?;
+        let duration = value.get("duration")?.as_f64()?;
+        let source = value.get("points")?.as_arr()?;
+        if !elapsed.is_finite() || !duration.is_finite() || duration <= 0.0 || source.len() > 256 {
+            return None;
+        }
+        let mut points = Vec::with_capacity(source.len());
+        for raw in source {
+            let p = raw.as_arr()?;
+            if p.len() != 3 { return None; }
+            let [x,y,z] = [p[0].as_f64()?,p[1].as_f64()?,p[2].as_f64()?];
+            if ![x,y,z].iter().all(|n| n.is_finite()) { return None; }
+            points.push(Vec3::new(x,y,z));
+        }
+        let length = points.windows(2).map(|p| p[0].dist(p[1])).sum();
+        Some(Self {
+            id, points, length, playhead:elapsed, server_clock:elapsed, duration,
+            station:value.get("station").and_then(|v| v.as_bool()).unwrap_or(false),
+            warp:value.get("warp").and_then(|v| v.as_bool()).unwrap_or(false),
+            offset:Vec3::ZERO,
+        })
+    }
+
+    pub fn point_at(&self, elapsed: f64) -> Option<Vec3> {
+        let mut left = (elapsed / self.duration).clamp(0.0,1.0) * self.length;
+        for pair in self.points.windows(2) {
+            let segment = pair[0].dist(pair[1]);
+            if segment > 1e-6 && left <= segment {
+                return Some(pair[0].lerp(pair[1],left/segment));
+            }
+            left -= segment;
+        }
+        self.points.last().copied()
+    }
 }
 
 #[derive(Clone, Debug)]
