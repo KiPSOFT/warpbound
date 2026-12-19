@@ -117,7 +117,17 @@ export async function handlePilotEmailLink(req,env,now=seconds()) {
   let raw=url.searchParams.get("token")||"";
   if(req.method==="GET"||req.method==="HEAD") return tokenPattern.test(raw)?landing(kind,raw,"prompt",locale):landing(kind,"","invalid",locale,400);
   if(req.method!=="POST") return new Response(null,{status:405});
-  if(!raw) try {raw=String((await req.formData()).get("token")||"");} catch { /* Malformed form. */ }
+  // A browser confirms from a form with the token in its body. A mailbox
+  // provider can perform RFC 8058 opt-out by POSTing its explicit marker.
+  try {
+    const form=await req.formData();
+    if(raw){
+      if(kind!=="unsubscribe"||form.get("List-Unsubscribe")!=="One-Click")
+        return landing(kind,"","invalid",locale,400);
+    } else {
+      raw=String(form.get("token")||"");
+    }
+  } catch { return landing(kind,"","invalid",locale,400); }
   if(!tokenPattern.test(raw)) return landing(kind,"","invalid",locale,400);
   const db=env.DB;
   await ensurePilotEmailSchema(db);
