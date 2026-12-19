@@ -456,7 +456,34 @@
     return best;
   }
 
+  function renderKragorIntel() {
+    const panel = $("kragor-intel");
+    if (!panel) return;
+    const systems = panoData?.kragor_campaign?.systems;
+    panel.hidden = !Array.isArray(systems) || systems.length === 0;
+    if (panel.hidden) return;
+    const en = isEn();
+    $("kragor-intel-title").textContent = en ? "Kragor Intelligence" : "Kragor İstihbaratı";
+    $("kragor-intel-body").innerHTML = systems.map(system => {
+      const name = en ? system.name_en || system.name : system.name;
+      const owner = system.owner === "kragor" ? "Kragor" : en ? "Galactic Federation" : "Galaktik Federasyon";
+      const bases = (system.bases || []).map(base => {
+        const area = en ? base.anchor_name_en || base.anchor_name : base.anchor_name;
+        const state = base.state === "destroyed" ? (en ? "Destroyed" : "Yok edildi")
+          : base.state === "active" ? (en ? "Operational" : "Faal")
+          : (en ? "Construction ends " : "İnşaat bitişi: ") + new Intl.DateTimeFormat(en ? "en" : "tr",
+              {dateStyle:"medium",timeStyle:"short"}).format(new Date(base.ready_unix * 1000));
+        return `<li>${esc(area)} · ${esc(state)}${base.state === "destroyed" ? "" :
+          ` · ${esc(base.hp)}/${esc(base.max_hp)} ${en ? "hull" : "gövde"}`}</li>`;
+      }).join("");
+      return `<h3>${esc(name)} <span>· ${esc(owner)} · ${esc(system.active_bases)}/${esc(system.threshold)}
+        ${en ? "active bases" : "faal üs"}</span></h3><ul>${bases}</ul>`;
+    }).join("") + `<p>${en ? "Exact locations are hidden. Fly to a search area and scan from the cockpit’s Exploration tab."
+      : "Tam konum gizli. Arama bölgesine uçup kokpitte Keşif sekmesinden sinyali tara."}</p>`;
+  }
+
   function renderNextFlight() {
+    renderKragorIntel();
     const el = $("next-flight-body");
     $("next-flight-title").textContent = isEn() ? "Next Flight" : "Sıradaki Uçuş";
     if (panoError) {

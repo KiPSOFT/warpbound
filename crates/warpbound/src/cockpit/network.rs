@@ -528,6 +528,8 @@ impl Network {
             | "name_planet"
             | "raid_convoy"
             | "mine_ore"
+            | "scan_kragor_base"
+            | "strike_kragor_base"
             | "claim_bounty" => {
                 if (cmd["cmd"] == "deliver_discoveries" && self.delivering())
                     || (FrontierAction::from_body(&cmd).is_some() && self.frontier_busy())
@@ -714,6 +716,7 @@ impl Network {
                         "docked_pilots",
                         "pending_system_proposals",
                         "station_projects",
+                        "kragor_campaign",
                     ] {
                         obj.remove(ui_only);
                     }

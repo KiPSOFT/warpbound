@@ -98,7 +98,9 @@ impl Interface {
             }) {
                 return;
             }
-            let color = if selected || site {
+            let color = if id.starts_with("kb_") {
+                RED
+            } else if selected || site {
                 GOLD
             } else {
                 CYAN.gamma_multiply(0.8)
@@ -208,6 +210,18 @@ impl Interface {
                 if a.target_id.as_deref() == Some(&b.id) {
                     let name = if self.en { b.name_en.as_deref().unwrap_or(&b.name) } else { &b.name };
                     mark(&b.id, name, b.pos, false);
+                }
+            }
+            if let Some(systems) = self.net.data["kragor_campaign"]["systems"].as_array() {
+                for system in systems.iter().filter(|sys| sys["system_id"].as_str() == Some(a.system_id.as_str())) {
+                    if let Some(bases) = system["bases"].as_array() {
+                        for base in bases {
+                            if let (Some(id), Some(pos)) = (base["id"].as_str(), nav::kragor_campaign::base_position(base)) {
+                                let name = if self.en { "Kragor base" } else { "Kragor üssü" };
+                                mark(id, name, pos, false);
+                            }
+                        }
+                    }
                 }
             }
             effects::targets(

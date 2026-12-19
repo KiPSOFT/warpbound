@@ -2,6 +2,7 @@ use super::*;
 pub(super) mod board_route;
 pub(super) mod frontier;
 mod galaxy;
+pub(super) mod kragor_campaign;
 mod piracy;
 pub(super) mod services;
 use controls::EDGE;
@@ -682,6 +683,7 @@ fn tab_contents(
         3 => command = services::trade(ui, s, d, en),
         4 => command = services::shipyard(ui, s, d, en, ships),
         5 => {
+            let campaign_command = kragor_campaign::show(ui, s, net, en);
             let raid_command = piracy::contacts(ui, s, net, en);
             let naming_command = frontier::name_planets(ui, d, net, en);
             command = services::explore(
@@ -692,7 +694,7 @@ fn tab_contents(
                 close,
                 &net.data["pending_system_proposals"],
                 net.delivering(),
-            ).or(naming_command).or(raid_command)
+            ).or(naming_command).or(campaign_command).or(raid_command)
         }
         6 => command = services::refuel(ui, s, d, en, frontier::founder_perk(net, s)),
         _ => command = services::comms(ui, d, en, net),

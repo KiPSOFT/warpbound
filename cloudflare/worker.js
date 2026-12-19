@@ -16,6 +16,11 @@ import { CREATE_STATION_DEMAND_TABLE, recordStationServiceSignal } from "./stati
 
 import { ensurePilotRankSchema, pilotRank, rankColumns } from "./pilot-rank.js";
 
+import { campaignConfig, campaignSnapshot, ensureKragorCampaign, kragorCampaignAction, runKragorCampaign } from "./kragor-campaign.js";
+
+const campaignSettings = new WeakMap();
+const configForCampaign = db => campaignSettings.get(db) || campaignConfig();
+
 const APP_VERSION = "0.2.1";
 const PRESENCE_TTL_SEC = 180;
 
@@ -480,6 +485,7 @@ async function convoyContacts(db, cfg, world, now, systemId) {
 
 async function ensureSeedData(db) {
   if (!ensuredSchemas.has(db)) {
+    await ensureKragorCampaign(db);
     await db.prepare(
       `CREATE TABLE IF NOT EXISTS station_projects (
         id TEXT PRIMARY KEY,
@@ -980,6 +986,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     station_projects: (dynWorld.stationProjects || []).map((pr) => formatStationProject(pr, dynWorld)),
     active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
     active_hazards: uniCfg.active_hazards || [],
+    kragor_campaign: await campaignSnapshot(db, now, configForCampaign(db), dynWorld, p),
     kragor_zones: uniCfg.kragor_zones || [],
     kragor_drops: (Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [])
       .filter(d => d.until > now).map(d => ({...d, ttl: d.until - now})),
@@ -1008,6 +1015,7 @@ export default {
     try {
       await ensureSeedData(env.DB);
       const now = nowUnix();
+      await runKragorCampaign(env.DB, now, campaignConfig(env), BASE_WORLD);
       // 1. Every 5 minutes: if >=1 pilot is online, Universea updates live Kragor fleet locations & movement!
       await runUniverseaTacticalTick(env, env.DB, BASE_WORLD);
       // 2. Every 6 hours: full strategic Universea Director cycle (proposals, autonomous missions, news)
@@ -1038,6 +1046,7 @@ export default {
 
     if (request.method === "GET" && path === "/api/pano") {
       const db = env.DB;
+      campaignSettings.set(db, campaignConfig(env));
       await ensureSeedData(db);
       const now = nowUnix();
       const [
@@ -1128,6 +1137,7 @@ export default {
         },
         active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
         announcements: noticesRes.results || [],
+        kragor_campaign: await campaignSnapshot(db, now, configForCampaign(db), dynWorld),
         leaderboard: {
           by_credits: byCredits,
           by_missions: byMissions,
@@ -1163,6 +1173,7 @@ export default {
     }
 
     const db = env.DB;
+    campaignSettings.set(db, campaignConfig(env));
     await ensureSeedData(db);
     const now = nowUnix();
 
@@ -1541,6 +1552,11 @@ export default {
 
     if (path === "/api/action") {
       const cmd = String(body.cmd || "");
+      if (cmd === "scan_kragor_base" || cmd === "strike_kragor_base") {
+        const result = await kragorCampaignAction(db, body, p, now, configForCampaign(db));
+        if (!result.ok) return jsonResp({ ok: false, error: result.error, error_en: result.error_en }, result.status);
+        return jsonResp({ ok: true, message: result.message, message_en: result.message_en, sync: await buildSyncPayload(db, p) });
+      }
       const caps = shipCaps(p);
       const dynWorld = await loadDynamicUniverse(db, BASE_WORLD);
       const allSystems = dynWorld.allSystems;
