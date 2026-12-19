@@ -757,7 +757,8 @@ async function savePilot(db, p, create = false) {
     ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,
       MAX(?9, COALESCE((SELECT MAX(credits, peak_credits) FROM pilots WHERE pilot_name = ?1),0))
     ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24
-      AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?1), 0) = ?25`}`
+      AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?1), 0) = ?25
+      AND EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?1 AND token=?4 AND pass_hash=?3)`}`
   );
   const params = [
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
@@ -1432,8 +1433,12 @@ export default {
         const lexp = parseJsonSafe(row.exploration_json, {});
         lexp.active_session_id = loginSid;
         row.exploration_json = JSON.stringify(lexp);
-        await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2").bind(row.exploration_json, row.pilot_name).run();
+        const session = await db.prepare("UPDATE pilots SET exploration_json=?1 WHERE pilot_name=?2 AND token=?3")
+          .bind(row.exploration_json, row.pilot_name, row.token).run();
+        if (Number(session.meta?.changes||0)!==1) return conflictResponse();
       }
+      if (!await db.prepare("SELECT 1 AS valid FROM pilots WHERE pilot_name=?1 AND token=?2")
+          .bind(row.pilot_name,row.token).first()) return conflictResponse();
       if (!await advancePilotTimers(db, row)) return conflictResponse();
       const sync = await buildSyncPayload(db, row, true);
       return jsonResp({ ok: true, token: row.token, pilot_name: row.pilot_name, email: row.email, sync });
