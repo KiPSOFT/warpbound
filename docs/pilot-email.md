@@ -48,3 +48,10 @@ administrator can open **Pilot E-postaları**, select a template and language,
 review its preview and confirm the test. Test messages use non-operational
 example links and are tagged separately in the delivery log. The game Worker
 reports configuration status and processes the queue on its existing cron.
+
+## Per-pilot admin actions
+
+- **Verification:** Sends a new link to the pilot's current account email; does not mark the address verified on send or on a GET request.
+- **Password reset:** Emails a short-lived link only to a verified address; the admin never enters or sees a new password. The pilot completes a separate confirmation form.
+- **Newsletter resend:** Requires both a verified address and an active subscription. Preview/confirmation does not change consent, and the sender checks it again before delivery.
+- **KiPSOFT account test:** Uses the actual account address and public game URLs, not a form-supplied recipient or host. The preview never shows live token values. Test messages are separate from the weekly subscription and do not opt the account in.
