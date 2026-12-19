@@ -1,6 +1,8 @@
 name = "warpbound"
 main = "cloudflare/worker.js"
 compatibility_date = "2025-02-01"
+# Preserve dashboard-managed runtime values such as PILOT_EMAIL_FROM on deploy.
+keep_vars = true
 
 [assets]
 directory = "./web"
