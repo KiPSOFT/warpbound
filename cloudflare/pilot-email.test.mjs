@@ -89,6 +89,8 @@ test("local Worker registers, verifies after POST, sends weekly opt-in only and 
     const unsub=new URL(outbound.at(-1).headers["List-Unsubscribe"].slice(1,-1));
     assert.equal(outbound.at(-1).to[0],"alice@example.invalid");
     await fetchLocal(unsub.pathname+unsub.search); // a scanner does not unsubscribe
+    const emptyUnsubscribe=await fetchLocal(unsub.pathname+unsub.search,{method:"POST",body:new URLSearchParams()});
+    assert.equal(emptyUnsubscribe.status,400,"link inspection without RFC 8058 marker is not one-click consent");
     assert.equal((await readPilotEmailAdmin(DB)).stats.subscribed,1);
     await fetchLocal(unsub.pathname+unsub.search,{method:"POST",body:new URLSearchParams({"List-Unsubscribe":"One-Click"})});
     assert.equal((await readPilotEmailAdmin(DB)).stats.subscribed,0);
