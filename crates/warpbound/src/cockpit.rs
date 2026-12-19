@@ -1224,10 +1224,10 @@ impl Interface {
                             ui.colored_label(
                                 CYAN,
                                 format!(
-                                    "{} t  ·  {} Kr  ·  {:.0} s",
+                                    "{} t  ·  {} GPL  ·  {}",
                                     m["amount"],
                                     m["reward"],
-                                    m["time_remaining"].as_f64().unwrap_or_default()
+                                    english::mission_time(en, m)
                                 ),
                             );
                         });

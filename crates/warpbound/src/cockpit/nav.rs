@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn missions_tab_scopes_offers_to_origin_and_keeps_site_deliveries_separate() {
         const PORT: &str = "merkez_limani";
-        const ELSEWHERE: &str = "yorunge_pazari";
+        const ELSEWHERE: &str = "kusak_rafinerisi";
         let mut sim = Simulation::new();
         let system = sim.pilot.system_id.clone();
         let mut net = network::Network::default();
@@ -889,8 +889,8 @@ mod tests {
         ]});
         let state: Value = serde_json::from_str(&sim.state_json()).unwrap();
         assert!(rows(&state["board_missions"]).iter().any(|m| m["origin_station_id"] == PORT));
-        let render = |sim: &Simulation, net: &mut network::Network| {
-            let d = json!({
+        let render = |sim: &Simulation, net: &mut network::Network, en: bool| {
+            let mut d = json!({
                 "docked_station_id":sim.pilot.docked_station_id,
                 "board_missions":[
                     {"id":"from_here","title":"Local offer","origin_station_id":PORT,"target_station_id":ELSEWHERE,"reward":780},
@@ -898,13 +898,19 @@ mod tests {
                     {"id":"to_here","title":"Incoming offer","origin_station_id":ELSEWHERE,"target_station_id":PORT,"reward":2200}
                 ],
                 "active_missions":[
-                    {"title":"Local delivery","target_station_id":PORT},
-                    {"title":"Remote delivery","target_station_id":ELSEWHERE}
-                ]
+                    {"id":"delivery_here","title":"Local delivery","target_station_id":PORT,
+                     "target_station_name":"Merkez Limanı","target_system_id":"merkez","amount":1,"commodity":"gida"},
+                    {"id":"gorev_ilk_warp","title":"İlk Warp Teslimatı","target_station_id":ELSEWHERE,
+                     "target_station_name":"Kuşak Rafinerisi","target_system_id":"kusak","amount":2,
+                     "commodity":"gida","commodity_name":"Gıda","time_remaining":1200,"reward":360,"kind":"kurye"}
+                ],
+                "cargo":[{"id":"gida","amount":2}],
+                "systems":[{"id":"merkez","name":"Merkez Sistemi"},{"id":"kusak","name":"Kuşak Sistemi"}]
             });
+            if en { english::translate(&mut d); }
             let frame = Context::default().run(RawInput::default(), |ctx| {
                 CentralPanel::default().show(ctx, |ui| {
-                    tab_contents(ui, sim, &d, 2, true, &Default::default(), &mut false, false, net);
+                    tab_contents(ui, sim, &d, 2, en, &Default::default(), &mut false, false, net);
                 });
             });
             fn labels(shape: &egui::epaint::Shape, output: &mut String) {
@@ -930,30 +936,38 @@ mod tests {
 
         sim.pilot.docked_station_id = Some(PORT.into());
         net.data["station_projects"][0]["status"] = json!("completed");
-        let port = render(&sim, &mut net);
+        let port = render(&sim, &mut net, true);
         assert!(port.contains("Local offer") && port.contains("780 GPL"), "{port}");
-        assert!(port.contains("Local delivery"), "{port}");
-        for hidden in ["Remote offer", "Incoming offer", "Remote delivery", "Other Project"] {
+        assert!(port.contains("Local delivery") && port.contains("First Warp Delivery"), "{port}");
+        assert!(port.contains("Belt Refinery (Belt System)") && port.contains("No time limit"), "{port}");
+        assert_eq!(port.lines().filter(|label| *label == "Deliver").count(), 1, "{port}");
+        assert_eq!(port.lines().filter(|label| *label == "Autopilot").count(), 1, "{port}");
+        for hidden in ["Remote offer", "Incoming offer", "İlk Warp Teslimatı", "Other Project"] {
             assert!(!port.contains(hidden), "{port}");
         }
+        let tr = render(&sim, &mut net, false);
+        assert!(tr.contains("İlk Warp Teslimatı") && tr.contains("Kuşak Rafinerisi (Kuşak Sistemi)")
+            && tr.contains("Süresiz") && tr.contains("Otopilot"), "{tr}");
 
         sim.pilot.docked_station_id = Some(ELSEWHERE.into());
-        let elsewhere = render(&sim, &mut net);
+        let elsewhere = render(&sim, &mut net, true);
         assert!(elsewhere.contains("Remote offer") && !elsewhere.contains("Local offer"), "{elsewhere}");
-        assert!(elsewhere.contains("Remote delivery") && !elsewhere.contains("Local delivery"), "{elsewhere}");
+        assert!(elsewhere.contains("First Warp Delivery") && elsewhere.contains("Local delivery"), "{elsewhere}");
+        assert_eq!(elsewhere.lines().filter(|label| *label == "Deliver").count(), 1, "{elsewhere}");
 
         sim.pilot.docked_station_id = Some(PORT.into());
         sim.universe.systems[0].stations[0].under_construction = true;
         net.data["station_projects"][0]["status"] = json!("active");
-        let site = render(&sim, &mut net);
+        let site = render(&sim, &mut net, true);
         assert!(site.contains("Fixture Project"), "{site}");
         for hidden in ["Other Project", "MISSION BOARD", "Local offer", "Local delivery", "GPL"] {
             assert!(!site.contains(hidden), "{site}");
         }
 
         sim.pilot.docked_station_id = None;
-        let flight = render(&sim, &mut net);
-        assert!(flight.contains("Local delivery") && flight.contains("Remote delivery"), "{flight}");
+        let flight = render(&sim, &mut net, true);
+        assert!(flight.contains("Local delivery") && flight.contains("First Warp Delivery"), "{flight}");
+        assert_eq!(flight.lines().filter(|label| *label == "Deliver").count(), 0, "{flight}");
         assert!(!flight.contains("Local offer") && !flight.contains("Remote offer"), "{flight}");
     }
 
