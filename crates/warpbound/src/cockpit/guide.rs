@@ -223,10 +223,27 @@ impl Interface {
                                 ui.add_space(2.);
                                 if let Some(items) = sec["items"].as_array() {
                                     for item in items {
-                                        let k = item["key"].as_str().unwrap_or("");
+                                        let k = if en { item["key_en"].as_str() } else { None }
+                                            .or_else(|| item["key"].as_str())
+                                            .unwrap_or("");
                                         let desc = item[if en { "en" } else { "tr" }]
                                             .as_str()
                                             .unwrap_or("");
+                                        if sec["id"] == "what-you-can-do" {
+                                            let mut line = egui::text::LayoutJob::default();
+                                            line.append(&format!("•  {k}. "), 0., TextFormat {
+                                                font_id: FontId::proportional(13.),
+                                                color: col,
+                                                ..Default::default()
+                                            });
+                                            line.append(desc, 0., TextFormat {
+                                                font_id: FontId::proportional(13.),
+                                                color: WHITE,
+                                                ..Default::default()
+                                            });
+                                            ui.label(line);
+                                            continue;
+                                        }
                                         Frame::NONE
                                             .fill(Color32::from_rgb(16, 25, 40))
                                             .stroke(Stroke::new(1_f32, Color32::from_rgb(35, 53, 78)))
