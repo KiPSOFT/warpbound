@@ -1,5 +1,13 @@
 import init from "./warpbound.js";
 
+const english = document.documentElement.lang !== "tr";
+try {
+  const languageKey = "warpbound_lang";
+  if (!english) localStorage.setItem(languageKey, "tr");
+  else if (new URLSearchParams(location.search).get("lang") === "en" || !localStorage.getItem(languageKey))
+    localStorage.setItem(languageKey, "en");
+} catch {}
+
 function showStatus(message, showLinks = false) {
   let status = document.getElementById("loading");
   if (!status) {
@@ -15,14 +23,14 @@ function showStatus(message, showLinks = false) {
     gh.href = "https://github.com/KiPSOFT/warpbound/releases";
     gh.target = "_blank";
     gh.rel = "noopener";
-    gh.textContent = "Masaüstü Sürümleri (macOS / Windows / Linux) ↗";
+    gh.textContent = english ? "Desktop downloads (macOS / Windows / Linux) ↗" : "Masaüstü sürümleri (macOS / Windows / Linux) ↗";
     links.append(gh);
     status.append(links);
   }
 }
 
-window.addEventListener("error", (event) => showStatus(event.message || "Beklenmeyen hata", true));
-window.addEventListener("unhandledrejection", (event) => showStatus(event.reason || "Beklenmeyen hata", true));
+window.addEventListener("error", (event) => showStatus(event.message || (english ? "Unexpected error" : "Beklenmeyen hata"), true));
+window.addEventListener("unhandledrejection", (event) => showStatus(event.reason || (english ? "Unexpected error" : "Beklenmeyen hata"), true));
 
 function notifyLeave() {
   try {
@@ -54,7 +62,9 @@ window.addEventListener("beforeunload", notifyLeave);
     }
   })();
   if (!hasWebGpu && !hasWebGl2) {
-    showStatus("WebGPU veya WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.", true);
+    showStatus(english
+      ? "WebGPU and WebGL2 are unavailable. Update your browser or download the desktop game."
+      : "WebGPU veya WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.", true);
     return;
   }
   // Revalidate the stable binary URL when a new game session starts.

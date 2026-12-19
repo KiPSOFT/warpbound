@@ -31,8 +31,9 @@ pub fn open_url(url: &str) {
     }
 }
 
-pub fn board() {
-    open_url(&format!("{}/pano.html", network::server()));
+pub fn board(en: bool) {
+    let path = if en { "/pano" } else { "/tr/pano" };
+    open_url(&format!("{}{path}", network::server()));
 }
 
 pub(super) fn localized_badge(rank: &Value, en: bool) -> Option<(&str, &str)> {

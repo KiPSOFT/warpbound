@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+
+const origin = "https://warpbound.online";
+const resource = (path) => readFileSync(new URL("../web/" + path, import.meta.url), "utf8");
+const pages = [
+  ["/", "/tr/", [
+    ["/", "en", "index.html", "Multiplayer 3D Space Flight Simulator", "Fly from the cockpit"],
+    ["/tr/", "tr", "tr/index.html", "Çok Oyunculu 3D Uzay Simülasyonu", "Galaktik Pano ve Liderlik Tablosu"],
+  ]],
+  ["/pano", "/tr/pano", [
+    ["/pano", "en", "pano.html", "Galactic Board", "Track Universea announcements"],
+    ["/tr/pano", "tr", "tr/pano.html", "Galaktik Pano", "Galaktik Pano’da Universea duyurularını"],
+  ]],
+];
+
+test("all language URLs return statically localized content with reciprocal search metadata", () => {
+  const sitemap = resource("sitemap.xml");
+  const indexed = new Map([...sitemap.matchAll(/<url>\s*<loc>([^<]+)<\/loc>([\s\S]*?)<\/url>/g)].map(match => match.slice(1)));
+  assert.equal(indexed.size, 4);
+  assert.match(resource("robots.txt"), /^Sitemap: https:\/\/warpbound\.online\/sitemap\.xml$/m);
+  for (const [english, turkish, variants] of pages) {
+    for (const [path, lang, file, title, visible] of variants) {
+      const html = resource(file);
+      const [, head, body] = html.match(/<head>([\s\S]*?)<\/head>\s*<body>([\s\S]*?)<\/body>/);
+      assert.ok(html.includes(`<html lang="${lang}">`));
+      assert.ok(head.includes(`<link rel="canonical" href="${origin}${path}" />`));
+      assert.ok(head.includes(`<meta property="og:url" content="${origin}${path}" />`));
+      assert.ok(head.includes(title));
+      assert.ok(body.includes(visible));
+      assert.match(body, /<h1(?:>| )/);
+      assert.doesNotMatch(head, /noindex/);
+      assert.match(head, /<meta name="description" content="[^"]+"/);
+      for (const [code, translated] of [["en", english], ["tr", turkish], ["x-default", english]]) {
+        const alternate = `rel="alternate" hreflang="${code}" href="${origin}${translated}"`;
+        assert.ok(head.includes(alternate), alternate);
+        assert.ok(indexed.get(origin + path)?.includes(alternate), alternate);
+      }
+      for (const m of html.matchAll(/<(?:script[^>]*? src|link rel="stylesheet" href)="([^"]+)"/g)) {
+        assert.ok(m[1].startsWith("/"), "assets must work from /tr/ as well as /");
+        assert.ok(resource(m[1].slice(1)), m[1]);
+      }
+    }
+  }
+});
+
+
+
+test("cockpit initialization uses the page language without resetting a saved root preference", async () => {
+  // Exercise the production boot module before the WASM adapter selection.
+  const boot = resource("boot.js").replace(/^import init [^\n]+/, "").replaceAll("import.meta.url", '"https://warpbound.online/boot.js"');
+  for (const [lang, search, stored, expected] of [
+    ["en", "", null, "en"],
+    ["en", "?project=one", "tr", "tr"],
+    ["tr", "?project=one", "en", "tr"],
+    ["en", "?project=one&lang=en", "tr", "en"],
+  ]) {
+    let value = stored;
+    let captured;
+    const promise = runInNewContext(boot, {
+      document: { documentElement: { lang }, createElement: () => ({ getContext: () => true }), getElementById: () => null },
+      localStorage: {
+        getItem: (key) => (assert.equal(key, "warpbound_lang"), value),
+        setItem: (key, next) => (assert.equal(key, "warpbound_lang"), value = next),
+      },
+      location: { search },
+      window: { addEventListener() {} },
+      navigator: {},
+      URL, URLSearchParams, Request,
+      init: async () => { captured = value; },
+    });
+    await promise;
+    assert.equal(captured, expected);
+  }
+});

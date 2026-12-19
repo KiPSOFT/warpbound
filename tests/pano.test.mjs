@@ -12,11 +12,10 @@ async function board(station_projects, language = "tr", { ok = true } = {}) {
   ]));
   runInNewContext(script, {
     document: {
-      documentElement: {},
+      documentElement: { lang: language },
       getElementById: (id) => els.get(id) ?? null,
       querySelectorAll: () => [],
     },
-    localStorage: { getItem: () => language },
     navigator: { userAgent: "" },
     URLSearchParams,
     fetch: async (url) => url === "/api/pano"
@@ -45,7 +44,7 @@ test("the Board renders the real unmet amount and links to the right route", asy
   assert.match(card, /8 t İşlenmiş Metal/);
   assert.match(card, /GPL değil, kurucu payı/);
   assert.match(card, /Ufuk &amp; İleri/);
-  assert.match(card, /href="\/\?project=ufuk_st1"/);
+  assert.match(card, /href="\/tr\/\?project=ufuk_st1"/);
   assert.doesNotMatch(card, /Gıda Erzakı|Older site|project=done/);
 });
 

@@ -1,7 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const LANG_KEY = "warpbound_lang";
-  let lang = localStorage.getItem(LANG_KEY) === "en" ? "en" : "tr";
+  const lang = document.documentElement.lang === "tr" ? "tr" : "en";
   let panoData = null;
   let panoError = false;
   let panoRequest = 0;
@@ -9,6 +8,12 @@
   let activeLbTab = "by_credits";
 
   const isEn = () => lang === "en";
+  const cockpit = (project) => {
+    const params = new URLSearchParams();
+    if (project) params.set("project", project);
+    if (isEn()) params.set("lang", "en");
+    return (isEn() ? "/" : "/tr/") + (params.size ? "?" + params : "");
+  };
 
   const BASE_SYSTEMS_EN = {
     merkez: "Core System",
@@ -119,8 +124,6 @@
   }
 
   function applyStaticLang() {
-    document.documentElement.lang = lang;
-    $("btn-lang").textContent = isEn() ? "🌐 TR" : "🌐 EN";
     applyDownloadButton();
     $("pano-title").textContent = isEn() ? "🚀 WARPBOUND BOARD" : "🚀 WARPBOUND PANO";
     $("pano-sub").textContent = isEn()
@@ -499,7 +502,7 @@
       el.innerHTML = `<p>${isEn()
         ? "No construction sites currently need materials. To open a new frontier, scan a warp anomaly and turn in the discovery."
         : "Şu anda malzeme bekleyen şantiye yok. Yeni bir sınır sistemi açmak için warp anomalisini tara ve keşif verisini teslim et."}</p>
-        <a class="btn btn-primary" href="/">${isEn() ? "Return to cockpit" : "Kokpite dön"}</a>`;
+        <a class="btn btn-primary" href="${esc(cockpit())}">${isEn() ? "Return to cockpit" : "Kokpite dön"}</a>`;
       return;
     }
     const { project, materials } = flight;
@@ -508,7 +511,7 @@
     const cargo = materials.map(({label, left}) =>
       `<li class="chip">${fmtNum(left)} t ${esc(label[lang])}</li>`
     ).join("");
-    const href = "/?" + new URLSearchParams({ project: project.id });
+    const href = cockpit(project.id);
     el.innerHTML = `
       <h3>${esc(station)} <span class="muted">· ${esc(system)}</span></h3>
       <p>${isEn() ? "Still needed at the construction site:" : "Şantiyenin beklediği malzemeler:"}</p>
@@ -548,16 +551,6 @@
       $("announcements-list").innerHTML = `<div class="card" style="color:var(--red);">${isEn() ? "Failed to load board data" : "Pano verileri yüklenemedi"}: ${esc(err.message)}</div>`;
     }
   }
-
-  $("btn-lang").addEventListener("click", () => {
-    lang = isEn() ? "tr" : "en";
-    try { localStorage.setItem(LANG_KEY, lang); } catch {}
-    applyStaticLang();
-    if (panoData) {
-      renderAnnouncements();
-      renderLeaderboard();
-    }
-  });
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {

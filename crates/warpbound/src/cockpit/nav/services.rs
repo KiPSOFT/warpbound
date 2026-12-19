@@ -1207,7 +1207,7 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                 command = Some(json!({"cmd":"account"}));
             }
             if act(ui, tr(en, "Pano", "Board"), WHITE, 72., true) {
-                account::board();
+                account::board(en);
             }
             if online && act(ui, tr(en, "Çıkış Yap", "Log out"), RED, 88., true) {
                 command = Some(json!({"cmd":"logout"}));
