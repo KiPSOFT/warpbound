@@ -1015,7 +1015,11 @@ export default {
     try {
       await ensureSeedData(env.DB);
       const now = nowUnix();
-      await runKragorCampaign(env.DB, now, campaignConfig(env), BASE_WORLD);
+      try {
+        await runKragorCampaign(env.DB, now, campaignConfig(env), await loadDynamicUniverse(env.DB, BASE_WORLD));
+      } catch (error) {
+        console.error("Kragor campaign tick failed:", error);
+      }
       // 1. Every 5 minutes: if >=1 pilot is online, Universea updates live Kragor fleet locations & movement!
       await runUniverseaTacticalTick(env, env.DB, BASE_WORLD);
       // 2. Every 6 hours: full strategic Universea Director cycle (proposals, autonomous missions, news)

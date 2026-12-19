@@ -21,16 +21,13 @@ export function campaignConfig(env = {}) {
   };
 }
 
-const migration = new WeakMap();
-export function ensureKragorCampaign(db) {
-  const existing = migration.get(db);
-  if (existing) return existing;
-  const task = installKragorTables(db).catch(error => {
-    migration.delete(db);
-    throw error;
-  });
-  migration.set(db, task);
-  return task;
+const migrated = new WeakSet();
+export async function ensureKragorCampaign(db) {
+  if (migrated.has(db)) return;
+  // Idempotent DDL is safe if two requests hit a fresh binding at once.
+  // Never share a pending D1 I/O promise across different Worker requests.
+  await installKragorTables(db);
+  migrated.add(db);
 }
 
 async function installKragorTables(db) {
@@ -102,7 +99,7 @@ const listBodies = world => Object.values(world.allBodies || world.BODIES);
 function candidate(world, system, used) {
   const bodies = listBodies(world);
   const anchors = bodies.filter(b => b.system_id === system && !b.lane_id && b.kind !== "star"
-    && !b.namable && b.radius < 4600 && usableLocation(b.pos));
+    && b.planet_type !== "star" && !b.namable && b.radius < 4600 && usableLocation(b.pos));
   const pool = anchors.filter(a => used[a.id] !== true);
   const stations = Object.values(world.allStations || world.STATIONS).filter(s => s.system_id === system);
   if (!pool.length) return null;

@@ -72,8 +72,10 @@ pub(super) fn show(
                     if state == "destroyed" {
                         let contributors = base["contributors"].as_u64().unwrap_or_default();
                         ui.label(format!(
-                            "{}: {contributors}",
+                            "{}: {contributors} · {}: {}",
                             tr(en, "Katkı veren pilot", "Contributing pilots"),
+                            tr(en, "Verdiğin hasar", "Your damage"),
+                            base["your_damage"],
                         ));
                         return;
                     }

@@ -9,7 +9,8 @@ layout(set=0,binding=0,std140) uniform Scene {
 #define uCamFwd forwardType.xyz
 #define uTime rightTime.w
 #define uSpin upSpin.w
-#define uConstruction (forwardType.w > 0.5)
+#define uConstruction (abs(forwardType.w - 1.0) < 0.5 || forwardType.w > 2.5)
+#define uKragor (forwardType.w > 1.5)
 #define uObjPos centerRadius.xyz
 #define uRadius centerRadius.w
 #define uScale centerRadius.w
@@ -135,6 +136,14 @@ void main(){
       result.rgb = vec3(1.0, 0.49, 0.075) * (0.85 + 0.75 * pulse);
     } else {
       result.rgb = mix(result.rgb, luma(result.rgb) * vec3(1.22, 0.82, 0.47), 0.18);
+    }
+  }
+  if (uKragor) {
+    float value = luma(result.rgb);
+    if (vColor.a > 0.7) {
+      result.rgb = vec3(1.0, 0.12, 0.085) * (0.78 + value * 0.75);
+    } else {
+      result.rgb = mix(result.rgb * 0.65, value * vec3(1.08, 0.29, 0.36), 0.7);
     }
   }
   result.rgb = pow(max(result.rgb,vec3(0.0)),vec3(2.2));

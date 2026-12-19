@@ -203,6 +203,12 @@ pub struct RemotePlayer {
     pub docked_station_id: Option<String>,
 }
 
+pub struct KragorBaseVisual {
+    pub system_id: String,
+    pub pos: Vec3,
+    pub constructing: bool,
+}
+
 pub struct Simulation {
     pub shield: f64,
     shield_delay: f64,
@@ -217,6 +223,7 @@ pub struct Simulation {
     pub pilot: PilotState,
     pub remote_players: Vec<RemotePlayer>,
     pub raiders: Vec<RaiderShip>,
+    pub kragor_bases: Vec<KragorBaseVisual>,
     pub kragor_zones: Vec<(String, usize, f64, i64)>, // (system_id, count, hp, bounty) decided by Universea
     pub kragor_hails: BTreeMap<String, (String, String)>,
     pub kragor_zones_from_server: bool,
@@ -244,6 +251,7 @@ impl Simulation {
             combat_events: [0; 3],
             fleets: BTreeMap::new(),
             raiders: Vec::new(),
+            kragor_bases: Vec::new(),
             kragor_zones: Vec::new(),
             kragor_hails: BTreeMap::new(),
             kragor_zones_from_server: false,
@@ -1671,6 +1679,28 @@ impl Simulation {
     }
 
     pub fn apply_server_sync(&mut self, data: &json::Json) {
+        // Intelligence carries no coordinates until this pilot surveys a base.
+        // Rebuild only visual targets: they are never docks, routes, or market stations.
+        self.kragor_bases.clear();
+        if let Some(groups) = data.get("kragor_campaign").and_then(|v| v.get("systems")).and_then(|v| v.as_arr()) {
+            for group in groups.iter().take(8) {
+                let Some(system_id) = group.get("system_id").and_then(|v| v.as_str()) else { continue };
+                if system_id == "merkez" { continue; }
+                let Some(bases) = group.get("bases").and_then(|v| v.as_arr()) else { continue };
+                for base in bases {
+                    let Some(state) = base.get("state").and_then(|v| v.as_str()) else { continue };
+                    if !matches!(state, "constructing" | "active") { continue; }
+                    let Some(a) = base.get("pos").and_then(|v| v.as_arr()).filter(|a| a.len() == 3) else { continue };
+                    let (Some(x), Some(y), Some(z)) = (a[0].as_f64(), a[1].as_f64(), a[2].as_f64()) else { continue };
+                    if !x.is_finite() || !y.is_finite() || !z.is_finite() { continue; }
+                    self.kragor_bases.push(KragorBaseVisual {
+                        system_id: system_id.into(),
+                        pos: Vec3::new(x, y, z),
+                        constructing: state == "constructing",
+                    });
+                }
+            }
+        }
         // 0. Merge Universea dynamic systems & stations BEFORE applying pilot/market/warp state!
         if let Some(ds_arr) = data.get("dynamic_systems").and_then(|v| v.as_arr()) {
             for ds in ds_arr {
@@ -3450,6 +3480,22 @@ fn segment_blocked(sys: &universe::StarSystem, a: Vec3, b: Vec3) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_surveyed_live_kragor_bases_enter_the_renderer() {
+        let mut sim = Simulation::new();
+        sim.handle_command_json(r#"{"cmd":"sync_from_server","kragor_campaign":{"systems":[{"system_id":"sinir","bases":[
+          {"state":"constructing"},{"state":"active","pos":[10,15,1200]},
+          {"state":"destroyed","pos":[0,0,1300]},{"state":"constructing","pos":[15,0,2100]}
+        ]},{"system_id":"merkez","bases":[{"state":"active","pos":[10,0,1500]}]}]}}"#);
+        assert_eq!(sim.kragor_bases.len(), 2);
+        assert!(!sim.kragor_bases[0].constructing);
+        assert!(sim.kragor_bases[1].constructing);
+        assert_eq!(sim.kragor_bases[0].pos, Vec3::new(10., 15., 1200.));
+        assert!(sim.universe.systems.iter().all(|s| !s.stations.iter().any(|st| st.pos == Vec3::new(10., 15., 1200.))));
+        sim.handle_command_json(r#"{"cmd":"sync_from_server","kragor_campaign":{"systems":[]}}"#);
+        assert!(sim.kragor_bases.is_empty());
+    }
 
     #[test]
     fn new_fleet_ships_can_be_bought_parked_and_switched_locally() {
