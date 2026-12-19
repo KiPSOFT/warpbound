@@ -54,6 +54,51 @@ const DEFAULT_MISSIONS = [
 ];
 
 const nowUnix = () => Math.floor(Date.now() / 1000);
+const FIRST_WARP_ID = "gorev_ilk_warp";
+const FIRST_WARP = Object.freeze({
+  id: FIRST_WARP_ID, title: "İlk Warp Teslimatı", kind: "kurye",
+  origin_station_id: "yorunge_pazari", target_station_id: "kusak_rafinerisi",
+  target_system_id: "kusak", target_station_name: "Kuşak Rafinerisi",
+  commodity_id: "gida", amount: 2, reward: 360, time_remaining: 1200, cargo_provided: 1,
+});
+const STARTER_COURIER = {
+  id: "gorev_ilk_kurye", title: "İlk Kurye Teslimatı: Yörünge Pazarı", kind: "kurye",
+  origin_station_id: "merkez_limani", target_station_id: "yorunge_pazari",
+  target_system_id: "merkez", target_station_name: "Yörünge Pazarı",
+  commodity: "tibbi", commodity_name: "Tıbbi Malzeme", amount: 4,
+  reward: 560, time_remaining: 480, cargo_provided: true,
+};
+async function firstWarpOffer(db, p, exp, missions) {
+  if (p.docked_station_id !== FIRST_WARP.origin_station_id || exp.first_flight_job >= 2
+      || missions.some(m => m.id === STARTER_COURIER.id || m.id === FIRST_WARP_ID)) return null;
+  if (exp.first_flight_job === 1) return FIRST_WARP;
+  // Cover existing pilots who stopped right after the starter delivery, but do
+  // not add the tutorial to pilots who have already moved on to other work.
+  if (missions.length) return null;
+  const starter = await db.prepare(
+    "SELECT COUNT(*) AS eligible FROM completed_missions WHERE pilot_name=?1 " +
+    "HAVING COUNT(*) > 0 AND SUM(mission_id<>?2)=0"
+  ).bind(p.pilot_name, STARTER_COURIER.id).first();
+  return starter ? FIRST_WARP : null;
+}
+
+const MISSION_COMPLETION_SQL =
+  "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix)";
+async function recordMissionCompletion(db, p, mission, reward, now) {
+  const params = [mission.id, p.pilot_name, mission.title, mission.kind, mission.target_station_id,
+    mission.target_station_name, mission.commodity, mission.amount, reward, now];
+  if (mission.id === FIRST_WARP_ID) {
+    const exp = parseJsonSafe(p.exploration_json, {});
+    if (Number(exp.first_flight_job) === 2) {
+      exp.first_flight_job = 3;
+      p.exploration_json = JSON.stringify(exp);
+      p._firstFlightCompletion = params;
+    }
+    return;
+  }
+  await db.prepare(MISSION_COMPLETION_SQL + " VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").bind(...params).run();
+}
+
 function isWarpAnomalyBody(b) {
   return Boolean(b && (b.kind === "route" || b.kind === "anomaly" || b.frontier_discovery || String(b.id || "").endsWith("_anomali")));
 }
@@ -261,7 +306,7 @@ const PILOT_WITH_DELIVERY_SEQ = `SELECT pilots.*, COALESCE(
   (SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = pilots.pilot_name), 0
 ) AS piracy_seq, COALESCE(
   (SELECT wanted_until FROM convoy_raids WHERE pilot_name = pilots.pilot_name ORDER BY seq DESC LIMIT 1), 0
-) AS wanted_until FROM pilots`;
+) AS wanted_until, COALESCE(json_extract(exploration_json,'$.first_flight_job'),0) AS first_flight_seq FROM pilots`;
 const conflictResponse = () => jsonResp({
   ok: false, conflict: true,
   error: "Pilot veya şantiye durumu değişti. Güncel durumu kontrol edip tekrar deneyin.",
@@ -588,6 +633,7 @@ async function advancePilotTimers(db, pilotRow) {
   if (elapsed > 0 && missions.length > 0) {
     const kept = [];
     for (const m of missions) {
+      if (m.id === FIRST_WARP_ID) { kept.push(m); continue; }
       const rem = (m.time_remaining || 0) - elapsed;
       if (rem <= 0) {
         const penalty = Math.max(50, Math.round((m.reward || 200) * 0.25));
@@ -687,15 +733,14 @@ async function advancePilotTimers(db, pilotRow) {
       if (st && missions.length > 0) {
         const remainingMissions = [];
         for (const m of missions) {
-          if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount) {
+          if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount
+              && (m.id !== FIRST_WARP_ID || pilotRow.first_flight_seq === 2)) {
             cargo = removeCargo(cargo, m.commodity, m.amount);
             const perk = getPilotStationPerkRatio(dynWorld, m.origin_station_id, pilotRow.pilot_name);
             const bonus = Math.round(m.reward * perk);
             const totalReward = m.reward + bonus;
             pilotRow.credits += totalReward;
-            await db.prepare(
-              "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
-            ).bind(m.id, pilotRow.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, totalReward, now).run();
+            await recordMissionCompletion(db, pilotRow, m, totalReward, now);
             pilotRow.last_notice = bonus > 0
               ? `Görev teslim edildi: ${m.title} (+${totalReward} GPL · +${bonus} GPL Kurucu Payı)!`
               : `Görev teslim edildi: ${m.title} (+${totalReward} GPL)!`;
@@ -758,7 +803,8 @@ async function savePilot(db, p, create = false) {
       MAX(?9, COALESCE((SELECT MAX(credits, peak_credits) FROM pilots WHERE pilot_name = ?1),0))
     ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24
       AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?1), 0) = ?25
-      AND EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?1 AND token=?4 AND pass_hash=?3)`}`
+      AND EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?1 AND token=?4 AND pass_hash=?3
+        AND COALESCE(json_extract(exploration_json,'$.first_flight_job'),0)=?26)`}`
   );
   const params = [
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
@@ -766,9 +812,18 @@ async function savePilot(db, p, create = false) {
     p.docked_station_id || null, p.cargo_json, p.active_missions_json, p.autopilot_json || null,
     p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix(),
   ];
-  if (!create) params.push(p.delivery_seq, p.piracy_seq || 0);
-  const result = await stmt.bind(...params).run();
-  return result.meta.changes === 1;
+  if (!create) params.push(p.delivery_seq, p.piracy_seq || 0, p.first_flight_seq || 0);
+  const write = stmt.bind(...params);
+  const [result] = p._firstFlightCompletion
+    ? await db.batch([write, db.prepare(MISSION_COMPLETION_SQL +
+      " SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 WHERE changes()=1").bind(...p._firstFlightCompletion)])
+    : [await write.run()];
+  if (result.meta.changes === 1) {
+    p.first_flight_seq = Number(parseJsonSafe(p.exploration_json, {}).first_flight_job) || 0;
+    delete p._firstFlightCompletion;
+    return true;
+  }
+  return false;
 }
 
 function projectRemotePilotPose(op, dynWorld, now) {
@@ -857,7 +912,10 @@ async function buildSyncPayload(db, p, forcePose = false) {
 
   // Board missions, completed missions, global notices, markets, remote players, chats, credits leaderboard
   const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, galChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes, pendingSysRes, myRankRow] = await Promise.all([
-    db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
+    p.docked_station_id
+      ? db.prepare("SELECT * FROM board_missions WHERE origin_station_id=?1 AND target_station_id<>?1 AND time_remaining>0 LIMIT 20")
+        .bind(p.docked_station_id).all()
+      : db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
     db.prepare(`SELECT p.pilot_name, p.ship_id, p.system_id, p.pos_x, p.pos_y, p.pos_z, p.docked_station_id, p.last_seen_unix, p.autopilot_json, ${rankColumns} FROM pilots p WHERE p.pilot_name != ?1 AND (p.system_id = ?2 OR p.autopilot_json IS NOT NULL)`).bind(p.pilot_name, p.system_id).all(),
@@ -933,7 +991,8 @@ async function buildSyncPayload(db, p, forcePose = false) {
     });
   }
 
-  const boardMissions = (boardRes.results || [])
+  const privateOffer = await firstWarpOffer(db, p, exp, activeMissions);
+  const boardMissions = [...(privateOffer ? [privateOffer] : []), ...(boardRes.results || [])]
     .filter((m) => !p.docked_station_id || m.target_station_id !== p.docked_station_id)
     .map((m) => ({
       id: m.id, title: m.title, kind: m.kind, origin_station_id: m.origin_station_id,
@@ -1369,6 +1428,16 @@ export default {
         for (const sid of gs.owned_ships) if (SHIPS[sid]) ownedShipSet.add(sid);
       }
       const migratedShipLocs = getShipLocations({ ship_locations: gs && gs.ship_locations }, [...ownedShipSet], shipId);
+      const guestMissions = (Array.isArray(gs?.active_missions) ? gs.active_missions : [STARTER_COURIER])
+        .filter(m => m && typeof m === "object" && m.id !== FIRST_WARP_ID);
+      const guestAccepted = gs?.first_flight_job === 2 && Array.isArray(gs.active_missions)
+        && gs.active_missions.some(m => m && m.id === FIRST_WARP_ID);
+      if (guestAccepted) {
+        const { commodity_id, ...job } = FIRST_WARP;
+        guestMissions.push({ ...job, commodity: commodity_id, commodity_name: COMMODITIES[commodity_id].name,
+          cargo_provided: true });
+      }
+      const firstFlightJob = guestAccepted ? 2 : gs?.first_flight_job === 3 ? 3 : gs?.first_flight_job === 1 ? 1 : 0;
       const pilotRow = {
         pilot_name: name,
         email,
@@ -1387,7 +1456,7 @@ export default {
         weapon_level: Math.min(4, Math.max(0, u.weapon_level || 0)),
         docked_station_id: gs && gs.docked_station_id && STATIONS[gs.docked_station_id] ? gs.docked_station_id : null,
         cargo_json: JSON.stringify(gs && Array.isArray(gs.cargo) ? gs.cargo : [{ id: "tibbi", amount: 4 }]),
-        active_missions_json: JSON.stringify(gs && Array.isArray(gs.active_missions) ? gs.active_missions : []),
+        active_missions_json: JSON.stringify(guestMissions),
         autopilot_json: null,
         exploration_json: JSON.stringify({
           visited_systems: [...visitedSet],
@@ -1396,6 +1465,7 @@ export default {
           pending_data: pendingMigrated,
           owned_ships: [...ownedShipSet],
           ship_locations: migratedShipLocs,
+          ...(firstFlightJob ? { first_flight_job: firstFlightJob } : {}),
           ...(typeof body.client_session_id === "string" && body.client_session_id.trim()
             ? { active_session_id: body.client_session_id.trim().slice(0, 64) }
             : {}),
@@ -1433,8 +1503,8 @@ export default {
         const lexp = parseJsonSafe(row.exploration_json, {});
         lexp.active_session_id = loginSid;
         row.exploration_json = JSON.stringify(lexp);
-        const session = await db.prepare("UPDATE pilots SET exploration_json=?1 WHERE pilot_name=?2 AND token=?3")
-          .bind(row.exploration_json, row.pilot_name, row.token).run();
+        const session = await db.prepare("UPDATE pilots SET exploration_json=json_set(exploration_json, '$.active_session_id', ?1) WHERE pilot_name=?2 AND token=?3")
+          .bind(loginSid, row.pilot_name, row.token).run();
         if (Number(session.meta?.changes||0)!==1) return conflictResponse();
       }
       if (!await db.prepare("SELECT 1 AS valid FROM pilots WHERE pilot_name=?1 AND token=?2")
@@ -1511,8 +1581,8 @@ export default {
         if (sExp.active_session_id !== clientSid) {
           sExp.active_session_id = clientSid;
           p.exploration_json = JSON.stringify(sExp);
-          await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2")
-            .bind(p.exploration_json, p.pilot_name).run();
+          await db.prepare("UPDATE pilots SET exploration_json=json_set(exploration_json, '$.active_session_id', ?1) WHERE pilot_name=?2")
+            .bind(clientSid, p.pilot_name).run();
         }
       } else if (sExp.active_session_id && sExp.active_session_id !== clientSid) {
         return jsonResp({
@@ -1596,7 +1666,7 @@ export default {
       if (p.system_id && !syncExp.visited_systems.includes(p.system_id)) {
         syncExp.visited_systems.push(p.system_id);
         p.exploration_json = JSON.stringify(syncExp);
-        await db.prepare("UPDATE pilots SET exploration_json = ?1 WHERE pilot_name = ?2").bind(p.exploration_json, p.pilot_name).run();
+        await db.prepare("UPDATE pilots SET exploration_json=json_set(exploration_json, '$.visited_systems', json(?1)) WHERE pilot_name=?2").bind(JSON.stringify(syncExp.visited_systems), p.pilot_name).run();
       }
       return jsonResp(await buildSyncPayload(db, p, isInitial || isResuming || apJustArrived));
     }
@@ -1652,15 +1722,15 @@ export default {
         if (missions.length > 0) {
           const remaining = [];
           for (const m of missions) {
-            if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount) {
+            if (m.target_station_id === st.id && cargoQty(cargo, m.commodity) >= m.amount
+                && (m.id !== FIRST_WARP_ID || p.first_flight_seq === 2)) {
               cargo = removeCargo(cargo, m.commodity, m.amount);
               const perk = getPilotStationPerkRatio(dynWorld, m.origin_station_id, p.pilot_name);
               const bonus = Math.round(m.reward * perk);
               const totalReward = m.reward + bonus;
               p.credits += totalReward;
-              await db.prepare(
-                "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
-              ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, totalReward, now).run();
+              await recordMissionCompletion(db, p, m, totalReward, now);
+              if (m.id === FIRST_WARP_ID) exp.first_flight_job = 3;
               msg = bonus > 0
                 ? `Görev teslim edildi: ${m.title} (+${totalReward} GPL · +${bonus} GPL Kurucu Payı)!`
                 : `Görev teslim edildi: ${m.title} (+${totalReward} GPL)!`;
@@ -1736,7 +1806,9 @@ export default {
         }
       } else if (cmd === "accept_mission") {
         const mid = String(body.id || "");
-        const bm = await db.prepare("SELECT * FROM board_missions WHERE id = ?1").bind(mid).first();
+        const isTraining = mid === FIRST_WARP_ID;
+        const bm = isTraining ? await firstWarpOffer(db, p, exp, missions)
+          : await db.prepare("SELECT * FROM board_missions WHERE id = ?1").bind(mid).first();
         if (!bm) return jsonResp({ ok: false, error: "Görev bulunamadı." }, 400);
         if (p.docked_station_id && p.docked_station_id === bm.target_station_id) {
           return jsonResp({ ok: false, error: "Bulunduğunuz istasyonun kendi teslimat görevi buradan alınamaz." }, 400);
@@ -1744,12 +1816,16 @@ export default {
         if (bm.cargo_provided && caps.cargoCap - cargoUsed(cargo) < bm.amount) {
           return jsonResp({ ok: false, error: "Ambar kapasitesi yetersiz." }, 400);
         }
-        await db.prepare("DELETE FROM board_missions WHERE id = ?1").bind(mid).run();
-        const remBoard = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first().catch(() => ({ c: 4 }));
-        if ((remBoard?.c || 0) < 3) {
-          const replenish = generateAutonomousMissions(env, db, BASE_WORLD, "board_low").catch(() => {});
-          if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(replenish);
-          else await replenish;
+        if (isTraining) {
+          exp.first_flight_job = 2;
+        } else {
+          await db.prepare("DELETE FROM board_missions WHERE id = ?1").bind(mid).run();
+          const remBoard = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first().catch(() => ({ c: 4 }));
+          if ((remBoard?.c || 0) < 3) {
+            const replenish = generateAutonomousMissions(env, db, BASE_WORLD, "board_low").catch(() => {});
+            if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(replenish);
+            else await replenish;
+          }
         }
         if (bm.cargo_provided) cargo = addCargo(cargo, bm.commodity_id, bm.amount);
         missions.push({
@@ -1765,6 +1841,9 @@ export default {
         const idx = missions.findIndex((m) => m.id === mid);
         if (idx === -1) return jsonResp({ ok: false, error: "Görev bulunamadı." }, 400);
         const m = missions[idx];
+        if (m.id === FIRST_WARP_ID && p.first_flight_seq !== 2) {
+          return jsonResp({ ok: false, error: "İlk warp görevi aktif değil." }, 400);
+        }
         if (p.docked_station_id !== m.target_station_id) return jsonResp({ ok: false, error: "Hedef istasyona yanaşın." }, 400);
         if (cargoQty(cargo, m.commodity) < m.amount) return jsonResp({ ok: false, error: "Yetersiz yük." }, 400);
         cargo = removeCargo(cargo, m.commodity, m.amount);
@@ -1773,9 +1852,8 @@ export default {
         const totalReward = m.reward + bonus;
         p.credits += totalReward;
         missions.splice(idx, 1);
-        await db.prepare(
-          "INSERT INTO completed_missions (mission_id,pilot_name,title,kind,target_station_id,target_station_name,commodity_id,amount,reward,completed_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)"
-        ).bind(m.id, p.pilot_name, m.title, m.kind, m.target_station_id, m.target_station_name, m.commodity, m.amount, totalReward, now).run();
+        await recordMissionCompletion(db, p, m, totalReward, now);
+        if (m.id === FIRST_WARP_ID) exp.first_flight_job = 3;
         msg = bonus > 0
           ? `Görev teslim edildi: ${m.title} (+${totalReward} GPL · +${bonus} GPL Kurucu Payı)!`
           : `Görev teslim edildi: ${m.title} (+${totalReward} GPL)!`;
