@@ -4,7 +4,7 @@
 // Serves HTML + external /admin.js (zero inline scripts — strict CSP safe!).
 
 import { BASE_WORLD } from "./world-data.js";
-import { readPilotEmailAdmin } from "./pilot-email.js";
+import { previewPilotEmail, queuePilotEmailTest, readPilotEmailAdmin } from "./pilot-email.js";
 import {
   getUniverseaConfig,
   setUniverseaConfig,
@@ -55,6 +55,7 @@ function publicMailStatus(result) {
   return {
     enabled: light(result?.enabled),
     newsletter_enabled: light(result?.newsletter_enabled),
+    test_configured: light(result?.test_configured),
     stats: Object.fromEntries(["verified", "subscribed", "queued", "sent", "failed"].map(k => [k, mailCount(stats[k])])),
     pilots: (Array.isArray(result?.pilots) ? result.pilots : []).slice(0, 50).map(p => ({
       pilot_name: mailText(p?.pilot_name, 80),
@@ -65,7 +66,8 @@ function publicMailStatus(result) {
     })),
     deliveries: (Array.isArray(result?.deliveries) ? result.deliveries : []).slice(0, 50).map(d => ({
       kind: ["welcome","verified","newsletter","verification"].includes(d?.kind) ? d.kind : "unknown",
-      pilot_name: mailText(d?.pilot_name, 80),
+      is_test: Boolean(d?.is_test),
+      pilot_name: d?.is_test ? "" : mailText(d?.pilot_name, 80),
       status: ["queued","pending","processing","sending","retry","sent","failed","skipped","cancelled"].includes(d?.status) ? d.status : "unknown",
       created_unix: mailCount(d?.created_unix),
       sent_unix: mailCount(d?.sent_unix),
@@ -319,6 +321,25 @@ const ADMIN_HTML = `<!DOCTYPE html>
         <button type="button" id="btn-refresh-email">↻ E-posta durumunu yenile</button>
         <div id="pilot-email-status" class="muted" role="status"></div>
         <div id="pilot-email-results"></div>
+        <h3>E-posta önizleme ve test</h3>
+        <p class="muted">Önizleme e-posta göndermez. Test yalnız sunucuda tanımlı test adresine gider; pilotlara gönderilmez.</p>
+        <label for="pilot-email-kind">Şablon</label>
+        <select id="pilot-email-kind">
+          <option value="welcome">Hoş geldin</option>
+          <option value="verified">Adres doğrulandı</option>
+          <option value="newsletter">Haftalık bülten</option>
+        </select>
+        <label for="pilot-email-locale">Dil</label>
+        <select id="pilot-email-locale">
+          <option value="tr">Türkçe</option><option value="en">İngilizce</option>
+        </select>
+        <button type="button" id="btn-email-preview">Önizle</button>
+        <button type="button" id="btn-email-test" disabled>Test e-postasını kuyruğa al</button>
+        <p id="pilot-email-test-status" class="muted" role="status"></p>
+        <div id="pilot-email-preview" hidden>
+          <p><strong>Konu:</strong> <span id="pilot-email-preview-subject"></span></p>
+          <pre id="pilot-email-preview-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+        </div>
       </details>
     </section>
 
@@ -412,10 +433,11 @@ const ADMIN_JS = `(() => {
     const badge = (name, value) => '<span class="pill ' + (value === true ? 'ok' : 'warn') + '">' +
       esc(name) + ': ' + (value === true ? 'Açık' : value === false ? 'Kapalı' : 'Bilinmiyor') + '</span>';
     $("pilot-email-results").innerHTML = '<div class="mail-flags">' +
-      badge("Hesap e-postaları", data.enabled) + badge("Haftalık bülten", data.newsletter_enabled) + '</div>' +
+      badge("Hesap e-postaları", data.enabled) + badge("Haftalık bülten", data.newsletter_enabled) +
+      badge("Test gönderimi", data.test_configured) + '</div>' +
       '<div class="grid-stats">' + summary.map(([label,n]) => '<div class="stat-card"><div class="lbl">' +
         esc(label) + '</div><div class="val">' + esc(n ?? "—") + '</div></div>').join("") + '</div>' +
-      '<p class="muted">Sağlayıcının kabulü, iletinin gelen kutusuna ulaştığı anlamına gelmez. Bu panelden e-posta gönderilmez.</p>' +
+      '<p class="muted">Sağlayıcının kabulü, iletinin gelen kutusuna ulaştığı anlamına gelmez.</p>' +
       '<h3>Son pilot kayıtları</h3>' +
       mailTable(["Pilot","E-posta","Adres doğrulama","Bülten","Dil"], (data.pilots || []).map(p => [
         p.pilot_name, p.email, p.verified ? "Doğrulandı" : "Doğrulanmadı",
@@ -423,7 +445,8 @@ const ADMIN_JS = `(() => {
       ]), "Henüz pilot kaydı yok.") +
       '<h3>Son gönderim kayıtları</h3>' +
       mailTable(["Tür","Pilot","Durum","Oluşturulma","Kabul zamanı","Deneme","Hata"], (data.deliveries || []).map(d => [
-        EMAIL_KINDS[d.kind] || "Bilinmiyor", d.pilot_name, EMAIL_STATES[d.status] || "Bilinmiyor",
+        (d.is_test ? "Test · " : "") + (EMAIL_KINDS[d.kind] || "Bilinmiyor"),
+        d.is_test ? "Yapılandırılmış test adresi" : d.pilot_name, EMAIL_STATES[d.status] || "Bilinmiyor",
         fmtTime(d.created_unix), fmtTime(d.sent_unix), d.attempts,
         EMAIL_ERRORS[d.error] || (d.error ? d.error.replace(/^(?:provider_)?http_/, "Sağlayıcı HTTP ") : "—"),
       ]), "Henüz gönderim kaydı yok.");
@@ -444,6 +467,65 @@ const ADMIN_JS = `(() => {
       status.textContent = "E-posta kayıtları alınamadı. Yeniden deneyin.";
     } finally {
       button.disabled = false;
+    }
+  }
+
+  let mailPreviewVersion = 0;
+  let reviewedMail = null;
+
+  function currentMailChoice() {
+    return { kind: $("pilot-email-kind").value, locale: $("pilot-email-locale").value };
+  }
+
+  function clearMailPreview() {
+    mailPreviewVersion++;
+    reviewedMail = null;
+    $("btn-email-test").disabled = true;
+    $("pilot-email-preview").hidden = true;
+    $("pilot-email-preview-subject").textContent = "";
+    $("pilot-email-preview-text").textContent = "";
+    $("pilot-email-test-status").textContent = "";
+  }
+
+  async function showMailPreview() {
+    clearMailPreview();
+    const version = mailPreviewVersion;
+    const choice = currentMailChoice();
+    const status = $("pilot-email-test-status");
+    status.textContent = "Önizleme hazırlanıyor…";
+    try {
+      const query = new URLSearchParams(choice);
+      const result = await api("/api/pilot-email/preview?" + query, { cache: "no-store" });
+      if (version !== mailPreviewVersion || !$("pilot-email-panel").open) return;
+      $("pilot-email-preview-subject").textContent = result.subject;
+      $("pilot-email-preview-text").textContent = result.text;
+      $("pilot-email-preview").hidden = false;
+      reviewedMail = choice;
+      $("btn-email-test").disabled = false;
+      status.textContent = "Örnek içerik gösteriliyor. Bu işlem e-posta göndermedi.";
+    } catch {
+      if (version === mailPreviewVersion) status.textContent = "Önizleme hazırlanamadı.";
+    }
+  }
+
+  async function queueMailTest() {
+    const button = $("btn-email-test");
+    if (!reviewedMail || button.disabled) return;
+    const choice = reviewedMail;
+    if (!window.confirm("Bu şablon sunucuda tanımlı test adresine gönderilmek üzere kuyruğa alınsın mı?")) return;
+    const version = mailPreviewVersion;
+    reviewedMail = null;
+    button.disabled = true;
+    const status = $("pilot-email-test-status");
+    status.textContent = "Test isteği işleniyor…";
+    try {
+      await api("/api/pilot-email/test", { method: "POST", body: JSON.stringify(choice) });
+      if (version === mailPreviewVersion) {
+        status.textContent = "Test kuyruğa alındı. Gönderim sonucunu son gönderim kayıtlarından takip edebilirsin.";
+      }
+      if ($("pilot-email-panel").open) void loadPilotEmail();
+    } catch (err) {
+      if (version === mailPreviewVersion) status.textContent = err.message || "Test kuyruğa alınamadı.";
     }
   }
 
@@ -614,8 +696,15 @@ const ADMIN_JS = `(() => {
   };
   $("pilot-email-panel").addEventListener("toggle", () => {
     if ($("pilot-email-panel").open) void loadPilotEmail();
-    else $("pilot-email-results").replaceChildren();
+    else {
+      $("pilot-email-results").replaceChildren();
+      clearMailPreview();
+    }
   });
+  $("pilot-email-kind").onchange = clearMailPreview;
+  $("pilot-email-locale").onchange = clearMailPreview;
+  $("btn-email-preview").onclick = showMailPreview;
+  $("btn-email-test").onclick = queueMailTest;
   $("btn-refresh-email").onclick = () => loadPilotEmail();
   $("btn-refresh").onclick = () => loadOverview().then(() => toast("Güncellendi."));
 
@@ -753,6 +842,52 @@ export default {
       } catch {
         return mailResponse({ ok: false, error: "E-posta kayıtları alınamadı." }, 503);
       }
+    }
+
+    if (path === "/api/pilot-email/preview" || path === "/api/pilot-email/test") {
+      const preview = path.endsWith("/preview");
+      if (request.method !== (preview ? "GET" : "POST")) {
+        return mailResponse({ ok: false, error: "Bu HTTP yöntemi desteklenmiyor." }, 405);
+      }
+      let choice;
+      if (preview) {
+        choice = Object.fromEntries(url.searchParams);
+      } else {
+        const origin = request.headers.get("Origin");
+        if (origin && origin !== url.origin) return mailResponse({ ok: false, error: "Geçersiz istek kaynağı." }, 403);
+        if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+          return mailResponse({ ok: false, error: "JSON içerik bekleniyor." }, 415);
+        }
+        try {
+          choice = await request.json();
+        } catch {
+          return mailResponse({ ok: false, error: "Geçersiz test isteği." }, 400);
+        }
+      }
+      if (!choice || typeof choice !== "object" || Array.isArray(choice) ||
+          Object.keys(choice).some(key => key !== "kind" && key !== "locale") ||
+          !["welcome", "verified", "newsletter"].includes(choice.kind) ||
+          !["tr", "en"].includes(choice.locale)) {
+        return mailResponse({ ok: false, error: "Geçerli bir şablon ve dil seçin." }, 400);
+      }
+      const args = { kind: choice.kind, locale: choice.locale };
+      try {
+        if (preview) {
+          const sample = await previewPilotEmail(db, args);
+          return mailResponse({ ok: true, subject: sample.subject, text: sample.text });
+        }
+        const result = await queuePilotEmailTest(db, args);
+        if (result.status === "queued") return mailResponse({ ok: true, status: "queued" }, 202);
+        if (result.status === "rate_limited") {
+          return mailResponse({ ok: false, error: "Test sınırına ulaşıldı. Biraz sonra tekrar deneyin." }, 429);
+        }
+        if (result.status === "not_configured") {
+          return mailResponse({ ok: false, error: "Sunucuda test adresi tanımlı değil veya test gönderimi kapalı." }, 503);
+        }
+      } catch {
+        // Keep provider errors and internal configuration private.
+      }
+      return mailResponse({ ok: false, error: "E-posta işlemi tamamlanamadı." }, 503);
     }
 
     if (request.method === "GET" && path === "/api/overview") {

@@ -7,7 +7,9 @@ import { runInNewContext } from "node:vm";
 // production DB, credentials, or request to a real hostname are needed.
 const adminUrl = new URL("./admin-worker.js", import.meta.url);
 const providerFixture = "data:text/javascript," + encodeURIComponent(
-  'export async function readPilotEmailAdmin(db){if(db.error) throw Error(db.error); return db.data;}'
+  'export async function readPilotEmailAdmin(db){if(db.error) throw Error(db.error); return db.data;}' +
+  'export async function previewPilotEmail(db,args){db.previews.push(args);return {subject:args.kind,text:"<b>Sample " + args.locale + "</b>", token:db.secret};}' +
+  'export async function queuePilotEmailTest(db,args){db.tests.push(args);return {status:db.status || "queued", recipient:db.secret};}'
 );
 const source = readFileSync(adminUrl, "utf8").replace(/from "(\.\/[^"]+)"/g,
   (_, path) => 'from "' + (path === "./pilot-email.js" ? providerFixture : new URL(path, adminUrl).href) + '"');
@@ -24,8 +26,8 @@ const data = {
     attempts: 1, error: "https://example.test/verify?token=" + secret, message: secret },
   { pilot_name: "Other Pilot", kind: "newsletter", status: "failed", attempts: 2, error: "provider_http_429" }],
 };
-const check = (path, key, method = "GET", DB = { data }) => worker.fetch(
-  new Request("https://admin.example.test" + path, { method, headers: { "X-Admin-Key": key || "" } }),
+const check = (path, key, method = "GET", DB = { data }, body, headers = {}) => worker.fetch(
+  new Request("https://admin.example.test" + path, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { "X-Admin-Key": key || "", ...(body === undefined ? {} : {"Content-Type": "application/json"}), ...headers } }),
   { ADMIN_KEY: "admin-fixture-key", DB },
 );
 const access = "admin-fixture-key";
@@ -90,4 +92,69 @@ test("admin script escapes private cells, shows provider acceptance and hides th
   element("pilot-email-panel").open = false;
   element("pilot-email-panel").events.toggle();
   assert.equal(element("pilot-email-results").innerHTML, "");
+});
+
+test("only authorized admins can preview or enqueue a test; the request cannot select a destination", async () => {
+  const db = { previews: [], tests: [], secret };
+  const path = "/api/pilot-email/test";
+  const choice = { kind: "welcome", locale: "tr" };
+  const preview = "/api/pilot-email/preview?kind=verified&locale=en";
+  assert.equal((await check(preview, "", "GET", db)).status, 401);
+  assert.equal((await check(path, "", "POST", db, choice)).status, 401);
+  assert.equal((await check(path, access, "GET", db)).status, 405);
+  assert.equal((await check(preview, access, "POST", db, choice)).status, 405);
+  assert.equal((await check(path, access, "POST", db, {...choice, recipient: secret})).status, 400);
+  assert.equal((await check(path, access, "POST", db, {...choice, locale: "invalid"})).status, 400);
+  assert.equal((await check(path, access, "POST", db, choice, { Origin: "https://other.example.test" })).status, 403);
+  const view = await check(preview, access, "GET", db);
+  assert.equal(view.status, 200);
+  assert.match(view.headers.get("Cache-Control"), /no-store/);
+  assert.deepEqual(await view.json(), {ok:true,subject:"verified",text:"<b>Sample en</b>"});
+  assert.deepEqual(db.previews, [{kind:"verified",locale:"en"}]);
+  assert.deepEqual(db.tests, []);
+  const accepted = await check(path, access, "POST", db, choice);
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(await accepted.json(), {ok:true,status:"queued"});
+  assert.deepEqual(db.tests, [choice]);
+  db.status = "rate_limited";
+  assert.equal((await check(path, access, "POST", db, choice)).status, 429);
+  db.status = "not_configured";
+  assert.equal((await check(path, access, "POST", db, choice)).status, 503);
+});
+
+test("the admin UI previews as plain text and asks before enqueuing", async () => {
+  const js = await (await check("/admin.js")).text();
+  const cells = new Map();
+  const element = id => {
+    if (!cells.has(id)) cells.set(id, { open: true, addEventListener() {},
+      replaceChildren() {}, value: id.endsWith("kind") ? "newsletter" : "en",
+    });
+    return cells.get(id);
+  };
+  let confirmed = false;
+  const calls = [];
+  runInNewContext(js, {
+    sessionStorage: { getItem: () => "" },
+    document: { getElementById: element, querySelectorAll: () => [] },
+    URLSearchParams,
+    window: { confirm: () => confirmed },
+    fetch: async (path, options) => {
+      calls.push([path, options.method, options.body]);
+      return Response.json(path.includes("/preview") ? {subject: "Subject", text: injected} : data);
+    },
+  });
+  await element("btn-email-test").onclick();
+  assert.deepEqual(calls, []);
+  await element("btn-email-preview").onclick();
+  assert.equal(element("pilot-email-preview-text").textContent, injected);
+  assert.equal(element("btn-email-test").disabled, false);
+  await element("btn-email-test").onclick();
+  assert.deepEqual(calls, [["/api/pilot-email/preview?kind=newsletter&locale=en", undefined, undefined]]);
+  confirmed = true;
+  await element("btn-email-test").onclick();
+  assert.deepEqual(calls[1], ["/api/pilot-email/test", "POST", '{"kind":"newsletter","locale":"en"}']);
+  assert.match(element("pilot-email-test-status").textContent, /kuyruğa alındı/);
+  element("pilot-email-kind").onchange();
+  assert.equal(element("btn-email-test").disabled, true);
+  assert.equal(element("pilot-email-preview-text").textContent, "");
 });
