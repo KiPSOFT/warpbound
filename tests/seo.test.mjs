@@ -78,19 +78,36 @@ test("cockpit initialization uses the page language without resetting a saved ro
 
 test("both opening screens show the same localized activity list as the in-game guide", () => {
   const guide = JSON.parse(resource("guide.json"));
-  const first = guide.sections[0];
-  assert.equal(first.id, "what-you-can-do");
-  assert.ok(first.items.length >= 9);
+  const overview = guide.sections.find(section => section.id === "what-you-can-do");
+  assert.ok(overview);
+  assert.ok(overview.items.length >= 9);
   const escape = s => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   for (const [lang, file] of [["en", "index.html"], ["tr", "tr/index.html"]]) {
     const main = resource(file).match(/<main id="loading">([\s\S]*?)<\/main>/)[1];
     const section = main.match(/<section class="pilot-overview"[^>]*>([\s\S]*?)<\/section>/)[1];
-    assert.ok(section.includes(escape(first["title_" + lang])));
-    assert.ok(section.includes(escape(first["intro_" + lang])));
-    assert.equal([...section.matchAll(/<li>/g)].length, first.items.length);
-    for (const item of first.items) {
+    assert.ok(section.includes(escape(overview["title_" + lang])));
+    assert.ok(section.includes(escape(overview["intro_" + lang])));
+    assert.equal([...section.matchAll(/<li>/g)].length, overview.items.length);
+    for (const item of overview.items) {
       assert.ok(section.includes(escape(lang === "en" ? item.key_en : item.key)));
       assert.ok(section.includes(escape(item[lang])));
     }
   }
+});
+
+test("the shared guide opens with five actionable bilingual first-flight steps", () => {
+  const { sections } = JSON.parse(resource("guide.json"));
+  const guide = sections[0];
+  assert.equal(guide.id, "first-flight");
+  assert.equal(sections.filter(s => s.id === guide.id).length, 1);
+  assert.equal(guide.items.length, 5);
+  for (const [index, item] of guide.items.entries()) {
+    assert.ok(item.key.startsWith(`${index + 1}. `));
+    assert.ok(item.key_en.startsWith(`${index + 1}. `));
+    assert.ok(item.tr && item.en);
+  }
+  assert.match(guide.items[0].tr, /Yörünge Pazarı.*4 ton tıbbi malzeme otomatik teslim/);
+  assert.match(guide.items[2].en, /refuel before departure if needed/);
+  assert.match(guide.items[3].tr, /\[F\].*yanaş/);
+  assert.match(guide.items[4].tr, /İkmal → Depoyu Doldur/);
 });

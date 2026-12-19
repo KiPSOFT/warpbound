@@ -8,6 +8,18 @@ fn guide_data() -> &'static Value {
     DATA.get_or_init(|| serde_json::from_str(GUIDE_JSON).unwrap_or(Value::Null))
 }
 
+/// The modal uses zero for "All" and one-based section indices.
+pub(super) fn first_flight_section() -> usize {
+    guide_data()["sections"]
+        .as_array()
+        .and_then(|sections| {
+            sections
+                .iter()
+                .position(|section| section["id"] == "first-flight")
+        })
+        .map_or(0, |index| index + 1)
+}
+
 fn accent_color(name: &str) -> Color32 {
     match name {
         "gold" => GOLD,
@@ -325,6 +337,52 @@ impl Interface {
 
         if close {
             self.guide_open = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_flight_modal_draws_action_steps_in_each_language() {
+        fn collect(shape: &egui::epaint::Shape, labels: &mut String) {
+            match shape {
+                egui::epaint::Shape::Vec(children) => {
+                    for child in children {
+                        collect(child, labels);
+                    }
+                }
+                egui::epaint::Shape::Text(text) => {
+                    labels.push_str(&text.galley.job.text);
+                    labels.push('\n');
+                }
+                _ => {}
+            }
+        }
+
+        for (en, delivery, refuel) in [
+            (false, "1. İlk yükü teslim et", "5. Yakıt ikmali yap"),
+            (true, "1. Deliver your first cargo", "5. Refuel at the station"),
+        ] {
+            let ctx = Context::default();
+            let mut interface = Interface::new(&ctx);
+            interface.en = en;
+            interface.guide_section = first_flight_section();
+            assert_ne!(interface.guide_section, 0);
+
+            let input = || RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input(), |ctx| interface.guide_modal(ctx));
+            let frame = ctx.run(input(), |ctx| interface.guide_modal(ctx));
+            let mut labels = String::new();
+            for clip in frame.shapes {
+                collect(&clip.shape, &mut labels);
+            }
+            assert!(labels.contains(delivery) && labels.contains(refuel), "{labels}");
         }
     }
 }

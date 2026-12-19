@@ -113,6 +113,9 @@ impl Cockpit {
             ui.tab = 2;
         }
         ui.guide_open = !hidden && ui.board_project.is_none();
+        if ui.guide_open {
+            ui.guide_section = guide::first_flight_section();
+        }
         Self {
             ui,
             #[cfg(target_arch = "wasm32")]
