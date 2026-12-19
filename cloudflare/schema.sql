@@ -238,3 +238,13 @@ CREATE TABLE IF NOT EXISTS universea_chat (
   model TEXT NOT NULL DEFAULT '',
   ts_unix INTEGER NOT NULL DEFAULT 0
 );
+
+-- One successful raid per server convoy dispatch; wanted status survives login.
+CREATE TABLE IF NOT EXISTS convoy_raids (
+  seq INTEGER PRIMARY KEY,
+  raid_key TEXT NOT NULL UNIQUE,
+  attempt_id TEXT NOT NULL,
+  pilot_name TEXT NOT NULL,
+  wanted_until INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_convoy_raids_pilot_seq ON convoy_raids(pilot_name, seq DESC);

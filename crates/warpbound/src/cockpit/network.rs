@@ -526,6 +526,7 @@ impl Network {
             | "deliver_discoveries"
             | "contribute_station"
             | "name_planet"
+            | "raid_convoy"
             | "mine_ore"
             | "claim_bounty" => {
                 if (cmd["cmd"] == "deliver_discoveries" && self.delivering())
@@ -756,6 +757,9 @@ impl Network {
             if self.en {
                 if let Some(action) = frontier_action {
                     return Some(Ok(json!(action.success_en(&self.data))));
+                }
+                if data["message_en"].is_string() {
+                    return Some(Ok(data["message_en"].take()));
                 }
             }
             return Some(Ok(data["message"].take()));
