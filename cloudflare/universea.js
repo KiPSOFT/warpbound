@@ -2,6 +2,13 @@
 // Autonomously generates missions & drafts newly discovered star systems;
 // queues major world decisions (events, economy shifts, stations, new systems) for Admin approval.
 
+import {
+  CREATE_STATION_DEMAND_TABLE,
+  loadStationServiceSignals,
+  stationServiceCandidates,
+  stationServicePosition,
+} from "./station-demand.js";
+
 export const DEFAULT_UNIVERSEA_MODEL = "google/gemini-2.5-flash";
 
 // System prompt is stored in D1 (universea_config.system_prompt) and configured via the Admin Console.
@@ -826,7 +833,7 @@ KURALLAR:
    - "outer" (Dış Gaz Devleri & Buzul Sınırı): gas_giant_blue, gas_giant_gold, gas_giant_crimson, gas_giant_emerald, ice_world, methane_tundra
    - "deep_space" (Uzak Dış Sınır / Kuiper Derin Uzay Bölgesi): En az 1–2 adet çok uzak (85.000–150.000 m) gizemli dış sınır dünyası (ice_world, methane_tundra, gas_giant_blue, iron_rust vb.) tasarla!
 3. İkili Yıldız Sistemi ("is_binary": true) tasarlayabilirsin (ör. G+K veya B+M çifti); gezegenler bu ikili yıldızın ortak kütle merkezi etrafında geniş yörüngelerde döner.
-4. ÖNEMLİ: Yeni keşfedilen sistemler HAZIR İSTASYONLA AÇILMAZ! Bunun yerine "station_project" alanında bu sistemde kurulacak ilk İSTASYON İNŞAAT PROJESİNİ tasarla:
+4. Yeni sistem HAZIR İSTASYONLA AÇILMAZ. Yalnızca ölçülen ikmal açığı varsa kullanılacak şantiye taslağını "station_project" alanına yaz:
    - Tip (${stationKinds.join(", ")}) ve hedef yörünge seç ("planet" veya "belt").
    - "requirements": 2-3 emtia seç (metal, teknoloji, yakit_hucresi, cevher, tibbi, gida) ve toplamı 90–210 ton arasında olsun (her biri 20–100 ton).
    - "max_perk_pct": 0.15 ile 0.30 arasında kurucu ortaklık maksimum ayrıcalık oranı seç (asla 0.30'u geçmez).
@@ -1174,7 +1181,15 @@ JSON formatı:
     description: "Bu sistemin ötesine uzanan bilinmeyen warp sinyali. Taranıp teslim edildiğinde Universea bir sonraki sistemi çözümler!",
   });
 
-  // 5. New systems start with NO finished stations; instead Universea launches a Station Construction Project!
+  // New systems start without ports. Only a measurable gap warrants a starter construction site.
+  const chartRows = await db.prepare("SELECT lane_id, discovered FROM warp_lanes").all();
+  const expandedWorld = {
+    ...world,
+    allSystems: { ...world.allSystems, [sysId]: { id: sysId } },
+    dynamicSystems: [...world.dynamicSystems, { id: sysId, parent_system_id: parentSys.id, lane_id: laneId, distance_ly: distLy }],
+  };
+  const firstProjectNeed = stationServiceCandidates(expandedWorld, chartRows.results)
+    .find(candidate => candidate.systemId === sysId);
   const rawSp = (d.station_project && typeof d.station_project === "object")
     ? d.station_project
     : (Array.isArray(d.stations) && d.stations[0] ? d.stations[0] : {});
@@ -1200,7 +1215,8 @@ JSON formatı:
     fuel_price: 2.0,
     has_shipyard: Boolean(rawSp.has_shipyard || spKind === "shipyard" || spKind === "hub"),
     has_research: Boolean(rawSp.has_research || spKind === "research"),
-    description: String(rawSp.description || "Yeni keşfedilen sistemdeki ilk işbirlikçi istasyon şantiyesi.").slice(0, 180),
+    description: firstProjectNeed?.reasonTr || "",
+    reason_en: firstProjectNeed?.reasonEn || "",
     requirements: sanitizeProjectRequirements(rawSp.requirements, existingCoords.length),
     max_perk_pct: Number(Math.max(0.10, Math.min(0.30, Number(rawSp.max_perk_pct) || 0.25)).toFixed(2)),
   };
@@ -1223,7 +1239,7 @@ JSON formatı:
     discovered_by: pilotName,
     bodies,
     stations: [],
-    station_projects: [firstProjectBlueprint],
+    station_projects: firstProjectNeed ? [firstProjectBlueprint] : [],
   };
 
   const propId = `prop_sys_${now}_${Math.floor(Math.random() * 999)}`;
@@ -1231,8 +1247,8 @@ JSON formatı:
     id: propId,
     kind: "new_system",
     title: `Yeni Yıldız Sistemi: ${sysName} / ${sysNameEn}`,
-    summary: `${pilotName} pilotunun ${parentSys.name} anomalisi taraması sonucu keşfedildi (${distLy} LY, şantiye: ${firstProjectBlueprint.name}).`,
-    reasoning: String(d.reasoning || "Sınır keşif kuralı tetiklendi; oyuncular için yeni keşif ve işbirlikçi istasyon inşaatı açılacak."),
+    summary: `${pilotName} pilotunun ${parentSys.name} anomalisi taraması sonucu keşfedildi (${distLy} IY).${firstProjectNeed ? ` ${firstProjectNeed.reasonTr}` : ""}`,
+    reasoning: firstProjectNeed?.reasonTr || String(d.reasoning || "Sınır keşif kuralı tetiklendi; ikmal açığı yoksa yeni şantiye açılmaz."),
     payload_json: JSON.stringify(payload),
     status: "pending",
     triggered_by: `discovery:${pilotName}`,
@@ -1255,6 +1271,46 @@ JSON formatı:
   }
 }
 
+// Shared by the cron and the admin Director. This decision does not depend on the LLM
+// or on anyone being connected. One new cooperative project per evaluation at most.
+export async function launchDemandStation(env, db, baseWorld, world, now = nowUnix()) {
+  await db.prepare(CREATE_STATION_DEMAND_TABLE).run();
+  const [lanes, signals, control] = await Promise.all([
+    db.prepare("SELECT lane_id, discovered FROM warp_lanes").all(),
+    loadStationServiceSignals(db, now),
+    db.prepare("SELECT system_id FROM kragor_control WHERE owner = 'kragor'").all()
+      .catch(() => ({ results: [] })),
+  ]);
+  const excluded = new Set((control.results || []).map(s => s.system_id));
+  for (const candidate of stationServiceCandidates(world, lanes.results, signals, excluded)) {
+    const sitePos = stationServicePosition(world, candidate);
+    if (!sitePos) continue;
+    const s = world.dynamicSystems.find(row => row.id === candidate.systemId) || world.allSystems[candidate.systemId];
+    const key = `station_demand_${s.id}`;
+    const generation = (world.stationProjects || []).filter(project => project.system_id === s.id
+      && (project.id === key || project.id.startsWith(`${key}_`))).length;
+    const proposal = {
+      id: generation ? `${key}_${generation + 1}` : key,
+      kind: "new_station",
+      title: `${s.name} İkmal İstasyonu`,
+      summary: candidate.reasonTr,
+      payload_json: JSON.stringify({
+        system_id: s.id,
+        name: `${s.name} İkmal İstasyonu`,
+        name_en: `${s.name_en || s.name} Supply Station`,
+        description: candidate.reasonTr,
+      }),
+    };
+    const result = await applyProposal(env, db, baseWorld, proposal, "", {
+      automaticStation: { pos: sitePos, reasonEn: candidate.reasonEn },
+      stationWorld: world,
+    });
+    // A conflicting strategic tick should not start a second project.
+    return result.station_started ? { ...candidate, id: result.station_id } : null;
+  }
+  return null;
+}
+
 // --- 3. Periodic / Manual Universea Director Cycle (Strategic Proposals + Mission Top-up) ---
 export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "cron") {
   const cfg = await getUniverseaConfig(db);
@@ -1267,6 +1323,8 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
     db.prepare("SELECT COUNT(*) as cnt FROM completed_missions WHERE completed_unix >= ?1").bind(now - 86400).first().catch(() => ({ cnt: 0 })),
     db.prepare("SELECT COUNT(*) as cnt FROM universea_proposals WHERE status = 'pending'").first().catch(() => ({ cnt: 0 })),
   ]);
+
+  const demandStation = await launchDemandStation(env, db, baseWorld, world, now);
 
   // Autonomous mission replenishment if board is low
   let missionResult = null;
@@ -1287,14 +1345,14 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 
 ${liveContext}
 
-Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret (farklı türlerde olsun: "galactic_event", "economy_balance" veya "new_station").
+Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret ("galactic_event" ve "economy_balance"). İstasyon projeleri ölçülen ikmal açığına göre ayrı bir kuralla başlatılır.
 - ${fleetChoices}
 - Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
 JSON formatı:
 {
   "proposals": [
     {
-      "kind": "galactic_event" | "economy_balance" | "new_station",
+      "kind": "galactic_event" | "economy_balance",
       "title": "Kısa Türkçe başlık",
       "title_en": "Short English title",
       "summary": "Oyunculara ve evrene etkisi (Türkçe 1-2 cümle)",
@@ -1303,7 +1361,6 @@ JSON formatı:
       "payload": {
         // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "class": "heavy", "loot": "metal", "tons": 2, "clear_others": false } }
         // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
-        // new_station ise: { "system_id": "merkez|kusak|sinir|karanlik_kusak|...", "name": "İstasyon Adı", "name_en": "Station Name", "kind": "outpost|mining|research|refinery", "has_shipyard": false, "has_research": true, "fuel_price": 1.9, "description": "...", "requirements": { "metal": 70, "teknoloji": 45, "yakit_hucresi": 35 }, "max_perk_pct": 0.25 }
       }
     }
   ]
@@ -1347,7 +1404,8 @@ JSON formatı:
   const created = [];
   for (let i = 0; i < proposals.length && created.length < 3; i++) {
     const pr = proposals[i];
-    const kind = ["galactic_event", "economy_balance", "new_station"].includes(pr.kind) ? pr.kind : "galactic_event";
+    if (!pr || pr.kind === "new_station") continue;
+    const kind = ["galactic_event", "economy_balance"].includes(pr.kind) ? pr.kind : "galactic_event";
     const id = `prop_${kind}_${now}_${i}_${Math.floor(Math.random() * 999)}`;
     const title = String(pr.title || "Universea Evren Önerisi").slice(0, 96);
     const summary = String(pr.summary || "").slice(0, 320);
@@ -1368,7 +1426,7 @@ JSON formatı:
   }
 
   await setUniverseaConfig(db, { last_cron_unix: now });
-  return { ok: true, used_ai: Boolean(ai.ok), created_proposals: created, mission_result: missionResult, announcement_result: announcementResult, error: ai.error || null };
+  return { ok: true, used_ai: Boolean(ai.ok), created_proposals: created, demand_station: demandStation, mission_result: missionResult, announcement_result: announcementResult, error: ai.error || null };
 }
 
 // --- 3b. Autonomous Universea Galactic Announcement / News Bulletin ---
@@ -1453,8 +1511,9 @@ JSON formatı:
 export async function applyProposal(env, db, baseWorld, proposal, adminNote = "", opts = {}) {
   const now = nowUnix();
   const payload = parseJsonSafe(proposal.payload_json, {});
-  const world = await loadDynamicUniverse(db, baseWorld);
+  const world = opts.stationWorld || await loadDynamicUniverse(db, baseWorld);
   let effectSummary = "";
+  let stationResult = {};
 
   if (proposal.kind === "new_system") {
     const sysId = payload.id || slugify(payload.name || proposal.title);
@@ -1494,20 +1553,22 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
         const bpPos = Array.isArray(bp.pos) && bp.pos.length === 3 ? bp.pos : [3200, 120, 2400];
         const bpReq = sanitizeProjectRequirements(bp.requirements, 0);
         const bpMaxPerk = Number(Math.max(0.10, Math.min(0.30, Number(bp.max_perk_pct) || 0.25)).toFixed(2));
-        await db.prepare(
-          `INSERT OR REPLACE INTO station_projects
+        const site = await db.prepare(
+          `INSERT OR IGNORE INTO station_projects
            (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, status, founders_json, created_unix, completed_unix)
-           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'{}','{}',?16,'active','[]',?17,NULL)`
+           SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,'{}','{}',?16,'active','[]',?17,NULL
+           WHERE NOT EXISTS (SELECT 1 FROM station_projects WHERE system_id=?2 AND status='active')`
         ).bind(
           bp.id, sysId, bp.name || bp.id, bp.name_en || bp.name || bp.id, bp.kind || "outpost",
           Number(bpPos[0]) || 3200, Number(bpPos[1]) || 120, Number(bpPos[2]) || 2400,
           Number(bp.radius) || 225, Number(bp.dock_r) || 620, Number(bp.fuel_price) || 2.0,
           bp.has_shipyard ? 1 : 0, bp.has_research ? 1 : 0, bp.description || "",
           JSON.stringify(bpReq), bpMaxPerk, now
-        ).run().catch(() => {});
+        ).run();
+        if (site.meta.changes !== 1) continue;
 
-        const noticeTr = `🏗️ İSTASYON İNŞAATI BAŞLADI: ${payload.name} sisteminde '${bp.name}' şantiyesi kuruldu! Görevler sekmesinden malzeme taşıyarak kurucu ortak olun (maks +%${Math.round(bpMaxPerk * 100)} ayrıcalık)!`;
-        const noticeEn = `🏗️ STATION CONSTRUCTION STARTED: '${bp.name_en || bp.name}' site established in ${payload.name_en || payload.name}! Deliver materials via Missions to become a Founder (up to +${Math.round(bpMaxPerk * 100)}% perk)!`;
+        const noticeTr = `🏗️ İSTASYON İNŞAATI BAŞLADI: ${payload.name} sisteminde '${bp.name}' şantiyesi kuruldu! ${bp.description || ""} Görevler sekmesinden malzeme taşıyarak kurucu ortak olun (maks +%${Math.round(bpMaxPerk * 100)} ayrıcalık)!`;
+        const noticeEn = `🏗️ STATION CONSTRUCTION STARTED: '${bp.name_en || bp.name}' site established in ${payload.name_en || payload.name}! ${bp.reason_en || ""} Deliver materials via Missions to become a Founder (up to +${Math.round(bpMaxPerk * 100)}% perk)!`;
         await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
           .bind("station", noticeTr, noticeEn, now).run().catch(() => {});
       }
@@ -1536,42 +1597,50 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     effectSummary = `Yeni sistem '${payload.name}' galaksiye açıldı ve warp rotası eklendi.`;
   } else if (proposal.kind === "new_station") {
     const sysId = world.allSystems[payload.system_id] ? payload.system_id : "merkez";
+    const auto = opts.automaticStation;
     const stName = String(payload.name || "Yeni İleri Karakol").slice(0, 48);
     const stNameEn = String(payload.name_en || stName).slice(0, 48);
-    const stId = `${slugify(stName)}_${now % 1000}`;
+    const stId = auto ? proposal.id : `${slugify(stName)}_${now % 1000}`;
     const kind = ["hub", "outpost", "refinery", "mining", "research", "shipyard"].includes(payload.kind) ? payload.kind : "outpost";
-    // Pick a clean orbit position not overlapping existing stations in the same system
-    const existingInSys = Object.values(world.allStations).filter((s) => s.system_id === sysId);
+    const existingInSys = Object.values(world.allStations).filter(s => s.system_id === sysId);
     const angle = (existingInSys.length * 1.7) + 0.9;
-    const px = Math.round(Math.cos(angle) * 3900);
-    const py = Math.round(((existingInSys.length % 2 === 0 ? 1 : -1) * 260));
-    const pz = Math.round(3200 + Math.sin(angle) * 2400);
+    const [px, py, pz] = auto?.pos || [
+      Math.round(Math.cos(angle) * 3900),
+      Math.round((existingInSys.length % 2 === 0 ? 1 : -1) * 260),
+      Math.round(3200 + Math.sin(angle) * 2400),
+    ];
     const reqs = sanitizeProjectRequirements(payload.requirements || { metal: 70, teknoloji: 45, yakit_hucresi: 35 }, existingInSys.length);
     const maxPerkPct = Number(Math.max(0.10, Math.min(0.30, Number(payload.max_perk_pct) || 0.25)).toFixed(2));
-
-    await db.prepare(
-      `INSERT OR REPLACE INTO station_projects
-       (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, status, founders_json, created_unix, completed_unix)
-       VALUES (?1,?2,?3,?4,?5,?6,?7,?8,225,620,?9,?10,?11,?12,?13,'{}','{}',?14,'active','[]',?15,NULL)`
-    ).bind(
-      stId, sysId, stName, stNameEn, kind, px, py, pz,
-      Number(payload.fuel_price) || 1.9,
-      payload.has_shipyard ? 1 : 0,
-      payload.has_research ? 1 : 0,
-      String(payload.description || "Universea tarafından başlatılan yeni istasyon şantiyesi.").slice(0, 200),
-      JSON.stringify(reqs), maxPerkPct, now
-    ).run();
-
+    const reasonTr = String(payload.description || "").slice(0, 200);
     const sysName = world.allSystems[sysId]?.name || sysId;
-    const sysNameEn = world.dynamicSystems?.find((s) => s.id === sysId)?.name_en || sysName;
-    await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
-      .bind(
-        "station",
-        `🏗️ İSTASYON İNŞAATI BAŞLADI: ${sysName} sisteminde '${stName}' şantiyesi kuruldu! Görevler sekmesinden malzeme taşıyarak kurucu ortak olun (maks +%${Math.round(maxPerkPct * 100)} ayrıcalık)!`,
-        `🏗️ STATION CONSTRUCTION STARTED: '${stNameEn}' construction site established in ${sysNameEn}! Deliver cargo via Missions to earn Founder Shares (up to +${Math.round(maxPerkPct * 100)}% perk)!`,
-        now
-      ).run();
-    effectSummary = `Yeni istasyon inşaat projesi '${stName}' (${sysId}) başlatıldı.`;
+    const sysNameEn = world.dynamicSystems?.find(s => s.id === sysId)?.name_en || sysName;
+
+    // Guard duplicate active sites and announcement replay in one SQLite transaction.
+    const [inserted] = await db.batch([
+      db.prepare(
+        `INSERT OR IGNORE INTO station_projects
+         (id, system_id, name, name_en, kind, pos_x, pos_y, pos_z, radius, dock_r, fuel_price, has_shipyard, has_research, description, requirements_json, delivered_json, contributions_json, max_perk_pct, status, founders_json, created_unix, completed_unix)
+         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,225,620,?9,?10,?11,?12,?13,'{}','{}',?14,'active','[]',?15,NULL
+         WHERE NOT EXISTS (SELECT 1 FROM station_projects WHERE system_id=?2 AND status='active')`
+      ).bind(
+        stId, sysId, stName, stNameEn, kind, px, py, pz, Number(payload.fuel_price) || 1.9,
+        payload.has_shipyard ? 1 : 0, payload.has_research ? 1 : 0,
+        reasonTr || "Universea tarafından başlatılan yeni istasyon şantiyesi.",
+        JSON.stringify(reqs), maxPerkPct, now,
+      ),
+      db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) SELECT ?1,?2,?3,?4 WHERE changes() = 1")
+        .bind(
+          "station",
+          `🏗️ İSTASYON İNŞAATI BAŞLADI: ${sysName} sisteminde '${stName}' şantiyesi kuruldu! ${auto ? reasonTr : ""} Malzemeyle kurucu payı kazanın.`,
+          `🏗️ STATION CONSTRUCTION STARTED: '${stNameEn}' site established in ${sysNameEn}! ${auto?.reasonEn || ""} Deliver cargo to earn a founder share.`,
+          now,
+        ),
+    ]);
+    const started = inserted.meta.changes === 1;
+    stationResult = { station_id: stId, station_started: started };
+    effectSummary = started ? `Yeni istasyon inşaat projesi '${stName}' (${sysId}) başlatıldı.`
+      : "Bu sistemde zaten bir şantiye var; ikinci şantiye açılmadı.";
+    if (auto) return { ok: true, effect: effectSummary, ...stationResult };
   } else if (proposal.kind === "galactic_event") {
     const durHrs = Math.max(1, Math.min(72, Number(payload.duration_hours) || 12));
     const titleEn = String(payload.title_en || "").trim().slice(0, 96);
@@ -1663,7 +1732,7 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     "UPDATE universea_proposals SET status = 'approved', decided_unix = ?1, admin_note = ?2 WHERE id = ?3"
   ).bind(now, adminNote || "", proposal.id).run();
 
-  return { ok: true, effect: effectSummary };
+  return { ok: true, effect: effectSummary, ...stationResult };
 }
 
 // --- 5. Admin Console Interactive Chat with Universea ---

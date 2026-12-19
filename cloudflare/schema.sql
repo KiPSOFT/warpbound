@@ -177,6 +177,17 @@ CREATE TABLE IF NOT EXISTS station_projects (
   completed_unix INTEGER
 );
 
+CREATE TABLE IF NOT EXISTS station_service_signals (
+  system_id TEXT NOT NULL,
+  pilot_name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  observed_unix INTEGER NOT NULL,
+  pos_x REAL NOT NULL,
+  pos_y REAL NOT NULL,
+  pos_z REAL NOT NULL,
+  PRIMARY KEY (system_id, pilot_name, kind)
+);
+
 CREATE TABLE IF NOT EXISTS station_delivery_receipts (
   seq INTEGER PRIMARY KEY,
   pilot_name TEXT NOT NULL,

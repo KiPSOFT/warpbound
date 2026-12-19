@@ -10,6 +10,7 @@ import {
   runUniverseaTacticalTick,
   computeFoundersList,
 } from "./universea.js";
+import { CREATE_STATION_DEMAND_TABLE, recordStationServiceSignal } from "./station-demand.js";
 
 const APP_VERSION = "0.2.1";
 const PRESENCE_TTL_SEC = 180;
@@ -449,6 +450,7 @@ async function ensureSeedData(db) {
       )`
     ).run().catch(() => {});
     await db.batch([
+      db.prepare(CREATE_STATION_DEMAND_TABLE),
       db.prepare(`CREATE TABLE IF NOT EXISTS station_delivery_receipts (
   seq INTEGER PRIMARY KEY,
   pilot_name TEXT NOT NULL,
@@ -504,6 +506,7 @@ async function advancePilotTimers(db, pilotRow) {
   const now = nowUnix();
   const elapsed = Math.max(0, Math.min(86400, now - (pilotRow.last_seen_unix || now)));
   let changed = false;
+  let stoppedForFuel = false;
   let missions = parseJsonSafe(pilotRow.active_missions_json, []);
   let cargo = parseJsonSafe(pilotRow.cargo_json, []);
   let ap = parseJsonSafe(pilotRow.autopilot_json, null);
@@ -555,6 +558,7 @@ async function advancePilotTimers(db, pilotRow) {
         pilotRow.pos_z = ap.start_pos[2] + (ap.target_pos[2] - ap.start_pos[2]) * stopFrac;
       }
       pilotRow.fuel = 0;
+      stoppedForFuel = true;
       pilotRow.docked_station_id = null;
       pilotRow.last_notice = "YAKIT TÜKENDİ! Otopilot otomatik olarak durduruldu. Acil ikmal çağırın.";
       ap = null;
@@ -642,6 +646,9 @@ async function advancePilotTimers(db, pilotRow) {
   pilotRow.autopilot_json = ap ? JSON.stringify(ap) : null;
   pilotRow.last_seen_unix = now;
   if (changed && !await savePilot(db, pilotRow)) return false;
+  if (stoppedForFuel) {
+    await recordStationServiceSignal(db, pilotRow, "fuel_exhausted", now).catch(() => {});
+  }
   return true;
 }
 
@@ -1467,6 +1474,7 @@ export default {
       let missions = parseJsonSafe(p.active_missions_json, []);
       let exp = parseJsonSafe(p.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
       let msg = "";
+      let emergencyShortfall = 0;
 
       if (cmd === "dock") {
         // Use client's latest flight position if within reasonable sync drift (prevents 1.5s sync lag rejecting valid dock!)
@@ -1556,6 +1564,7 @@ export default {
         if (missing < 0.5) return jsonResp({ ok: true, message: "Yakıt deposu zaten dolu.", sync: await buildSyncPayload(db, p, true) });
         const cost = Math.ceil(missing * 2.2);
         p.credits -= cost;
+        emergencyShortfall = missing;
         p.fuel = caps.maxFuel;
         msg = `Acil ikmal servisi tamamlandı (+${Math.round(missing)} yakıt, -${cost} GPL).`;
       } else if (cmd === "mine_ore") {
@@ -2104,6 +2113,9 @@ export default {
         p.exploration_json = JSON.stringify(syncExp);
       }
       if (!await savePilot(db, p)) return conflictResponse();
+      if (cmd === "emergency_refuel" && emergencyShortfall >= caps.maxFuel * 0.30 && !p.docked_station_id) {
+        await recordStationServiceSignal(db, p, "emergency_refuel", now).catch(() => {});
+      }
       return jsonResp({ ok: true, message: msg, sync: await buildSyncPayload(db, p, true) });
     }
 
