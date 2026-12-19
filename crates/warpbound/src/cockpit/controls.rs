@@ -97,9 +97,9 @@ pub fn sized_button(
     let min_h = if width > 0. {
         if narrow { 28. } else { 24. }
     } else if narrow {
-        36.
+        36_f32.max(ui.spacing().interact_size.y)
     } else {
-        32.
+        32_f32.max(ui.spacing().interact_size.y)
     };
     let response = ui
         .scope(|ui| {

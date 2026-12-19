@@ -125,6 +125,7 @@ impl Interface {
                 color,
             );
         };
+        let compact = orbit.is_some() || mobile::Layout::new(r, self.touch_ui).compact;
         let transit = a.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit;
         if !transit && !self.docked {
             for st in &sys.stations {
@@ -230,8 +231,8 @@ impl Interface {
                 s,
                 eye,
                 cam,
-                if orbit.is_some() || r.width() < 540. {
-                    64. * k
+                if compact {
+                    54.
                 } else {
                     172. * k
                 },
@@ -244,7 +245,6 @@ impl Interface {
         if !self.docked {
             effects::warp(p, r, s, boost, self.en);
         }
-        let compact = orbit.is_some() || r.width() < 540.;
         if orbit.is_none() {
             self.sway += (vec2(-hover.0 as f32 * 10., hover.1 as f32 * 7.) - self.sway) * 0.09;
             p.image(
@@ -255,9 +255,6 @@ impl Interface {
             );
         }
         if compact {
-            if self.docked || self.entry.is_some() {
-                return 0.;
-            }
             let h = (52. * k).max(40.);
             let w = (r.width() - 28.).min(660.);
             let strip = Rect::from_center_size(
@@ -370,7 +367,7 @@ impl Interface {
             } else {
                 (tr(self.en, "HEDEF", "TARGET"), "—".to_string(), DIM)
             };
-            let max_chars = if cw < 105. { 11 } else { 18 };
+            let max_chars = ((cw - 10.) / (val_fs * 0.57)).floor().max(4.) as usize;
             let t_short = if t_val.chars().count() > max_chars {
                 format!("{}…", t_val.chars().take(max_chars - 1).collect::<String>())
             } else {

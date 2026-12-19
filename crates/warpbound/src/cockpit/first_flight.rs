@@ -96,6 +96,7 @@ pub(super) struct Checklist {
     progress: Option<Progress>,
     pending_refuel: bool,
     collapsed: bool,
+    short_expanded: bool,
 }
 
 fn account_key(pilot: &str) -> String {
@@ -132,6 +133,7 @@ impl Checklist {
                 .or(guest_progress);
             self.key = Some(key.clone());
             self.collapsed = false;
+            self.short_expanded = false;
         }
         let had = self.progress.clone();
         if self.progress.is_none() && s.pilot.active_missions.iter().any(|m| m.id == STARTER) {
@@ -158,7 +160,7 @@ impl Checklist {
         }
     }
 
-    pub(super) fn draw(&mut self, ctx: &Context, en: bool, top: f32) {
+    pub(super) fn draw(&mut self, ctx: &Context, en: bool, top: f32, short: bool) {
         let Some(progress) = self.progress.as_ref() else {
             return;
         };
@@ -175,6 +177,11 @@ impl Checklist {
         }
         let width = (ctx.screen_rect().width() * 0.42).clamp(152., 222.);
         let success = Color32::from_rgb(104, 227, 167);
+        let collapsed = if short {
+            !self.short_expanded
+        } else {
+            self.collapsed
+        };
         Area::new("first-flight-checklist".into())
             .fixed_pos(pos2(14., top))
             .show(ctx, |ui| {
@@ -194,16 +201,30 @@ impl Checklist {
                             .strong()
                             .color(GOLD),
                         );
-                        let caption = if self.collapsed { "+" } else { "−" };
+                        let caption = if collapsed { "+" } else { "−" };
+                        let toggle =
+                            Button::new(caption).min_size(if ctx.screen_rect().width() < 850. {
+                                vec2(44., 44.)
+                            } else {
+                                vec2(18., 15.)
+                            });
                         if ui
-                            .small_button(caption)
+                            .add(toggle)
                             .on_hover_text(tr(en, "Listeyi aç/kapat", "Expand/collapse checklist"))
                             .clicked()
                         {
-                            self.collapsed = !self.collapsed;
+                            if short {
+                                self.short_expanded = !self.short_expanded;
+                            } else {
+                                self.collapsed = !self.collapsed;
+                            }
                         }
                     });
-                    if self.collapsed {
+                    if if short {
+                        !self.short_expanded
+                    } else {
+                        self.collapsed
+                    } {
                         return;
                     }
                     ui.add_space(4.);
@@ -280,8 +301,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 750.))),
                 ..Default::default()
             };
-            let _ = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
-            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
+            let _ = ctx.run(input(), |ctx| hud.draw(ctx, en, 148., false));
+            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148., false));
             let mut labels = String::new();
             for clip in output.shapes {
                 collect(&clip.shape, &mut labels);
@@ -296,7 +317,7 @@ mod tests {
             progress.warped = true;
             progress.docked = true;
 
-            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
+            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148., false));
             labels.clear();
             for clip in output.shapes {
                 collect(&clip.shape, &mut labels);
@@ -304,7 +325,7 @@ mod tests {
             assert!(labels.contains(&format!("{expected}  4/5")) && labels.contains(last));
 
             hud.progress.as_mut().unwrap().refueled = true;
-            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
+            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148., false));
             assert!(
                 output.shapes.is_empty(),
                 "completed checklist still visible"
@@ -315,7 +336,7 @@ mod tests {
                 progress: Some(Progress::from_json(&saved)),
                 ..Default::default()
             };
-            let output = Context::default().run(input(), |ctx| reopened.draw(ctx, en, 148.));
+            let output = Context::default().run(input(), |ctx| reopened.draw(ctx, en, 148., false));
             assert!(output.shapes.is_empty(), "completed checklist reappeared");
         }
     }
