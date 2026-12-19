@@ -245,9 +245,7 @@ pub(super) fn missions(
             }
             title(
                 ui,
-                if active && docked_id.is_some() {
-                    tr(en, "BU İSTASYONA TESLİMATLAR", "DELIVERIES TO THIS STATION")
-                } else if active {
+                if active {
                     tr(en, "AKTİF GÖREVLERİNİZ", "ACTIVE MISSIONS")
                 } else {
                     tr(
@@ -266,11 +264,7 @@ pub(super) fn missions(
                 let mut empty = true;
                 for m in rows(&d[key]) {
                     let here = docked_id.is_some_and(|id| m["target_station_id"].as_str() == Some(id));
-                    if active {
-                        if docked_id.is_some() && !here {
-                            continue;
-                        }
-                    } else if here || m["origin_station_id"].as_str() != docked_id {
+                    if !active && (here || m["origin_station_id"].as_str() != docked_id) {
                         continue;
                     }
                     empty = false;
@@ -303,11 +297,7 @@ pub(super) fn missions(
                                 },
                             );
                             job.append(
-                                if m["id"] == yorunge_core::economy::FIRST_FLIGHT_JOB && en {
-                                    "First Warp Delivery"
-                                } else {
-                                    m["title"].as_str().unwrap_or("")
-                                },
+                                m["title"].as_str().unwrap_or_default(),
                                 6.,
                                 TextFormat {
                                     font_id: FontId::proportional(13.),
@@ -328,23 +318,30 @@ pub(super) fn missions(
                             } else {
                                 tr(en, " (Tedarik/Maden)", " (Source/Mine)")
                             };
-                            meta(
-                                ui,
-                                format!(
-                                    "{} {} · {} t {}{} · {} · {}",
-                                    tr(en, "Hedef", "Target"),
-                                    m["target_station_name"].as_str().unwrap_or(""),
-                                    qty,
-                                    m["commodity_name"].as_str().unwrap_or(""),
-                                    source,
-                                    if m["id"] == yorunge_core::economy::FIRST_FLIGHT_JOB {
-                                        tr(en, "Süresiz", "No time limit").to_string()
-                                    } else {
-                                        format!("{:.0} s", m["time_remaining"].as_f64().unwrap_or(0.))
-                                    },
-                                    money(m["reward"].as_i64().unwrap_or_default())
-                                ),
-                            );
+                            let system_id = m["target_system_id"].as_str().unwrap_or_default();
+                            let system = rows(&d["systems"]).iter().find(|s| s["id"].as_str() == Some(system_id));
+                            let system_name = system.and_then(|s| s["name"].as_str())
+                                .unwrap_or_else(|| english::name(en, system_id, system_id));
+                            let station_id = m["target_station_id"].as_str().unwrap_or_default();
+                            let station = system.and_then(|s| rows(&s["stations"]).iter()
+                                .find(|st| st["id"].as_str() == Some(station_id)));
+                            let station_name = station.and_then(|st| st["name"].as_str())
+                                .unwrap_or_else(|| english::name(en, station_id,
+                                    m["target_station_name"].as_str().unwrap_or_default()));
+                            let dest = if here {
+                                tr(en, "Bu istasyona teslim", "Deliver here").to_owned()
+                            } else if system_name.is_empty() {
+                                format!("{} {station_name}", tr(en, "Hedef", "Target"))
+                            } else {
+                                format!("{} {station_name} ({system_name})", tr(en, "Hedef", "Target"))
+                            };
+                            meta(ui, dest);
+                            meta(ui, format!(
+                                "{qty} t {}{source} · {} · {}",
+                                m["commodity_name"].as_str().unwrap_or_default(),
+                                english::mission_time(en, m),
+                                money(m["reward"].as_i64().unwrap_or_default())
+                            ));
                         },
                         |ui| {
                             if !active {
@@ -376,10 +373,10 @@ pub(super) fn missions(
                 if empty {
                     meta(
                         ui,
-                        match (active, docked_id.is_some()) {
-                            (true, true) => tr(en, "Bu istasyona teslim edilecek aktif göreviniz yok.", "You have no active deliveries to this station."),
-                            (true, false) => tr(en, "Aktif göreviniz yok.", "No active missions."),
-                            _ => tr(en, "Bu istasyonun şu anda açık görevi yok.", "This station has no open missions."),
+                        if active {
+                            tr(en, "Aktif göreviniz yok.", "No active missions.")
+                        } else {
+                            tr(en, "Bu istasyonun şu anda açık görevi yok.", "This station has no open missions.")
                         },
                     );
                 }

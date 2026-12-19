@@ -17,6 +17,7 @@ pub fn message(text: &str) -> String {
     }
     let mut out = text
         .replace("İlk Kurye Teslimatı", "First Courier Delivery")
+        .replace("İlk Warp Teslimatı", "First Warp Delivery")
         .replace("Nakliye Sözleşmesi", "Freight Contract")
         .replace("Otopilot başlatıldı", "Autopilot engaged")
         .replace("Hedef kilitlendi", "Target locked");
@@ -28,6 +29,14 @@ pub fn message(text: &str) -> String {
     }
     out
 }
+pub(super) fn mission_time(en: bool, m: &Value) -> String {
+    if m["id"] == yorunge_core::economy::FIRST_FLIGHT_JOB {
+        super::tr(en, "Süresiz", "No time limit").to_owned()
+    } else {
+        format!("{:.0} s", m["time_remaining"].as_f64().unwrap_or_default())
+    }
+}
+
 pub fn translate(d: &mut Value) {
     if let Some(id) = d["system_id"].as_str() {
         let dynamic_name = d["systems"].as_array()
