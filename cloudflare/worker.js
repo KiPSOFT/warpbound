@@ -22,6 +22,7 @@ const campaignSettings = new WeakMap();
 const configForCampaign = db => campaignSettings.get(db) || campaignConfig();
 
 import { flightTrack, sampleFlight, flightWire } from "./autopilot-path.js";
+import { relocateFrontierStations } from "./frontier-station-layout.js";
 
 const APP_VERSION = "0.2.1";
 const PRESENCE_TTL_SEC = 180;
@@ -531,6 +532,7 @@ async function ensureSeedData(db) {
     ]);
     for (const sql of PIRACY_SCHEMA) await db.prepare(sql).run();
     await ensurePilotRankSchema(db);
+    await relocateFrontierStations(db);
     ensuredSchemas.add(db);
   }
   const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();

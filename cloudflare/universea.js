@@ -7,6 +7,7 @@ import {
   loadStationServiceSignals,
   stationServiceCandidates,
   stationServicePosition,
+  stationPositionIsClear,
 } from "./station-demand.js";
 
 import {
@@ -1639,12 +1640,11 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
     const stId = auto ? proposal.id : `${slugify(stName)}_${now % 1000}`;
     const kind = ["hub", "outpost", "refinery", "mining", "research", "shipyard"].includes(payload.kind) ? payload.kind : "outpost";
     const existingInSys = Object.values(world.allStations).filter(s => s.system_id === sysId);
-    const angle = (existingInSys.length * 1.7) + 0.9;
-    const [px, py, pz] = auto?.pos || [
-      Math.round(Math.cos(angle) * 3900),
-      Math.round((existingInSys.length % 2 === 0 ? 1 : -1) * 260),
-      Math.round(3200 + Math.sin(angle) * 2400),
-    ];
+    const position = auto?.pos || stationServicePosition(world, {systemId:sysId,anchor:[0,45,450]});
+    if (!stationPositionIsClear(world, sysId, position)) {
+      return {ok:false, error:"Bu sistemde güvenli ve yeterince ayrık istasyon konumu bulunamadı."};
+    }
+    const [px,py,pz] = position;
     const reqs = sanitizeProjectRequirements(payload.requirements || { metal: 70, teknoloji: 45, yakit_hucresi: 35 }, existingInSys.length);
     const maxPerkPct = Number(Math.max(0.10, Math.min(0.30, Number(payload.max_perk_pct) || 0.25)).toFixed(2));
     const reasonTr = String(payload.description || "").slice(0, 200);
