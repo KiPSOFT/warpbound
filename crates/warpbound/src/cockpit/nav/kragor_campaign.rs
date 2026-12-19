@@ -90,7 +90,7 @@ pub(super) fn show(
                         let enabled = here && net.online() && s.pilot.docked_station_id.is_none()
                             && s.pilot.autopilot.is_none()
                             && distance <= data["strike_range"].as_f64().unwrap_or(1800.);
-                        if controls::sized_button(
+                        if panel_button(
                             ui, tr(en, "Üsse Ateş Et", "Strike Base"), "", RED, 137., enabled,
                         ).on_disabled_hover_text(tr(en, "Manuel uçuşta 1,8 km yaklaş.", "Approach within 1.8 km in manual flight.")).clicked() {
                             cmd = Some(json!({"cmd":"strike_kragor_base","base_id":id}));
@@ -104,7 +104,7 @@ pub(super) fn show(
                                     &s.universe, system_id, s.pilot.pos, &s.pilot.ship,
                                     s.pilot.fuel, system_id, None, Some(body.id.as_str()),
                                 );
-                                if controls::sized_button(
+                                if panel_button(
                                     ui, tr(en, "Arama Bölgesine Uç", "Fly to Search Area"), "", GOLD, 172., preview.can_start,
                                 ).clicked() {
                                     cmd = Some(json!({"cmd":"start_autopilot","system_id":system_id,"body_id":body.id}));
@@ -112,7 +112,7 @@ pub(super) fn show(
                             }
                             let can_scan = net.online() && s.pilot.docked_station_id.is_none()
                                 && s.pilot.autopilot.is_none();
-                            if controls::sized_button(
+                            if panel_button(
                                 ui, tr(en, "Sinyali Tara", "Scan Signal"), "", CYAN, 116., can_scan,
                             ).on_disabled_hover_text(tr(en, "Pilot hesabıyla manuel uçuşa geç.", "Sign in and switch to manual flight.")).clicked() {
                                 cmd = Some(json!({"cmd":"scan_kragor_base","base_id":id}));

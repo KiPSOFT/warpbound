@@ -97,7 +97,7 @@ pub(super) fn contacts(
                     },
                     |ui| {
                         if confirm && can_raid {
-                            if controls::sized_button(
+                            if panel_button(
                                 ui,
                                 tr(en, "Baskını Onayla", "Confirm Raid"),
                                 "",
@@ -112,7 +112,7 @@ pub(super) fn contacts(
                                 );
                                 ui.data_mut(|data| data.remove::<bool>(confirm_id));
                             }
-                        } else if controls::sized_button(
+                        } else if panel_button(
                             ui,
                             tr(en, "Kargo Talep Et", "Demand Cargo"),
                             "",

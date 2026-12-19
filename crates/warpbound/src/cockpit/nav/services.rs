@@ -1,5 +1,4 @@
 use super::*;
-use controls::sized_button;
 const BORDER: Color32 = Color32::from_rgb(33, 51, 74);
 const BG: Color32 = Color32::from_rgb(11, 18, 30);
 const TILE: Color32 = Color32::from_rgb(16, 25, 40);
@@ -46,6 +45,11 @@ fn meta(ui: &mut Ui, t: impl ToString) {
     ui.label(RichText::new(t.to_string()).color(DIM).size(12.));
 }
 fn heading(ui: &mut Ui, t: &str, value: String) {
+    if touch_panel(ui) {
+        title(ui,t);
+        ui.label(RichText::new(value).monospace().color(GOLD));
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         title(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -54,6 +58,12 @@ fn heading(ui: &mut Ui, t: &str, value: String) {
     });
 }
 fn list(ui: &mut Ui, id: &str, h: f32, body: impl FnOnce(&mut Ui)) {
+    // The main navigation panel already scrolls. Nested touch scrollers
+    // otherwise trap a drag inside a mission or chat list.
+    if touch_panel(ui) {
+        ui.push_id(id, body);
+        return;
+    }
     ScrollArea::vertical()
         .id_salt(id)
         .min_scrolled_height(h)
@@ -63,6 +73,19 @@ fn list(ui: &mut Ui, id: &str, h: f32, body: impl FnOnce(&mut Ui)) {
             ui.set_width((ui.available_width() - 10.).max(120.));
             body(ui);
         });
+}
+fn chat_log(ui: &mut Ui, id: &str, height: f32, body: impl FnOnce(&mut Ui)) {
+    if touch_panel(ui) {
+        ui.push_id(id, body);
+    } else {
+        ScrollArea::vertical()
+            .id_salt(id)
+            .stick_to_bottom(true)
+            .min_scrolled_height(height.min(150.))
+            .max_height(height)
+            .auto_shrink([false,false])
+            .show(ui, body);
+    }
 }
 pub(super) fn row(
     ui: &mut Ui,
@@ -79,10 +102,13 @@ pub(super) fn row(
             let width = ui.available_width();
             ui.set_width(width);
             ui.spacing_mut().item_spacing = vec2(8., 3.);
-            if width < right + 148. {
+            if touch_panel(ui) || width < right + 148. {
                 info(ui);
                 ui.add_space(5.);
-                ui.horizontal_wrapped(actions);
+                ui.horizontal_wrapped(|ui| {
+                    if touch_panel(ui) { ui.spacing_mut().item_spacing = vec2(8.,7.); }
+                    actions(ui);
+                });
             } else {
                 ui.horizontal(|ui| {
                     ui.allocate_ui_with_layout(
@@ -110,7 +136,7 @@ pub(super) fn station(d: &Value) -> Option<&Value> {
         .find(|st| st["id"] == d["docked_station_id"])
 }
 fn act(ui: &mut Ui, t: &str, color: Color32, w: f32, enabled: bool) -> bool {
-    sized_button(ui, t, "", color, w, enabled).clicked()
+    panel_button(ui, t, "", color, w, enabled).clicked()
 }
 pub(in crate::cockpit) fn money(n: i64) -> String {
     let mut result = String::new();
@@ -789,7 +815,7 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool, perk: f64
             if fuel
                 && st.is_none()
                 && now <= 0.
-                && button(
+                && panel_button(
                     ui,
                     &format!(
                         "{} · {}",
@@ -798,6 +824,8 @@ pub(super) fn refuel(ui: &mut Ui, s: &Simulation, d: &Value, en: bool, perk: f64
                     ),
                     "",
                     RED,
+                    0.,
+                    true,
                 )
                 .clicked()
             {
@@ -1235,13 +1263,7 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                 tr(en, "Sunucu bağlantısı bekleniyor.", "Waiting for server."),
             );
         }
-        ScrollArea::vertical()
-            .id_salt("galaxy_chat")
-            .stick_to_bottom(true)
-            .min_scrolled_height(150.)
-            .max_height(175.)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+        chat_log(ui,"galaxy_chat",175.,|ui| {
                 let cur_sys = d["system_id"].as_str().unwrap_or_default();
                 let local_matches = |lv: &Value| {
                     lv["system_id"].as_str().is_none_or(|sid| sid == cur_sys)
@@ -1387,6 +1409,7 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
             ui.horizontal_wrapped(|ui| {
                 ui.add(
                     TextEdit::singleline(&mut n.messages[2])
+                        .min_size(vec2(0.,if touch_panel(ui) { NAV_TOUCH } else { 0. }))
                         .char_limit(240)
                         .desired_width((ui.available_width() - 88.).max(100.))
                         .hint_text(tr(
@@ -1457,19 +1480,16 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                             } else {
                                 meta(ui, who);
                             }
-                        } else if v["in_sensor_range"] == true && ui.small_button(who).clicked() {
-                            n.target = who.into();
+                        } else if v["in_sensor_range"] == true {
+                            let selected = if touch_panel(ui) {
+                                panel_button(ui,who,"",CYAN,0.,true).clicked()
+                            } else { ui.small_button(who).clicked() };
+                            if selected { n.target = who.into(); }
                         }
                     }
                 });
             }
-            ScrollArea::vertical()
-                .id_salt(key)
-                .stick_to_bottom(true)
-                .min_scrolled_height(156.)
-                .max_height(156.)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+            chat_log(ui,key,156.,|ui| {
                     for v in rows(&n.data[key]) {
                         let sender = if port {
                             v["pilot_name"].as_str().unwrap_or_default().to_owned()
@@ -1484,14 +1504,28 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                         ui.label(v["text"].as_str().unwrap_or_default());
                     }
                 });
-            ui.add_enabled_ui(can,|ui|{ui.horizontal_wrapped(|ui|{
-if !port{ui.add(TextEdit::singleline(&mut n.target).desired_width(91.).hint_text(tr(en,"Hedef pilot","Pilot")));}
-ui.add(TextEdit::singleline(&mut n.messages[i]).char_limit(240).desired_width((ui.available_width()-116.).max(72.)).hint_text(tr(en,"Mesaj yaz…","Message…")));
-let msg=n.messages[i].trim();
-if act(ui,tr(en,"Gönder","Send"),if port{GOLD}else{CYAN},64.,!msg.is_empty()&&(port||!n.target.trim().is_empty())&&!n.sending()){
-command=Some(json!({"cmd":if port{"station"}else{"direct"},"text":msg,"target_pilot":n.target.trim()}));
-}
-});});
+            ui.add_enabled_ui(can, |ui| {
+                let touch = touch_panel(ui);
+                if touch && !port {
+                    ui.add(TextEdit::singleline(&mut n.target).desired_width(ui.available_width())
+                        .min_size(vec2(0.,NAV_TOUCH)).hint_text(tr(en,"Hedef pilot","Pilot")));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if !touch && !port {
+                        ui.add(TextEdit::singleline(&mut n.target).desired_width(91.)
+                            .hint_text(tr(en,"Hedef pilot","Pilot")));
+                    }
+                    ui.add(TextEdit::singleline(&mut n.messages[i]).char_limit(240)
+                        .desired_width((ui.available_width()-88.).max(72.))
+                        .min_size(vec2(0.,if touch { NAV_TOUCH } else { 0. }))
+                        .hint_text(tr(en,"Mesaj yaz…","Message…")));
+                    let msg=n.messages[i].trim();
+                    if act(ui,tr(en,"Gönder","Send"),if port{GOLD}else{CYAN},64.,
+                        !msg.is_empty()&&(port||!n.target.trim().is_empty())&&!n.sending()) {
+                        command = Some(json!({"cmd":if port{"station"}else{"direct"},"text":msg,"target_pilot":n.target.trim()}));
+                    }
+                });
+            });
         })
     });
     card(ui, |ui| {

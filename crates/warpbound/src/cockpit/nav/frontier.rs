@@ -126,11 +126,13 @@ fn status_banner(
                 ));
             }
             if show_link {
-                go_to_deliveries = controls::button(
+                go_to_deliveries = panel_button(
                     ui,
                     tr(en, "Şantiye Teslimatları", "Construction Deliveries"),
                     "",
                     GOLD,
+                    0.,
+                    true,
                 ).clicked();
             }
         });
@@ -206,7 +208,7 @@ pub(super) fn projects(
                             }
                             if net.online() {
                                 let label = format!("{} ({available} t)", tr(en, "Malzeme Teslim Et", "Deliver Materials"));
-                                if controls::sized_button(
+                                if panel_button(
                                     ui, &label, "", GOLD, 188., !net.frontier_busy() && available > 0,
                                 ).clicked() {
                                     command = Some(json!({"cmd":"contribute_station","project_id":id}));
@@ -217,7 +219,7 @@ pub(super) fn projects(
                                 &s.universe, &s.pilot.system_id, s.pilot.pos, &s.pilot.ship,
                                 s.pilot.fuel, &s.pilot.system_id, Some(id), None,
                             );
-                            if controls::sized_button(
+                            if panel_button(
                                 ui, tr(en, "Şantiyeye Uç", "Fly to Site"), "", GOLD, 122., preview.can_start,
                             ).clicked() {
                                 command = Some(json!({"cmd":"start_autopilot","system_id":s.pilot.system_id,"station_id":id}));
@@ -343,10 +345,11 @@ pub(super) fn name_planets(
                     },
                     |ui| {
                         ui.add_enabled(!waiting, TextEdit::singleline(input)
+                            .min_size(vec2(0.,if touch_panel(ui) { NAV_TOUCH } else { 0. }))
                             .char_limit(32)
                             .desired_width(152.)
                             .hint_text(tr(en, "Gezegen adı", "Planet name")));
-                        if controls::sized_button(
+                        if panel_button(
                             ui, tr(en, "Adı Kaydet", "Save Name"), "", GOLD, 112.,
                             !waiting && valid_planet_name(input),
                         ).clicked() {

@@ -150,7 +150,7 @@ pub(super) fn card(
                 ui.colored_label(GOLD, message);
             }
         }
-        if controls::sized_button(
+        if panel_button(
             ui,
             tr(en, "Otopilotu Başlat", "Start Autopilot"),
             "",

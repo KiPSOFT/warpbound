@@ -7,6 +7,31 @@ mod piracy;
 pub(super) mod services;
 use controls::EDGE;
 
+const NAV_TOUCH: f32 = 44.;
+
+fn tight_screen(screen: Rect) -> bool {
+    screen.width() < 720. || screen.height() < 480.
+}
+
+fn touch_panel(ui: &Ui) -> bool {
+    ui.spacing().interact_size.y >= NAV_TOUCH || tight_screen(ui.ctx().screen_rect())
+}
+
+pub(super) fn panel_button(ui: &mut Ui, label: &str, key: &str, tint: Color32,
+    width: f32, enabled: bool) -> Response {
+    if !touch_panel(ui) {
+        return controls::sized_button(ui, label, key, tint, width, enabled);
+    }
+    let bg = if tint == GOLD { Color32::from_rgb(59, 42, 27) }
+        else if tint == RED { Color32::from_rgb(67, 24, 36) }
+        else { Color32::from_rgb(13, 42, 53) };
+    ui.add_enabled(enabled, Button::new(RichText::new(label).size(13.).color(tint))
+        .fill(bg)
+        .stroke(Stroke::new(1_f32, tint.gamma_multiply(0.7)))
+        .min_size(vec2(width.max(NAV_TOUCH).min(ui.max_rect().width().max(NAV_TOUCH)), NAV_TOUCH))
+        .wrap_mode(TextWrapMode::Wrap))
+}
+
 #[derive(Clone, Copy)]
 enum NavIcon {
     Close,
@@ -17,9 +42,11 @@ enum NavIcon {
     Undock,
 }
 
-fn nav_icon_button(ui: &mut Ui, icon: NavIcon, tint: Color32, tip: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(34., 32.), Sense::click());
-    let hovered = resp.hovered();
+fn nav_icon_button(ui: &mut Ui, icon: NavIcon, tint: Color32, tip: &str, touch: bool) -> bool {
+    let size = if touch { Vec2::splat(NAV_TOUCH) } else { vec2(34.,32.) };
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button,true,tip));
+    let hovered = resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on();
     let bg = if hovered {
         tint.gamma_multiply(0.22)
     } else {
@@ -41,13 +68,12 @@ fn nav_icon_button(ui: &mut Ui, icon: NavIcon, tint: Color32, tip: &str) -> bool
             p.line_segment([c + vec2(d, -d), c + vec2(-d, d)], st);
         }
         NavIcon::Guide => {
-            p.text(
-                c,
-                Align2::CENTER_CENTER,
-                "?",
-                FontId::proportional(16.5),
-                tint,
-            );
+            let body = Rect::from_center_size(c, vec2(12.,14.));
+            p.rect_stroke(body, 2.2, st, StrokeKind::Inside);
+            p.vline(c.x - 2.3, (c.y - 5.)..=(c.y + 5.), st);
+            for dy in [-2.6, 0.7, 3.5] {
+                p.line_segment([c + vec2(0.3,dy),c + vec2(3.4,dy)],st);
+            }
         }
         NavIcon::Sound(on) => {
             let spk = vec![
@@ -110,6 +136,35 @@ fn nav_icon_button(ui: &mut Ui, icon: NavIcon, tint: Color32, tip: &str) -> bool
     }
     resp.on_hover_text(tip).clicked()
 }
+fn compact_tabs(ui: &mut Ui, current: &mut usize, en: bool) {
+    const LABELS: [(&str,&str);8] = [
+        ("Sistem", "System"), ("Yıldız", "Stars"), ("Görevler", "Missions"),
+        ("Ticaret", "Trade"), ("Tersane", "Shipyard"), ("Keşif", "Explore"),
+        ("İkmal", "Services"), ("İletişim", "Comms"),
+    ];
+    let gap = 4.;
+    let cols = if ui.available_width() >= 620. { 8 } else { 4 };
+    let width = ((ui.available_width() - (cols - 1) as f32 * gap) / cols as f32).floor();
+    for (row, labels) in LABELS.chunks(cols).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.spacing_mut().button_padding = vec2(1.,4.);
+            for (column, (tr_label,en_label)) in labels.iter().enumerate() {
+                let index = row * cols + column;
+                let selected = index == *current;
+                let button = Button::new(RichText::new(tr(en,tr_label,en_label)).strong()
+                    .size(12.).color(if selected { GOLD } else { WHITE }))
+                    .fill(if selected { Color32::from_rgb(64,42,16) } else { Color32::from_rgb(15,28,43) })
+                    .stroke(Stroke::new(1_f32,if selected { GOLD } else { EDGE }))
+                    .corner_radius(7.)
+                    .wrap_mode(TextWrapMode::Wrap);
+                let response = ui.add_sized([width,NAV_TOUCH],button);
+                if response.clicked() { *current = index; }
+            }
+        });
+    }
+}
+
 fn rows(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
@@ -134,12 +189,13 @@ impl Interface {
         let mut command = None;
         let mut close = false;
         let screen = ctx.screen_rect();
-        let narrow = screen.width() < 640.;
-        let margin_vec = if narrow { vec2(12., 16.) } else { vec2(48., 56.) };
-        // Consistent full-modal size across all tabs (matching classic Seyrüsefer modal layout)
+        let compact = self.touch_ui || tight_screen(screen);
+        // fixed_size is the inner rectangle. Leave space for the frame on both
+        // sides as well as a bezel, otherwise the modal clips on small phones.
+        let margin_vec = if compact { vec2(30., 26.) } else { vec2(48., 56.) };
         let size = (screen.size() - margin_vec)
             .min(vec2(1100., 760.))
-            .max(vec2(280., 220.));
+            .max(if compact { Vec2::ZERO } else { vec2(280.,220.) });
         ctx.layer_painter(LayerId::background()).rect_filled(
             screen,
             0.,
@@ -149,23 +205,32 @@ impl Interface {
         let at_site = frontier::docked_site(s).is_some();
         let window = egui::Window::new("Warpbound")
             .id("nav".into())
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .fixed_size(size)
+            .movable(!compact)
             .title_bar(false)
             .resizable(false)
             .frame(
                 Frame::window(&ctx.style())
                     .fill(Color32::from_rgba_unmultiplied(7, 12, 23, 250))
                     .corner_radius(14.)
-                    .inner_margin(if narrow {
-                        Margin::symmetric(10, 10)
+                    .inner_margin(if compact {
+                        Margin::symmetric(9, 8)
                     } else {
                         Margin::symmetric(22, 18)
                     })
                     .stroke(Stroke::new(1.2_f32, Color32::from_rgb(42, 68, 98))),
             );
+        let window = if compact {
+            window.fixed_pos(screen.min + vec2(5.,4.))
+        } else {
+            window.anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        };
         window.show(ctx, |ui| {
             ui.set_min_size(size);
+            if compact && !tight_screen(screen) {
+                // For a touch tablet even a roomy viewport still uses panel targets.
+                ui.spacing_mut().interact_size.y = NAV_TOUCH;
+            }
             let top = ui.cursor().top();
             let pill = |ui: &mut Ui, txt: String, col: Color32, bg: Color32| {
                 Frame::NONE
@@ -177,21 +242,18 @@ impl Interface {
                         ui.label(RichText::new(txt).size(11.5).strong().color(col));
                     });
             };
-            let mut actions = |ui: &mut Ui| {
+            let mut actions = |ui: &mut Ui, close: &mut bool| {
                 ui.spacing_mut().item_spacing.x = 6.;
-                if nav_icon_button(
-                    ui,
-                    NavIcon::Close,
-                    WHITE,
-                    tr(en, "Kokpite Dön (Esc)", "Back to Cockpit (Esc)"),
-                ) {
-                    close = true;
-                }
+                if (!compact || size.x >= 520.) && nav_icon_button(
+                    ui, NavIcon::Close, WHITE,
+                    tr(en, "Kokpite Dön (Esc)", "Back to Cockpit (Esc)"), compact,
+                ) { *close = true; }
                 if nav_icon_button(
                     ui,
                     NavIcon::Guide,
                     GOLD,
                     tr(en, "Nasıl Oynanır / Pilot El Kitabı", "How to Play / Pilot Handbook"),
+                    compact,
                 ) {
                     self.guide_open = true;
                 }
@@ -205,6 +267,7 @@ impl Interface {
                     NavIcon::Sound(!self.muted),
                     if self.muted { RED } else { CYAN },
                     sound_tip,
+                    compact,
                 ) {
                     self.muted = !self.muted;
                 }
@@ -218,6 +281,7 @@ impl Interface {
                     NavIcon::Music(!self.music_off),
                     if self.music_off { DIM } else { CYAN },
                     music_tip,
+                    compact,
                 ) {
                     self.music_off = !self.music_off;
                 }
@@ -239,6 +303,7 @@ impl Interface {
                     NavIcon::Voice(!self.tts_off),
                     if self.tts_off { DIM } else { CYAN },
                     tts_tip,
+                    compact,
                 ) {
                     self.tts_off = !self.tts_off;
                     storage::write(storage::TTS, Some(if self.tts_off { "0" } else { "1" }));
@@ -253,6 +318,7 @@ impl Interface {
                         NavIcon::Undock,
                         Color32::from_rgb(86, 224, 152),
                         tr(en, "İstasyondan Ayrıl", "Undock from Station"),
+                        compact,
                     )
                 {
                     command = Some(json!({"cmd":"undock"}));
@@ -262,26 +328,33 @@ impl Interface {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
-                            .size(18.5)
-                            .extra_letter_spacing(2.4)
+                            .size(if compact { 16. } else { 18.5 })
+                            .extra_letter_spacing(if compact { 0.8 } else { 2.4 })
                             .strong()
                             .color(WHITE),
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), &mut actions);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| actions(ui, &mut close));
                 });
+            } else if compact {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr(en,"SEYRÜSEFER","NAVIGATION"))
+                            .size(16.).strong().color(WHITE));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if nav_icon_button(ui, NavIcon::Close, WHITE,
+                                tr(en,"Kokpite Dön","Back to Cockpit"), true) { close = true; }
+                        });
+                    });
+                });
+                ui.horizontal_wrapped(|ui| actions(ui, &mut close));
             } else {
-                ui.label(
-                    RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
-                        .size(17.)
-                        .extra_letter_spacing(2.0)
-                        .strong()
-                        .color(WHITE),
-                );
+                ui.label(RichText::new(tr(en, "SEYRÜSEFER MERKEZİ", "NAVIGATION CENTER"))
+                    .size(17.).extra_letter_spacing(2.0).strong().color(WHITE));
                 ui.add_space(4.);
-                ui.horizontal_wrapped(&mut actions);
+                ui.horizontal_wrapped(|ui| actions(ui, &mut close));
             }
             ui.add_space(6.);
-            ui.horizontal_wrapped(|ui| {
+            if !compact { ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6., 6.);
                 pill(
                     ui,
@@ -343,8 +416,8 @@ impl Interface {
                     Color32::from_rgb(206, 172, 255),
                     Color32::from_rgb(38, 22, 62),
                 );
-            });
-            ui.add_space(10.);
+            }); }
+            ui.add_space(if compact { 5. } else { 10. });
             Frame::NONE
                 .fill(Color32::from_rgb(11, 18, 31))
                 .stroke(Stroke::new(1_f32, Color32::from_rgb(31, 51, 77)))
@@ -352,6 +425,10 @@ impl Interface {
                 .inner_margin(Margin::symmetric(8, 6))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    if compact {
+                        compact_tabs(ui, &mut self.tab, en);
+                        return;
+                    }
                     let render_tabs = |ui: &mut Ui| {
                         ui.spacing_mut().item_spacing = vec2(6., 6.);
                         ui.spacing_mut().button_padding = vec2(12., 7.);
@@ -422,9 +499,9 @@ impl Interface {
                     });
                 ui.add_space(6.);
             }
-            let height = (size.y - (ui.cursor().top() - top) - 4.).max(80.);
+            let height = (size.y - (ui.cursor().top() - top) - 4.).max(if compact { 26. } else { 80. });
             let kragor_campaign = self.net.data["kragor_campaign"].clone();
-            let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
+            let split = !compact && self.tab <= 1 && size.x >= 780. && height >= 300.;
             let stars = self.tab == 1;
             let mut list = |ui: &mut Ui| {
                 let scroll = ScrollArea::vertical()
@@ -432,8 +509,18 @@ impl Interface {
                     .auto_shrink([false, false])
                     .max_height(height);
                 scroll.show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 13.).max(150.));
+                    ui.set_width((ui.available_width() - if compact { 5. } else { 13. }).max(150.));
                     ui.spacing_mut().item_spacing = vec2(8., 8.);
+                    if compact {
+                        ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+                        let state = if at_site { tr(en,"Şantiyede","Construction site") }
+                            else if docked { tr(en,"Limanda","Docked") }
+                            else { tr(en,"Serbest uçuş","Free flight") };
+                        ui.label(RichText::new(format!("{} · {state} · {} {:.0}/{:.0}",
+                            d["system_name"].as_str().unwrap_or("—"),tr(en,"Yakıt","Fuel"),
+                            s.pilot.fuel,d["max_fuel"].as_f64().unwrap_or_default()))
+                            .color(DIM).size(12.));
+                    }
                     if frontier::docked_status(ui, s, &self.net, en, self.tab != 2) {
                         self.tab = 2;
                     }
@@ -514,7 +601,10 @@ fn tab_contents(
             let stars = tab == 1;
             let objects = chart_objects(d, sys, stars);
             if !split {
-                chart(ui, d, &net.data["kragor_campaign"], stars, vec2(ui.available_width(), 230.), en);
+                let h = if touch_panel(ui) && ui.ctx().screen_rect().height() < 480. {
+                    (ui.ctx().screen_rect().height() * 0.40).clamp(125.,190.)
+                } else { 230. };
+                chart(ui, d, &net.data["kragor_campaign"], stars, vec2(ui.available_width(), h), en);
             }
             services::card(ui, |ui| {
                 services::title(
@@ -571,7 +661,7 @@ fn tab_contents(
                         },
                         |ui| {
                             if !stars
-                                && controls::sized_button(
+                                && panel_button(
                                     ui,
                                     if selected {
                                         tr(en, "Seçili", "Selected")
@@ -627,7 +717,7 @@ fn tab_contents(
                                     tr(en, "yakıt", "fuel")
                                 )
                             };
-                            if controls::sized_button(
+                            if panel_button(
                                 ui,
                                 if stars {
                                     tr(en, "Warp Rotası", "Warp Route")
@@ -875,6 +965,68 @@ fn chart(ui: &mut Ui, d: &Value, campaign: &Value, stars: bool, size: Vec2, en: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_navigation_fits_phone_and_all_tabs_are_tappable() {
+        fn rectangles(shape: &egui::epaint::Shape, out: &mut Vec<(Color32,Rect)>) {
+            match shape {
+                Shape::Rect(r) => out.push((r.fill,r.rect)),
+                Shape::Vec(children) => {
+                    for child in children { rectangles(child,out); }
+                }
+                _ => {}
+            }
+        }
+        for size in [vec2(320.,568.),vec2(390.,844.),vec2(430.,740.),vec2(780.,360.)] {
+            let screen = Rect::from_min_size(Pos2::ZERO,size);
+            let ctx = Context::default();
+            let mut ui = Interface::new(&ctx);
+            ui.touch_ui = true;
+            ui.en = true;
+            ui.menu = true;
+            let mut s = Simulation::new();
+            s.pilot.docked_station_id = Some("merkez_limani".into());
+            ui.snapshot = serde_json::from_str(&s.state_json()).unwrap();
+            let time = std::cell::Cell::new(0.0);
+            let frame = |ui: &mut Interface, events: Vec<Event>| {
+                time.set(time.get() + 0.2);
+                ctx.run(
+                RawInput{screen_rect:Some(screen),time:Some(time.get()),events,..Default::default()},
+                |ctx| { ui.navigation(ctx, &s); },
+            )};
+            let _ = frame(&mut ui,vec![]);
+            let out = frame(&mut ui,vec![]);
+            let bounds = ctx.memory(|m| m.area_rect(Id::new("nav"))).unwrap();
+            assert!(screen.expand(0.5).contains_rect(bounds),"{size:?}: bounds {bounds:?}");
+            let mut shapes = Vec::new();
+            for shape in &out.shapes { rectangles(&shape.shape,&mut shapes); }
+            let mut tabs: Vec<_> = shapes.iter().filter_map(|(col,r)|
+                (*col == Color32::from_rgb(15,28,43) || *col == Color32::from_rgb(64,42,16)).then_some(*r)).collect();
+            assert_eq!(tabs.len(),8,"{size:?}: {tabs:?}");
+            assert!(tabs.iter().all(|r| r.width() >= 44. && r.height() >= 44.
+                && screen.expand(0.5).contains_rect(*r)),"{size:?}: {tabs:?}");
+            tabs.sort_by(|a,b| a.top().total_cmp(&b.top()).then_with(||a.left().total_cmp(&b.left())));
+            let pos = tabs[6].center();
+            let _ = frame(&mut ui,vec![Event::PointerMoved(pos)]);
+            let _ = frame(&mut ui,vec![Event::PointerButton {
+                pos,button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE
+            }]);
+            let _ = frame(&mut ui,vec![Event::PointerButton{
+                pos,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE
+            }]);
+            assert_eq!(ui.tab,6,"{size:?}: touch did not activate Services");
+            for tab in 1..8 {
+                ui.tab = tab;
+                let _ = frame(&mut ui,vec![]);
+                let bounds = ctx.memory(|m| m.area_rect(Id::new("nav"))).unwrap();
+                assert!(screen.expand(0.5).contains_rect(bounds),"{size:?}, tab {tab}: modal clipped {bounds:?}");
+            }
+            let icons = shapes.iter().filter_map(|(c,r)|(*c == Color32::from_rgb(14,24,38)).then_some(*r));
+            assert_eq!(icons.filter(|r| screen.contains_rect(*r) && r.size() == vec2(44.,44.)).count(),6,
+                "{size:?}: close, guide, sound, music, voice and undock should be in bounds");
+        }
+    }
+
 
     #[test]
     fn missions_tab_scopes_offers_to_origin_and_keeps_site_deliveries_separate() {
