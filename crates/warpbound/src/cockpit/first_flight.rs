@@ -131,10 +131,7 @@ impl Checklist {
                 .map(|v| Progress::from_json(&v))
                 .or(guest_progress);
             self.key = Some(key.clone());
-            self.collapsed = self
-                .progress
-                .as_ref()
-                .is_some_and(|p| p.steps().iter().all(|&v| v));
+            self.collapsed = false;
         }
         let had = self.progress.clone();
         if self.progress.is_none() && s.pilot.active_missions.iter().any(|m| m.id == STARTER) {
@@ -173,6 +170,9 @@ impl Checklist {
         };
         let steps = progress.steps();
         let done = steps.iter().filter(|&&v| v).count();
+        if done == steps.len() {
+            return;
+        }
         let width = (ctx.screen_rect().width() * 0.42).clamp(152., 222.);
         let success = Color32::from_rgb(104, 227, 167);
         Area::new("first-flight-checklist".into())
@@ -243,12 +243,6 @@ impl Checklist {
                             }
                         });
                     }
-                    if done == steps.len() {
-                        ui.colored_label(
-                            success,
-                            tr(en, "İlk uçuş tamamlandı", "First flight complete"),
-                        );
-                    }
                 });
             });
     }
@@ -259,7 +253,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checklist_is_visible_in_cockpit_and_renders_completed_count() {
+    fn checklist_is_visible_until_the_final_step_then_hidden_even_after_reload() {
         fn collect(shape: &egui::epaint::Shape, labels: &mut String) {
             match shape {
                 egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| collect(s, labels)),
@@ -296,6 +290,33 @@ mod tests {
                 labels.contains(&format!("{expected}  1/5")) && labels.contains(last),
                 "{labels}"
             );
+
+            let progress = hud.progress.as_mut().unwrap();
+            progress.target = Some("kusak_rafinerisi".into());
+            progress.warped = true;
+            progress.docked = true;
+
+            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
+            labels.clear();
+            for clip in output.shapes {
+                collect(&clip.shape, &mut labels);
+            }
+            assert!(labels.contains(&format!("{expected}  4/5")) && labels.contains(last));
+
+            hud.progress.as_mut().unwrap().refueled = true;
+            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
+            assert!(
+                output.shapes.is_empty(),
+                "completed checklist still visible"
+            );
+
+            let saved = hud.progress.unwrap().json();
+            let mut reopened = Checklist {
+                progress: Some(Progress::from_json(&saved)),
+                ..Default::default()
+            };
+            let output = Context::default().run(input(), |ctx| reopened.draw(ctx, en, 148.));
+            assert!(output.shapes.is_empty(), "completed checklist reappeared");
         }
     }
 
