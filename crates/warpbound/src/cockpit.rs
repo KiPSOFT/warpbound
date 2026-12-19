@@ -1054,7 +1054,7 @@ impl Interface {
                                     if rect.width() < 880. { 5. } else { 9. };
                                 ui.spacing_mut().item_spacing.x = 5.;
                                 if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
-                                    account::board();
+                                    account::board(en);
                                 }
                                 if rect.width() > 980.
                                     && button(ui, "GitHub", "", DIM).clicked()

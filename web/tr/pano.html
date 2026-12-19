@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Warpbound | Galaktik Pano ve Pilot Kılavuzu</title>
+  <meta name="description" content="Warpbound Galaktik Pano’da Universea olaylarını, Kragor istihbaratını ve istasyon inşaatlarını takip et. Pilot sıralamasını ve uçuş kılavuzunu aç." />
+  <link rel="canonical" href="https://warpbound.online/tr/pano" />
+  <link rel="alternate" hreflang="en" href="https://warpbound.online/pano" />
+  <link rel="alternate" hreflang="tr" href="https://warpbound.online/tr/pano" />
+  <link rel="alternate" hreflang="x-default" href="https://warpbound.online/pano" />
+  <link rel="icon" type="image/png" href="/assets/ship-kesif.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Warpbound" />
+  <meta property="og:locale" content="tr_TR" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:url" content="https://warpbound.online/tr/pano" />
+  <meta property="og:title" content="Warpbound | Galaktik Pano ve Pilot Kılavuzu" />
+  <meta property="og:description" content="Warpbound Galaktik Pano’da Universea olaylarını, Kragor istihbaratını ve istasyon inşaatlarını takip et. Pilot sıralamasını ve uçuş kılavuzunu aç." />
+  <meta property="og:image" content="https://warpbound.online/assets/station-hangar.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Warpbound | Galaktik Pano ve Pilot Kılavuzu" />
+  <meta name="twitter:description" content="Warpbound Galaktik Pano’da Universea olaylarını, Kragor istihbaratını ve istasyon inşaatlarını takip et. Pilot sıralamasını ve uçuş kılavuzunu aç." />
+  <meta name="twitter:image" content="https://warpbound.online/assets/station-hangar.jpg" />
+  <link rel="stylesheet" href="/pano.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1 id="pano-title">🚀 WARPBOUND PANO</h1>
+      <span id="pano-version" class="badge">v0.2.1</span>
+      <span id="pano-sub">Galaktik Duyurular · Liderlik Tablosu · Pilot Kılavuzu</span>
+    </div>
+    <div class="header-actions">
+      <a href="https://github.com/KiPSOFT/warpbound" target="_blank" rel="noopener" id="btn-github" class="btn">GitHub</a>
+      <a href="https://github.com/KiPSOFT/warpbound/releases/latest" target="_blank" rel="noopener" id="btn-download" class="btn">⬇ İndir</a>
+      <a href="/pano" id="btn-lang" lang="en" hreflang="en" class="btn">🌐 English</a>
+      <button id="btn-refresh" class="btn">↻ Yenile</button>
+      <a href="/tr/" id="btn-back" class="btn btn-primary">🎮 Oyuna Dön</a>
+    </div>
+  </header>
+
+  <main class="container">
+    <p class="board-intro">Galaktik Pano’da Universea duyurularını, Kragor istihbaratını ve istasyon inşaatlarını takip et. Pilot sıralamasına ve uçuş kılavuzuna buradan ulaş.</p>
+    <section class="stats-strip">
+      <div class="stat-card"><div class="lbl" id="lbl-pilots">Kayıtlı Pilot</div><div class="val" id="st-pilots">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-online">Şu An Çevrimiçi</div><div class="val green" id="st-online">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-systems">Açık Sistemler</div><div class="val amber" id="st-systems">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-missions">Tamamlanan Görev</div><div class="val" id="st-missions">—</div></div>
+      <div class="stat-card"><div class="lbl" id="lbl-discoveries">Galaktik Keşif</div><div class="val" id="st-discoveries">—</div></div>
+    </section>
+
+    <section class="card next-flight" aria-labelledby="next-flight-title">
+      <h2 id="next-flight-title">Sıradaki Uçuş</h2>
+      <div id="next-flight-body" aria-live="polite">Aktif şantiyeler kontrol ediliyor…</div>
+    </section>
+
+    <section class="card next-flight" aria-labelledby="kragor-intel-title" id="kragor-intel" hidden>
+      <h2 id="kragor-intel-title">Kragor İstihbaratı</h2>
+      <div id="kragor-intel-body"></div>
+    </section>
+
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="announcements" id="tab-btn-announcements">📢 Duyurular &amp; Universea Bülteni</button>
+      <button class="tab-btn" data-tab="leaderboard" id="tab-btn-leaderboard">🏆 Liderlik Tablosu</button>
+      <button class="tab-btn" data-tab="guide" id="tab-btn-guide">📖 Nasıl Oynanır?</button>
+    </nav>
+
+    <!-- TAB 1: DUYURULAR -->
+    <section id="tab-announcements" class="tab-panel active">
+      <div id="active-event-box" class="event-banner hidden">
+        <div class="tag" id="lbl-active-event">⚡ AKTİF GALAKTİK OLAY</div>
+        <h3 id="active-event-title"></h3>
+        <p id="active-event-summary"></p>
+      </div>
+
+      <div class="filter-bar">
+        <button class="filter-chip active" data-filter="all" id="flt-all">Tümü</button>
+        <button class="filter-chip" data-filter="universea" id="flt-universea">🌌 Universea Bülteni &amp; Olaylar</button>
+        <button class="filter-chip" data-filter="discovery" id="flt-discovery">🔭 Keşifler &amp; Yeni Sistemler</button>
+        <button class="filter-chip" data-filter="system" id="flt-system">⚙️ Sistem Duyuruları</button>
+      </div>
+
+      <div id="announcements-list">
+        <div class="muted">Duyurular yükleniyor...</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LİDERLİK TABLOSU -->
+    <section id="tab-leaderboard" class="tab-panel">
+      <div class="filter-bar">
+        <button class="filter-chip active" data-lb="by_credits" id="lb-btn-credits">💰 En Zengin Pilotlar (GPL)</button>
+        <button class="filter-chip" data-lb="by_missions" id="lb-btn-missions">📦 Görev Şampiyonları</button>
+        <button class="filter-chip" data-lb="by_discoveries" id="lb-btn-discoveries">🔭 İlk Kaşifler</button>
+        <button class="filter-chip" data-lb="by_bounties" id="lb-btn-bounties">⚔️ Kragor Avcıları</button>
+      </div>
+
+      <div class="card">
+        <h2 id="lb-title">💰 En Zengin Pilotlar (Latinum — GPL)</h2>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead id="lb-head"></thead>
+            <tbody id="lb-body">
+              <tr><td colspan="5" class="muted">Yükleniyor...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 id="station-projects-title">🏗️ İstasyon İnşaatları &amp; Kurucu Ortaklar</h2>
+        <div id="station-projects-list" class="muted">Yükleniyor...</div>
+      </div>
+
+      <div class="card">
+        <h2 id="dyn-sys-title">🪐 Keşfedilen Yeni Yıldız Sistemleri (Universea Tarihi)</h2>
+        <div id="dyn-systems-list" class="muted">Yükleniyor...</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: NASIL OYNANIR? -->
+    <section id="tab-guide" class="tab-panel">
+      <div id="guide-grid" class="guide-grid"></div>
+    </section>
+  </main>
+
+  <script src="/pano.js"></script>
+</body>
+</html>

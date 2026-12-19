@@ -1,65 +1,62 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Warpbound | Çok Oyunculu 3D Uzay Simülasyonu</title>
-  <meta name="description" content="Rust ve WebGPU ile çalışan çok oyunculu 3D uzay simülasyonu. Kokpitten uzay gemini yönet, asteroitlerden maden çıkar, istasyonlarda ticaret yap ve Universea yapay zekâsıyla yaşayan galakside yeni yıldız sistemleri keşfet." />
+  <title>Warpbound | Multiplayer 3D Space Flight Simulator</title>
+  <meta name="description" content="Play Warpbound in your browser, a multiplayer 3D space flight simulator. Mine asteroids, trade at orbital stations, and explore a shared galaxy." />
   <meta name="robots" content="index, follow" />
   <meta name="theme-color" content="#050912" />
   <link rel="canonical" href="https://warpbound.online/" />
+  <link rel="alternate" hreflang="en" href="https://warpbound.online/" />
+  <link rel="alternate" hreflang="tr" href="https://warpbound.online/tr/" />
+  <link rel="alternate" hreflang="x-default" href="https://warpbound.online/" />
   <link rel="icon" type="image/png" href="/assets/ship-kesif.png" />
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Warpbound" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="tr_TR" />
   <meta property="og:url" content="https://warpbound.online/" />
-  <meta property="og:title" content="Warpbound | Çok Oyunculu 3D Uzay Simülasyonu" />
-  <meta property="og:description" content="Rust ve WebGPU ile çalışan çok oyunculu 3D uzay simülasyonu. Asteroit madenciliği, ticaret, Kragor çatışmaları ve Universea AI ile canlı galaksi keşfi." />
+  <meta property="og:title" content="Warpbound | Multiplayer 3D Space Flight Simulator" />
+  <meta property="og:description" content="Play Warpbound in your browser, a multiplayer 3D space flight simulator. Mine asteroids, trade at orbital stations, and explore a shared galaxy." />
   <meta property="og:image" content="https://warpbound.online/assets/station-hangar.jpg" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Warpbound | Çok Oyunculu 3D Uzay Simülasyonu" />
-  <meta name="twitter:description" content="Rust + WebGPU çok oyunculu 3D uzay simülasyonu — tarayıcıda ve macOS, Windows, Linux masaüstünde oyna." />
+  <meta name="twitter:title" content="Warpbound | Multiplayer 3D Space Flight Simulator" />
+  <meta name="twitter:description" content="Play Warpbound in your browser, a multiplayer 3D space flight simulator. Mine asteroids, trade at orbital stations, and explore a shared galaxy." />
   <meta name="twitter:image" content="https://warpbound.online/assets/station-hangar.jpg" />
   <script type="application/ld+json">{
   "@context": "https://schema.org",
   "@type": "VideoGame",
   "name": "Warpbound",
   "url": "https://warpbound.online/",
-  "description": "Rust ve WebGPU ile çalışan çok oyunculu 3D uzay simülasyonu. Kokpitten uzay gemini yönet, asteroitlerden maden çıkar, ticaret yap ve Universea AI ile yaşayan galaksiyi keşfet.",
+  "description": "Play Warpbound in your browser, a multiplayer 3D space flight simulator. Mine asteroids, trade at orbital stations, and explore a shared galaxy.",
   "genre": ["Space flight simulator", "Sci-fi", "Multiplayer"],
-  "inLanguage": ["tr", "en"],
+  "inLanguage": ["en", "tr"],
   "gamePlatform": ["Web browser (WebGPU)", "macOS", "Windows", "Linux"],
   "playMode": ["SinglePlayer", "MultiPlayer"],
   "sameAs": "https://github.com/KiPSOFT/warpbound"
 }</script>
-  <style>
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden; overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; background: #050912; color: #9de6e0; font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-    canvas#game { display: block; width: 100vw; height: 100vh; height: 100dvh; outline: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
-    #warpbound-mobile-input { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; font-size: 16px; border: 0; padding: 0; }
-    #loading { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; padding: 2rem; background: radial-gradient(circle at center, #0c172b 0%, #050912 70%); gap: 12px; }
-    #loading a { color: #f2a649; text-decoration: none; font-weight: 600; }
-    #loading a:hover { text-decoration: underline; }
-    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
-  </style>
+  <link rel="stylesheet" href="/game.css" />
 </head>
 <body>
   <canvas id="game" tabindex="0"></canvas>
-  <input id="warpbound-mobile-input" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
-  <div id="loading">Warpbound yükleniyor…</div>
-  <main class="sr-only">
-    <h1>Warpbound — Çok Oyunculu 3D Uzay Simülasyonu</h1>
-    <p>Rust ve wgpu/WebGPU ile geliştirilmiş çok oyunculu 3D uzay uçuş, madencilik, ticaret, çatışma ve galaksi keşfi oyunu. Tarayıcıda doğrudan oynayın veya macOS, Windows ve Linux masaüstü sürümlerini indirin.</p>
-    <nav>
-      <a href="/pano.html">Galaktik Pano ve Liderlik Tablosu</a>
-      <a href="https://github.com/KiPSOFT/warpbound">GitHub Deposu</a>
-      <a href="/llms.txt">LLMs.txt</a>
+  <input id="warpbound-mobile-input" aria-label="Game keyboard input" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+  <main id="loading">
+    <h1>Warpbound — Multiplayer 3D Space Flight Simulator</h1>
+    <p>Fly from the cockpit, mine asteroids, trade at orbital stations, and battle Kragor raiders in a shared galaxy shaped by Universea. Play in your browser or download the desktop game for macOS, Windows, and Linux.</p>
+    <p role="status">Loading Warpbound…</p>
+    <nav aria-label="Site links">
+      <a href="/pano">Galactic Board and Leaderboard</a>
+      <a href="https://github.com/KiPSOFT/warpbound/releases" >Desktop downloads</a>
+      <a href="/tr/" lang="tr" hreflang="tr">Türkçe</a>
     </nav>
   </main>
   <noscript>
-    <div style="padding:2rem;color:#e2ecf8;text-align:center;">
-      Warpbound WebGPU ve WebAssembly gerektirir. Lütfen JavaScript'i etkinleştirin veya <a href="https://github.com/KiPSOFT/warpbound/releases" style="color:#f2a649;">masaüstü sürümünü</a> indirin.
+    <div class="no-js">
+      Enable JavaScript to play Warpbound in a browser, or <a href="https://github.com/KiPSOFT/warpbound/releases" style="color:#f2a649;">download the desktop game</a>.
     </div>
   </noscript>
-  <script type="module" src="./piper-tts.js"></script>
-  <script type="module" src="./boot.js"></script>
+  <script type="module" src="/piper-tts.js"></script>
+  <script type="module" src="/boot.js"></script>
 </body>
 </html>

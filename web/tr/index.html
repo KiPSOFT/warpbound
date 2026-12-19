@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Warpbound | Çok Oyunculu 3D Uzay Simülasyonu</title>
+  <meta name="description" content="Warpbound’u tarayıcıda oyna: çok oyunculu 3D uzay simülasyonunda asteroid madenciliği yap, istasyonlarda ticaret et ve yeni yıldız sistemleri keşfet." />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#050912" />
+  <link rel="canonical" href="https://warpbound.online/tr/" />
+  <link rel="alternate" hreflang="en" href="https://warpbound.online/" />
+  <link rel="alternate" hreflang="tr" href="https://warpbound.online/tr/" />
+  <link rel="alternate" hreflang="x-default" href="https://warpbound.online/" />
+  <link rel="icon" type="image/png" href="/assets/ship-kesif.png" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Warpbound" />
+  <meta property="og:locale" content="tr_TR" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:url" content="https://warpbound.online/tr/" />
+  <meta property="og:title" content="Warpbound | Çok Oyunculu 3D Uzay Simülasyonu" />
+  <meta property="og:description" content="Warpbound’u tarayıcıda oyna: çok oyunculu 3D uzay simülasyonunda asteroid madenciliği yap, istasyonlarda ticaret et ve yeni yıldız sistemleri keşfet." />
+  <meta property="og:image" content="https://warpbound.online/assets/station-hangar.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Warpbound | Çok Oyunculu 3D Uzay Simülasyonu" />
+  <meta name="twitter:description" content="Warpbound’u tarayıcıda oyna: çok oyunculu 3D uzay simülasyonunda asteroid madenciliği yap, istasyonlarda ticaret et ve yeni yıldız sistemleri keşfet." />
+  <meta name="twitter:image" content="https://warpbound.online/assets/station-hangar.jpg" />
+  <script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "VideoGame",
+  "name": "Warpbound",
+  "url": "https://warpbound.online/tr/",
+  "description": "Warpbound’u tarayıcıda oyna: çok oyunculu 3D uzay simülasyonunda asteroid madenciliği yap, istasyonlarda ticaret et ve yeni yıldız sistemleri keşfet.",
+  "genre": ["Space flight simulator", "Sci-fi", "Multiplayer"],
+  "inLanguage": ["en", "tr"],
+  "gamePlatform": ["Web browser (WebGPU)", "macOS", "Windows", "Linux"],
+  "playMode": ["SinglePlayer", "MultiPlayer"],
+  "sameAs": "https://github.com/KiPSOFT/warpbound"
+}</script>
+  <link rel="stylesheet" href="/game.css" />
+</head>
+<body>
+  <canvas id="game" tabindex="0"></canvas>
+  <input id="warpbound-mobile-input" aria-label="Oyun klavye girişi" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+  <main id="loading">
+    <h1>Warpbound — Çok Oyunculu 3D Uzay Simülasyonu</h1>
+    <p>Rust ve wgpu/WebGPU ile geliştirilmiş çok oyunculu 3D uzay uçuş, madencilik, ticaret, çatışma ve galaksi keşfi oyunu. Tarayıcıda doğrudan oynayın veya macOS, Windows ve Linux masaüstü sürümlerini indirin.</p>
+    <p role="status">Warpbound yükleniyor…</p>
+    <nav aria-label="Site bağlantıları">
+      <a href="/tr/pano">Galaktik Pano ve Liderlik Tablosu</a>
+      <a href="https://github.com/KiPSOFT/warpbound/releases">Masaüstü sürümleri</a>
+      <a href="/?lang=en" lang="en" hreflang="en">English</a>
+    </nav>
+  </main>
+  <noscript>
+    <div class="no-js">
+      Warpbound WebGPU ve WebAssembly gerektirir. Lütfen JavaScript'i etkinleştirin veya <a href="https://github.com/KiPSOFT/warpbound/releases" style="color:#f2a649;">masaüstü sürümünü</a> indirin.
+    </div>
+  </noscript>
+  <script type="module" src="/piper-tts.js"></script>
+  <script type="module" src="/boot.js"></script>
+</body>
+</html>
