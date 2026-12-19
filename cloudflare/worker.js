@@ -12,6 +12,8 @@ import {
 } from "./universea.js";
 import { CREATE_STATION_DEMAND_TABLE, recordStationServiceSignal } from "./station-demand.js";
 
+import { ensurePilotRankSchema, pilotRank, rankColumns } from "./pilot-rank.js";
+
 const APP_VERSION = "0.2.1";
 const PRESENCE_TTL_SEC = 180;
 
@@ -30,16 +32,6 @@ const SHIPS = {
   atlas: { id: "atlas", name: "Atlas A-9 (Ağır Nakliye)", price: 21000, base_cargo: 96, cargo_per_level: 28, base_fuel: 185, base_hull: 245, base_warp: 10.5, max_speed: 275, sensor_range: 15000, burn: 5.2 },
   kesif: { id: "kesif", name: "Ufuk K-7 (Keşif Gemisi)", price: 36000, base_cargo: 24, cargo_per_level: 8, base_fuel: 220, base_hull: 150, base_warp: 20.0, max_speed: 470, sensor_range: 22000, burn: 2.5 },
 };
-
-function computePilotRank(credits, completedCount = 0, scannedCount = 0) {
-  const cr = Number(credits) || 0;
-  if (cr >= 50000 || scannedCount >= 28) return { title: "Galaktik Amiral", title_en: "Galactic Admiral", icon: "👑" };
-  if (cr >= 25000 || scannedCount >= 18) return { title: "Yıldız Komutanı", title_en: "Star Commander", icon: "⭐" };
-  if (cr >= 12000 || scannedCount >= 10) return { title: "Sınır Kaşifi", title_en: "Frontier Explorer", icon: "🧭" };
-  if (cr >= 5000 || completedCount >= 5) return { title: "Kervan Kaptanı", title_en: "Caravan Captain", icon: "🚢" };
-  if (cr >= 2000 || completedCount >= 2) return { title: "Uzay Kuryesi", title_en: "Space Courier", icon: "⚡" };
-  return { title: "Acemi Pilot", title_en: "Rookie Pilot", icon: "🚀" };
-}
 
 const DEFAULT_MISSIONS = [
   { id: "cf_m1", title: "Yörünge Pazarı — Acil Gıda Erzakı Kuryesi", kind: "kurye", origin_station_id: "merkez_limani", target_station_id: "yorunge_pazari", target_system_id: "merkez", target_station_name: "Yörünge Pazarı", commodity_id: "gida", amount: 5, reward: 620, time_remaining: 900, cargo_provided: 1 },
@@ -463,6 +455,7 @@ async function ensureSeedData(db) {
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_delivery_receipts_pilot_seq
   ON station_delivery_receipts(pilot_name, seq DESC)`),
     ]);
+    await ensurePilotRankSchema(db);
     schemaEnsured = true;
   }
   const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();
@@ -657,13 +650,15 @@ async function savePilot(db, p, create = false) {
   const hullVal = typeof p.hull === "number" && Number.isFinite(p.hull) ? Math.max(0, Math.min(maxHull, p.hull)) : maxHull;
   // A gameplay request that read the pilot before a construction delivery committed
   // may not write an old cargo balance (or credit total) over that delivery.
+  // Record both the new and pre-purchase balances atomically with the save.
   const stmt = db.prepare(
     `INSERT ${create ? "" : "OR REPLACE"} INTO pilots (
       pilot_name, email, pass_hash, token, system_id, pos_x, pos_y, pos_z,
       credits, fuel, hull, ship_id, cargo_level, fuel_level, warp_level, weapon_level,
       docked_station_id, cargo_json, active_missions_json, autopilot_json,
-      exploration_json, last_notice, last_seen_unix
-    ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23
+      exploration_json, last_notice, last_seen_unix, peak_credits
+    ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,
+      MAX(?9, COALESCE((SELECT MAX(credits, peak_credits) FROM pilots WHERE pilot_name = ?1),0))
     ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24`}`
   );
   const params = [
@@ -749,11 +744,11 @@ async function buildSyncPayload(db, p, forcePose = false) {
   const myPos = [p.pos_x, p.pos_y, p.pos_z];
 
   // Board missions, completed missions, global notices, markets, remote players, chats, credits leaderboard
-  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, galChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes, pendingSysRes] = await Promise.all([
+  const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, galChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes, pendingSysRes, myRankRow] = await Promise.all([
     db.prepare("SELECT * FROM board_missions LIMIT 20").all(),
     db.prepare("SELECT * FROM completed_missions ORDER BY id DESC LIMIT 30").all(),
     db.prepare("SELECT * FROM global_notices ORDER BY id DESC LIMIT 10").all(),
-    db.prepare("SELECT pilot_name, ship_id, system_id, pos_x, pos_y, pos_z, docked_station_id, last_seen_unix, autopilot_json FROM pilots WHERE pilot_name != ?1 AND (system_id = ?2 OR autopilot_json IS NOT NULL)").bind(p.pilot_name, p.system_id).all(),
+    db.prepare(`SELECT p.pilot_name, p.ship_id, p.system_id, p.pos_x, p.pos_y, p.pos_z, p.docked_station_id, p.last_seen_unix, p.autopilot_json, ${rankColumns} FROM pilots p WHERE p.pilot_name != ?1 AND (p.system_id = ?2 OR p.autopilot_json IS NOT NULL)`).bind(p.pilot_name, p.system_id).all(),
     db.prepare("SELECT * FROM guests WHERE system_id = ?1 AND last_seen_unix >= ?2").bind(p.system_id, now - PRESENCE_TTL_SEC).all(),
     p.docked_station_id
       ? db.prepare("SELECT id, pilot_name, ship_name, text, ts_unix as ts FROM station_chat WHERE station_id = ?1 ORDER BY id DESC LIMIT 30").bind(p.docked_station_id).all()
@@ -764,8 +759,9 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
     loadDynamicUniverse(db, BASE_WORLD),
     getUniverseaConfig(db),
-    db.prepare("SELECT pilot_name, credits, ship_id, system_id, last_seen_unix, exploration_json FROM pilots ORDER BY credits DESC LIMIT 15").all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT p.pilot_name, p.ship_id, p.system_id, p.last_seen_unix, ${rankColumns} FROM pilots p ORDER BY p.credits DESC LIMIT 15`).all().catch(() => ({ results: [] })),
     db.prepare("SELECT id, title, summary, created_unix FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' ORDER BY created_unix DESC LIMIT 5").all().catch(() => ({ results: [] })),
+    db.prepare(`SELECT ${rankColumns} FROM pilots p WHERE p.pilot_name = ?1`).bind(p.pilot_name).first(),
   ]);
 
   let market = null;
@@ -790,8 +786,10 @@ async function buildSyncPayload(db, p, forcePose = false) {
 
   const remotePlayers = [];
   const dockedPilots = [];
+  const myRank = pilotRank(myRankRow || p, true);
   if (p.docked_station_id) {
-    dockedPilots.push({ pilot_name: p.pilot_name, ship_name: caps.spec.name });
+    const { icon, title, title_en } = myRank;
+    dockedPilots.push({ pilot_name: p.pilot_name, ship_name: caps.spec.name, rank: { icon, title, title_en } });
   }
   for (const op of otherPilotsRes.results || []) {
     const active = now - (op.last_seen_unix || 0) <= PRESENCE_TTL_SEC || Boolean(op.autopilot_json);
@@ -799,7 +797,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     if (proj.system_id !== p.system_id) continue;
     const sp = SHIPS[op.ship_id] || SHIPS.mekik;
     if (p.docked_station_id && proj.docked_station_id === p.docked_station_id) {
-      dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name });
+      dockedPilots.push({ pilot_name: op.pilot_name, ship_name: sp.name, rank: pilotRank(op) });
     }
     if (!active) continue;
     const d = dist3(myPos, proj.pos);
@@ -843,10 +841,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
 
   const maxHull = caps.spec.base_hull || 100;
   const curHull = typeof p.hull === "number" && Number.isFinite(p.hull) ? Math.max(0, Math.min(maxHull, p.hull)) : maxHull;
-  const myRank = computePilotRank(p.credits, 0, Array.isArray(exp.scanned_bodies) ? exp.scanned_bodies.length : 0);
   const creditsLeaderboard = (topRichRes.results || []).map((row) => {
-    const rexp = parseJsonSafe(row.exploration_json, {});
-    const scannedCnt = Array.isArray(rexp.scanned_bodies) ? rexp.scanned_bodies.length : 0;
     const sp = SHIPS[row.ship_id] || SHIPS.mekik;
     return {
       pilot_name: row.pilot_name,
@@ -855,7 +850,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
       ship_name: sp.name,
       system_id: row.system_id,
       online: now - (row.last_seen_unix || 0) <= PRESENCE_TTL_SEC,
-      rank: computePilotRank(row.credits, 0, scannedCnt),
+      rank: pilotRank(row),
     };
   });
 

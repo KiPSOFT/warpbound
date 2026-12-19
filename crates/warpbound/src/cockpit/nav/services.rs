@@ -1447,7 +1447,11 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                             .or_else(|| v.as_str())
                             .unwrap_or_default();
                         if port {
-                            meta(ui, who);
+                            if let Some((icon, rank)) = account::localized_badge(&v["rank"], en) {
+                                ui.label(RichText::new(format!("{icon} {who} · {rank}")).strong().color(GOLD));
+                            } else {
+                                meta(ui, who);
+                            }
                         } else if v["in_sensor_range"] == true && ui.small_button(who).clicked() {
                             n.target = who.into();
                         }

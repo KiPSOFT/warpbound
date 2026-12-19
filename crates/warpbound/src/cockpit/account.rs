@@ -35,33 +35,65 @@ pub fn board() {
     open_url(&format!("{}/pano.html", network::server()));
 }
 
+pub(super) fn localized_badge(rank: &Value, en: bool) -> Option<(&str, &str)> {
+    let icon = rank["icon"].as_str()?;
+    let title_tr = rank["title"].as_str()?;
+    let title = if en {
+        rank["title_en"].as_str().filter(|v| !v.is_empty()).unwrap_or(title_tr)
+    } else {
+        title_tr
+    };
+    Some((icon, title))
+}
+
 pub fn rank_badge(s: &Simulation, net: &network::Network, en: bool) -> (String, String) {
-    let srv = &net.data["pilot"]["rank"];
-    if let (Some(icon), Some(title_tr)) = (srv["icon"].as_str(), srv["title"].as_str()) {
-        let title = if en {
-            srv["title_en"].as_str().filter(|v| !v.is_empty()).unwrap_or(title_tr)
-        } else {
-            title_tr
-        };
-        return (icon.to_string(), title.to_string());
+    if let Some((icon, title)) = localized_badge(&net.data["pilot"]["rank"], en) {
+        return (icon.into(), title.into());
     }
-    let cr = s.pilot.credits;
+    // Guest ranks use permanent accomplishments rather than spendable GPL.
     let scanned = s.pilot.exploration.scanned_bodies.len();
     let completed = s.completed_missions.len();
-    let (icon, tr_t, en_t) = if cr >= 50000 || scanned >= 28 {
+    let (icon, tr_t, en_t) = if scanned >= 28 {
         ("👑", "Galaktik Amiral", "Galactic Admiral")
-    } else if cr >= 25000 || scanned >= 18 {
+    } else if scanned >= 18 {
         ("⭐", "Yıldız Komutanı", "Star Commander")
-    } else if cr >= 12000 || scanned >= 10 {
+    } else if scanned >= 10 {
         ("🧭", "Sınır Kaşifi", "Frontier Explorer")
-    } else if cr >= 5000 || completed >= 5 {
+    } else if completed >= 5 {
         ("🚢", "Kervan Kaptanı", "Caravan Captain")
-    } else if cr >= 2000 || completed >= 2 {
+    } else if completed >= 2 {
         ("⚡", "Uzay Kuryesi", "Space Courier")
     } else {
         ("🚀", "Acemi Pilot", "Rookie Pilot")
     };
     (icon.into(), if en { en_t } else { tr_t }.into())
+}
+
+fn rank_progress(ui: &mut Ui, rank: &Value, en: bool) {
+    let Some(next) = rank.get("next") else { return; };
+    if next.is_null() {
+        ui.small(tr(en, "En yüksek rütbedesin.", "You hold the highest rank."));
+        return;
+    }
+    let Some((icon, title)) = localized_badge(next, en) else { return; };
+    ui.label(RichText::new(format!("{}: {icon} {title}", tr(en, "Sıradaki rütbe", "Next rank"))).strong());
+    let Some(goals) = next["goals"].as_array() else { return; };
+    if goals.len() > 1 {
+        ui.small(tr(en, "Bu hedeflerden birini tamamla.", "Complete any one of these goals."));
+    }
+    for item in goals {
+        let (Some(current), Some(goal)) = (item["current"].as_u64(), item["goal"].as_u64()) else { continue; };
+        if goal == 0 { continue; }
+        let label = match item["metric"].as_str() {
+            Some("credits") => tr(en, "Rekor bakiye (GPL)", "Peak balance (GPL)"),
+            Some("missions") => tr(en, "Tamamlanan görev", "Missions completed"),
+            Some("scans") => tr(en, "Taranan gök cismi", "Bodies scanned"),
+            _ => continue,
+        };
+        ui.add(ProgressBar::new((current as f32 / goal as f32).min(1.0))
+            .text(format!("{label}: {current} / {goal}"))
+            .fill(GOLD));
+    }
 }
 
 pub fn detected_desktop_download() -> Option<(&'static str, &'static str)> {
@@ -145,7 +177,8 @@ impl Interface {
                 ui.spacing_mut().button_padding=vec2(14., 9.);
                 if n.online() {
                     let (r_icon, r_title) = rank_badge(s, n, en);
-                    ui.colored_label(CYAN, format!("{r_icon} {} · {r_title}", n.name));
+                    ui.label(RichText::new(format!("{r_icon} {} · {r_title}", n.name)).strong().color(GOLD));
+                    rank_progress(ui, &n.data["pilot"]["rank"], en);
                     ui.label(&n.email);
                     let status = tr(
                         en,
@@ -305,5 +338,47 @@ fn password_accepts_paste_in_both_forms() {
         assert_eq!(ui.net.password, "örnek-A9!");
         assert!(ui.net.email.is_empty());
         assert!(!ui.net.busy());
+    }
+}
+
+#[test]
+fn rank_profile_shows_localized_goals_even_after_spending() {
+    use egui::epaint::Shape;
+
+    fn labels(shape: &Shape, result: &mut String) {
+        match shape {
+            Shape::Text(text) => {
+                result.push_str(&text.galley.job.text);
+                result.push('\n');
+            }
+            Shape::Vec(group) => group.iter().for_each(|child| labels(child, result)),
+            _ => {}
+        }
+    }
+
+    let rank = json!({
+        "title": "Uzay Kuryesi", "title_en": "Space Courier", "icon": "⚡",
+        "next": {
+            "title": "Kervan Kaptanı", "title_en": "Caravan Captain", "icon": "🚢",
+            "goals": [
+                {"metric":"credits","current":3400,"goal":5000},
+                {"metric":"missions","current":3,"goal":5}
+            ]
+        }
+    });
+    let mut sim = Simulation::new();
+    sim.pilot.credits = 800;
+    let mut n = network::Network::default();
+    n.data = json!({"pilot":{"rank":rank}});
+    assert_eq!(rank_badge(&sim, &n, true).1, "Space Courier");
+    for en in [false, true] {
+        let output = Context::default().run(RawInput::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| rank_progress(ui, &n.data["pilot"]["rank"], en));
+        });
+        let mut text = String::new();
+        for shape in output.shapes { labels(&shape.shape, &mut text); }
+        assert!(text.contains(tr(en, "Kervan Kaptanı", "Caravan Captain")), "{text}");
+        assert!(text.contains("3400 / 5000"), "{text}");
+        assert!(text.contains("3 / 5"), "{text}");
     }
 }

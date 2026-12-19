@@ -1073,7 +1073,7 @@ impl Interface {
                                     if rect.width() >= 1120. {
                                         format!("{r_icon} {} · {r_title}", self.net.name)
                                     } else {
-                                        format!("{r_icon} {}", self.net.name)
+                                        format!("{r_icon} {r_title}")
                                     }
                                 } else if self.net.storage_error {
                                     tr(en, "Kayıt hatası", "Save error").into()
@@ -1085,8 +1085,8 @@ impl Interface {
                                         tr(en, "Giriş", "Sign in")
                                     )
                                 };
-                                if button(ui, &label, "", CYAN)
-                                    .on_hover_text(format!("{r_icon} {r_title}"))
+                                if button(ui, &label, "", if self.net.online() { GOLD } else { CYAN })
+                                    .on_hover_text(format!("{r_icon} {} · {r_title}", self.net.name))
                                     .clicked()
                                 {
                                     self.net.auth = true;
