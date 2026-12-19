@@ -3,14 +3,15 @@ mod approach;
 mod controls;
 mod deck;
 mod effects;
+mod mobile;
 mod network;
 mod storage;
 #[cfg(target_arch = "wasm32")]
 mod web_paste;
 use controls::button;
 mod english;
-mod guide;
 mod first_flight;
+mod guide;
 mod nav;
 use crate::orbit::Orbit;
 use egui::*;
@@ -88,6 +89,7 @@ struct Interface {
     uni_banner_en: String,
     uni_banner_until: f64,
     touch_ui: bool,
+    flight_ui_regions: [Option<Rect>; 3],
     touch_fwd: f64,
     touch_strafe: f64,
     touch_roll: f64,
@@ -227,7 +229,17 @@ impl Cockpit {
     }
     pub fn event(&mut self, w: &Window, e: &WindowEvent) -> bool {
         let response = self.state.on_window_event(w, e);
-        self.menu() || response.consumed || self.ui.mouse_blocked
+        let touches_hud = if let WindowEvent::Touch(touch) = e {
+            let pos = touch.location.to_logical::<f32>(w.scale_factor());
+            self.ui
+                .flight_ui_regions
+                .iter()
+                .flatten()
+                .any(|rect| rect.contains(pos2(pos.x, pos.y)))
+        } else {
+            false
+        };
+        self.menu() || response.consumed || self.ui.mouse_blocked || touches_hud
     }
     pub fn key(&mut self, k: KeyCode, s: &mut Simulation, shift: bool) {
         use KeyCode::*;
@@ -395,9 +407,27 @@ impl Interface {
                         include_bytes!("../../../web/assets/ship-kesif.png"),
                     ),
                 ),
-                ("poyraz", load("poyraz", include_bytes!("../../../web/assets/ship-poyraz.png"))),
-                ("siper", load("siper", include_bytes!("../../../web/assets/ship-siper.png"))),
-                ("atlas", load("atlas", include_bytes!("../../../web/assets/ship-atlas.png"))),
+                (
+                    "poyraz",
+                    load(
+                        "poyraz",
+                        include_bytes!("../../../web/assets/ship-poyraz.png"),
+                    ),
+                ),
+                (
+                    "siper",
+                    load(
+                        "siper",
+                        include_bytes!("../../../web/assets/ship-siper.png"),
+                    ),
+                ),
+                (
+                    "atlas",
+                    load(
+                        "atlas",
+                        include_bytes!("../../../web/assets/ship-atlas.png"),
+                    ),
+                ),
             ]),
             snapshot: Value::Null,
             refresh: 0.,
@@ -417,6 +447,7 @@ impl Interface {
             uni_banner_en: String::new(),
             uni_banner_until: 0.,
             touch_ui: false,
+            flight_ui_regions: [None; 3],
             touch_fwd: 0.,
             touch_strafe: 0.,
             touch_roll: 0.,
@@ -484,11 +515,7 @@ impl Interface {
                 Err(e) => Some(e),
             };
             if let Some(msg) = msg {
-                self.toast = if self.en {
-                    english::message(&msg)
-                } else {
-                    msg
-                };
+                self.toast = if self.en { english::message(&msg) } else { msg };
                 self.until = s.time_sec + 4.;
             }
         }
@@ -505,6 +532,8 @@ impl Interface {
         self.tick_network(s);
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
+        let mobile = mobile::Layout::new(rect, self.touch_ui);
+        self.flight_ui_regions.fill(None);
         let docked = s.pilot.docked_station_id.is_some();
         let pilot = &s.pilot;
         let loss = self.last_hull.replace(pilot.hull).unwrap_or(pilot.hull) - pilot.hull;
@@ -616,7 +645,11 @@ impl Interface {
                 .as_deref()
                 .and_then(|id| s.universe.find_station(id))
                 .map(|(_, st)| {
-                    let name = if en { st.name_en.as_deref().unwrap_or(&st.name) } else { &st.name };
+                    let name = if en {
+                        st.name_en.as_deref().unwrap_or(&st.name)
+                    } else {
+                        &st.name
+                    };
                     english::name(en, &st.id, name)
                 })
                 .unwrap_or_default();
@@ -629,8 +662,11 @@ impl Interface {
             } else {
                 tr(en, "BAĞLANTI KURULDU", "DOCKED")
             };
-            let center = pos2(rect.center().x, rect.bottom() - height - 44.);
-            let width = (rect.width() - 20.).min(380.);
+            let center = pos2(
+                rect.center().x,
+                rect.bottom() - height - if mobile.compact { 94. } else { 44. },
+            );
+            let width = (rect.width() - 20.).min(if mobile.compact { 280. } else { 380. });
             let box_r = Rect::from_center_size(center, vec2(width, 62.));
             painter.rect(
                 box_r,
@@ -643,15 +679,7 @@ impl Interface {
             text(
                 &painter,
                 center + vec2(0., 8.),
-                format!(
-                    "{}  ·  {}",
-                    stage,
-                    if self.touch_ui {
-                        tr(en, "Dokun / Esc Atla", "Tap / Esc Skip")
-                    } else {
-                        tr(en, "Esc Atla", "Esc Skip")
-                    }
-                ),
+                format!("{}  ·  {}", stage, tr(en, "Esc ile atla", "Esc to skip")),
                 11.,
                 CYAN,
             );
@@ -660,7 +688,18 @@ impl Interface {
                 [left, left + vec2((width - 20.) * t, 0.)],
                 Stroke::new(2_f32, GOLD),
             );
-            if ctx.input(|i| i.pointer.any_click()) {
+            let skip = if mobile.compact {
+                Area::new("skip-docking-cinematic".into())
+                    .order(Order::Foreground)
+                    .anchor(Align2::CENTER_BOTTOM, [0., -height - 8.])
+                    .show(ctx, |ui| {
+                        mobile::label_button(ui, tr(en, "Atla", "Skip"), 92., CYAN).clicked()
+                    })
+                    .inner
+            } else {
+                ctx.input(|i| i.pointer.any_click())
+            };
+            if skip {
                 self.entry = None;
             }
             return;
@@ -742,12 +781,20 @@ impl Interface {
             return;
         }
         let has_uni_banner = !self.menu
+            && !mobile.compact
             && (self.uni_banner_until > s.time_sec && !self.uni_banner.is_empty()
                 || self.net.data["active_event"]["title"]
                     .as_str()
                     .is_some_and(|t| !t.is_empty()));
-        let fg_damage = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("damage-vignette")));
-        effects::damage(&fg_damage, rect, s, en, if has_uni_banner { 52. } else { 0. });
+        let fg_damage =
+            ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("damage-vignette")));
+        effects::damage(
+            &fg_damage,
+            rect,
+            s,
+            en,
+            if has_uni_banner { 52. } else { 0. },
+        );
         // Track new Universea global notices & show live Universea event / announcement banner
         if let Some(arr) = self.net.data["global_notices"].as_array() {
             if let Some(last) = arr.last() {
@@ -775,7 +822,8 @@ impl Interface {
             }
         }
         let mut uni_shown = false;
-        if !self.menu {
+        let mut notices_bottom: f32 = if mobile.compact { 56. } else { 65. };
+        if !self.menu && !mobile.compact {
             let banner_text = if s.time_sec < self.uni_banner_until
                 && (!self.uni_banner.is_empty() || !self.uni_banner_en.is_empty())
             {
@@ -786,12 +834,36 @@ impl Interface {
                 };
                 Some((CYAN, picked))
             } else if let Some(ev) = self.net.data["active_event"].as_object() {
-                let title_tr = ev.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let title_en = ev.get("title_en").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let summary_tr = ev.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let summary_en = ev.get("summary_en").and_then(|v| v.as_str()).unwrap_or("").trim();
-                let title = if en && !title_en.is_empty() { title_en } else { title_tr };
-                let summary = if en && !summary_en.is_empty() { summary_en } else { summary_tr };
+                let title_tr = ev
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let title_en = ev
+                    .get("title_en")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let summary_tr = ev
+                    .get("summary")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let summary_en = ev
+                    .get("summary_en")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let title = if en && !title_en.is_empty() {
+                    title_en
+                } else {
+                    title_tr
+                };
+                let summary = if en && !summary_en.is_empty() {
+                    summary_en
+                } else {
+                    summary_tr
+                };
                 if !title.is_empty() {
                     let msg = if summary.is_empty() {
                         format!("🌌 UNIVERSEA: {title}")
@@ -829,19 +901,22 @@ impl Interface {
             }
         }
         if s.time_sec < self.hit_until {
-            let mut at = if pilot.hazard_warning.is_some() || pilot.hull <= pilot.ship.max_hull() * 0.3
-            {
-                112.
-            } else {
-                77.
-            };
+            let mut at =
+                if pilot.hazard_warning.is_some() || pilot.hull <= pilot.ship.max_hull() * 0.3 {
+                    112.
+                } else {
+                    77.
+                };
             if uni_shown {
                 at += 46.;
             }
-            Area::new("damage notice".into())
+            let damage = Area::new("damage notice".into())
                 .order(Order::Foreground)
                 .interactable(false)
-                .anchor(Align2::CENTER_TOP, [0., at])
+                .anchor(
+                    Align2::CENTER_TOP,
+                    [0., if mobile.compact { 54. } else { at }],
+                )
                 .show(ctx, |ui| {
                     panel().stroke(Stroke::new(1_f32, RED)).show(ui, |ui| {
                         ui.set_max_width(rect.width().min(480.) - 32.);
@@ -856,33 +931,34 @@ impl Interface {
                         );
                     });
                 });
+            if mobile.compact {
+                notices_bottom =
+                    notices_bottom.max(damage.response.rect.bottom() - rect.top() + 6.);
+            }
         }
-        if !self.menu {
+        if !self.menu && !(mobile.short && mobile.compact) {
             if let Some(c) = &self.comms {
                 if s.time_sec < c.until {
                     use crate::tts::VoiceRole;
                     let (accent, tag) = match c.role {
-                        VoiceRole::Kragor => (
-                            RED,
-                            tr(en, "KRAGOR TELSİZİ", "KRAGOR COMMS"),
-                        ),
-                        VoiceRole::Npc => (
-                            GOLD,
-                            tr(en, "KONVOY TELSİZİ", "CONVOY COMMS"),
-                        ),
+                        VoiceRole::Kragor => (RED, tr(en, "KRAGOR TELSİZİ", "KRAGOR COMMS")),
+                        VoiceRole::Npc => (GOLD, tr(en, "KONVOY TELSİZİ", "CONVOY COMMS")),
                         VoiceRole::Pilot => (
                             Color32::from_rgb(86, 224, 152),
                             tr(en, "PİLOT TELSİZİ", "PILOT COMMS"),
                         ),
-                        VoiceRole::Computer => (
-                            CYAN,
-                            tr(en, "GEMİ BİLGİSAYARI", "SHIP COMPUTER"),
-                        ),
+                        VoiceRole::Computer => (CYAN, tr(en, "GEMİ BİLGİSAYARI", "SHIP COMPUTER")),
                     };
-                    Area::new("incoming-comms".into())
+                    let radio = Area::new("incoming-comms".into())
                         .order(Order::Foreground)
                         .interactable(false)
-                        .anchor(Align2::LEFT_TOP, [14., 56.])
+                        .anchor(
+                            Align2::LEFT_TOP,
+                            [
+                                if mobile.compact { 8. } else { 14. },
+                                if mobile.compact { notices_bottom } else { 56. },
+                            ],
+                        )
                         .show(ctx, |ui| {
                             Frame::NONE
                                 .fill(Color32::from_rgba_unmultiplied(8, 15, 28, 224))
@@ -894,10 +970,8 @@ impl Interface {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.;
                                         // Animated 7-bar radio waveform
-                                        let (wave_rect, _) = ui.allocate_exact_size(
-                                            vec2(28., 14.),
-                                            Sense::hover(),
-                                        );
+                                        let (wave_rect, _) =
+                                            ui.allocate_exact_size(vec2(28., 14.), Sense::hover());
                                         let wp = ui.painter();
                                         let wt = s.time_sec as f32;
                                         for i in 0..7 {
@@ -922,13 +996,15 @@ impl Interface {
                                     });
                                     ui.add_space(3.);
                                     ui.add(
-                                        Label::new(
-                                            RichText::new(&c.text).size(12.).color(WHITE),
-                                        )
-                                        .wrap(),
+                                        Label::new(RichText::new(&c.text).size(12.).color(WHITE))
+                                            .wrap(),
                                     );
                                 });
                         });
+                    if mobile.compact {
+                        notices_bottom =
+                            notices_bottom.max(radio.response.rect.bottom() - rect.top() + 6.);
+                    }
                 }
             }
         }
@@ -1012,7 +1088,7 @@ impl Interface {
                 });
         }
         if !self.menu {
-            if rect.width() > 800. {
+            if !mobile.compact && rect.width() > 800. {
                 Area::new("telemetry".into())
                     .fixed_pos(pos2(12., 10.))
                     .show(ctx, |ui| {
@@ -1048,171 +1124,248 @@ impl Interface {
                         });
                     });
             }
-            Area::new("controls".into())
-                .anchor(Align2::RIGHT_TOP, [-8., 8.])
-                .show(ctx, |ui| {
-                    ScrollArea::horizontal()
-                        .id_salt("top-controls-scroll")
-                        .max_width((rect.width() - 16.).max(120.))
-                        .auto_shrink([true, true])
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().button_padding.x =
-                                    if rect.width() < 880. { 5. } else { 9. };
-                                ui.spacing_mut().item_spacing.x = 5.;
-                                if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
-                                    account::board(en);
-                                }
-                                if rect.width() > 980.
-                                    && button(ui, "GitHub", "", DIM).clicked()
-                                {
-                                    account::open_url(account::GITHUB_URL);
-                                }
-                                if rect.width() > 980. {
-                                    if let Some((os, url)) = account::detected_desktop_download() {
-                                        if button(ui, &format!("⬇ {os}"), "", GOLD).clicked() {
-                                            account::open_url(url);
+            if mobile.compact {
+                let top = Area::new("mobile-controls".into())
+                    .order(Order::Foreground)
+                    .anchor(Align2::CENTER_TOP, [0., 4.])
+                    .show(ctx, |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.;
+                        ui.horizontal(|ui| {
+                            let w = ((rect.width() - 24.) / 5.).clamp(46., 94.);
+                            if mobile::label_button(ui, tr(en, "Pano", "Board"), w, WHITE).clicked()
+                            {
+                                account::board(en);
+                            }
+                            let (_, rank) = account::rank_badge(s, &self.net, en);
+                            let profile = if self.net.storage_error {
+                                tr(en, "Kayıt!", "Save!")
+                            } else {
+                                tr(en, "Pilot", "Pilot")
+                            };
+                            if mobile::label_button(
+                                ui,
+                                profile,
+                                w,
+                                if self.net.online() { GOLD } else { CYAN },
+                            )
+                            .on_hover_text(rank)
+                            .clicked()
+                            {
+                                self.net.auth = true;
+                                self.net.login = false;
+                                self.until = 0.;
+                            }
+                            if mobile::label_button(ui, tr(en, "EN", "TR"), 44., WHITE).clicked() {
+                                self.en = !en;
+                                storage::write(
+                                    storage::LANG,
+                                    Some(if self.en { "en" } else { "tr" }),
+                                );
+                                self.refresh = 0.;
+                            }
+                            if !docked
+                                && mobile::icon_button(
+                                    ui,
+                                    mobile::Icon::Camera,
+                                    tr(en, "Kamerayı değiştir", "Switch camera"),
+                                    WHITE,
+                                    external,
+                                )
+                                .clicked()
+                            {
+                                camera = true;
+                            }
+                            if mobile::label_button(ui, tr(en, "Seyir", "Nav"), w, GOLD).clicked() {
+                                self.menu = true;
+                            }
+                        });
+                    });
+                self.flight_ui_regions[0] = Some(top.response.rect);
+            } else {
+                Area::new("controls".into())
+                    .anchor(Align2::RIGHT_TOP, [-8., 8.])
+                    .show(ctx, |ui| {
+                        ScrollArea::horizontal()
+                            .id_salt("top-controls-scroll")
+                            .max_width((rect.width() - 16.).max(120.))
+                            .auto_shrink([true, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().button_padding.x =
+                                        if rect.width() < 880. { 5. } else { 9. };
+                                    ui.spacing_mut().item_spacing.x = 5.;
+                                    if button(ui, tr(en, "Pano", "Board"), "", WHITE).clicked() {
+                                        account::board(en);
+                                    }
+                                    if rect.width() > 980.
+                                        && button(ui, "GitHub", "", DIM).clicked()
+                                    {
+                                        account::open_url(account::GITHUB_URL);
+                                    }
+                                    if rect.width() > 980. {
+                                        if let Some((os, url)) =
+                                            account::detected_desktop_download()
+                                        {
+                                            if button(ui, &format!("⬇ {os}"), "", GOLD).clicked()
+                                            {
+                                                account::open_url(url);
+                                            }
                                         }
                                     }
-                                }
-                                let (r_icon, r_title) = account::rank_badge(s, &self.net, en);
-                                let label = if self.net.online() {
-                                    if rect.width() >= 1120. {
-                                        format!("{r_icon} {} · {r_title}", self.net.name)
+                                    let (r_icon, r_title) = account::rank_badge(s, &self.net, en);
+                                    let label = if self.net.online() {
+                                        if rect.width() >= 1120. {
+                                            format!("{r_icon} {} · {r_title}", self.net.name)
+                                        } else {
+                                            format!("{r_icon} {r_title}")
+                                        }
+                                    } else if self.net.storage_error {
+                                        tr(en, "Kayıt hatası", "Save error").into()
+                                    } else if rect.width() < 680. {
+                                        format!("{r_icon} {}", tr(en, "Hesap", "Account"))
                                     } else {
-                                        format!("{r_icon} {r_title}")
-                                    }
-                                } else if self.net.storage_error {
-                                    tr(en, "Kayıt hatası", "Save error").into()
-                                } else if rect.width() < 680. {
-                                    format!("{r_icon} {}", tr(en, "Hesap", "Account"))
-                                } else {
-                                    format!(
-                                        "{r_icon} {r_title} · {}",
-                                        tr(en, "Giriş", "Sign in")
-                                    )
-                                };
-                                if button(ui, &label, "", if self.net.online() { GOLD } else { CYAN })
-                                    .on_hover_text(format!("{r_icon} {} · {r_title}", self.net.name))
-                                    .clicked()
-                                {
-                                    self.net.auth = true;
-                                    self.net.login = false;
-                                    self.until = 0.;
-                                }
-                                if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
-                                    self.en = !en;
-                                    storage::write(storage::LANG, Some(if self.en { "en" } else { "tr" }));
-                                    self.refresh = 0.;
-                                    if !self.tts_off && !self.muted {
-                                        self.tts_ping = Some((
-                                            "Dil Türkçe olarak ayarlandı.",
-                                            "Language set to English.",
-                                        ));
-                                    }
-                                }
-                                if !docked && (self.touch_ui || rect.width() < 860.) {
-                                    let cam_lbl = format!("📷 {}", tr(en, "Kamera", "Cam"));
+                                        format!(
+                                            "{r_icon} {r_title} · {}",
+                                            tr(en, "Giriş", "Sign in")
+                                        )
+                                    };
                                     if button(
                                         ui,
-                                        &cam_lbl,
-                                        "V",
-                                        if external { GOLD } else { WHITE },
+                                        &label,
+                                        "",
+                                        if self.net.online() { GOLD } else { CYAN },
                                     )
+                                    .on_hover_text(format!(
+                                        "{r_icon} {} · {r_title}",
+                                        self.net.name
+                                    ))
                                     .clicked()
                                     {
-                                        camera = true;
+                                        self.net.auth = true;
+                                        self.net.login = false;
+                                        self.until = 0.;
                                     }
-                                }
-                                if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
-                                    self.menu = !self.menu;
-                                }
+                                    if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
+                                        self.en = !en;
+                                        storage::write(
+                                            storage::LANG,
+                                            Some(if self.en { "en" } else { "tr" }),
+                                        );
+                                        self.refresh = 0.;
+                                        if !self.tts_off && !self.muted {
+                                            self.tts_ping = Some((
+                                                "Dil Türkçe olarak ayarlandı.",
+                                                "Language set to English.",
+                                            ));
+                                        }
+                                    }
+                                    if !docked && (self.touch_ui || rect.width() < 860.) {
+                                        let cam_lbl = format!("📷 {}", tr(en, "Kamera", "Cam"));
+                                        if button(
+                                            ui,
+                                            &cam_lbl,
+                                            "V",
+                                            if external { GOLD } else { WHITE },
+                                        )
+                                        .clicked()
+                                        {
+                                            camera = true;
+                                        }
+                                    }
+                                    if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD)
+                                        .clicked()
+                                    {
+                                        self.menu = !self.menu;
+                                    }
+                                });
                             });
-                        });
-                });
+                    });
+            }
         }
-        if !self.menu && !docked && pilot.autopilot.is_none() && (self.touch_ui || rect.width() < 860.) {
-            Area::new("touch-pad".into())
+        let show_pad = !self.menu
+            && !docked
+            && pilot.autopilot.is_none()
+            && (self.touch_ui || rect.width() < 860.);
+        if show_pad {
+            let pad = Area::new("touch-pad".into())
                 .order(Order::Foreground)
-                .anchor(Align2::LEFT_BOTTOM, [12., -height - 54.])
+                .anchor(
+                    if mobile.split {
+                        Align2::LEFT_BOTTOM
+                    } else {
+                        Align2::CENTER_BOTTOM
+                    },
+                    [if mobile.split { 8. } else { 0. }, -height - 4.],
+                )
                 .show(ctx, |ui| {
                     Frame::NONE
-                        .fill(Color32::from_rgba_unmultiplied(10, 18, 30, 175))
+                        .fill(Color32::from_rgba_unmultiplied(10, 18, 30, 205))
                         .stroke(Stroke::new(1_f32, CYAN.gamma_multiply(0.45)))
-                        .corner_radius(12.)
-                        .inner_margin(Margin::same(8))
+                        .corner_radius(10.)
+                        .inner_margin(Margin::same(6))
                         .show(ui, |ui| {
-                            let btn_sz = if rect.width() < 420. {
-                                vec2(38., 38.)
-                            } else {
-                                vec2(44., 42.)
-                            };
-                            ui.spacing_mut().item_spacing = vec2(5., 5.);
-                            let pad_btn = |ui: &mut Ui, txt: &str, col: Color32| {
-                                ui.add(
-                                    Button::new(RichText::new(txt).size(16.).strong().color(col))
-                                        .min_size(btn_sz)
-                                        .fill(Color32::from_rgba_unmultiplied(18, 32, 48, 210))
-                                        .stroke(Stroke::new(1_f32, col.gamma_multiply(0.65)))
-                                        .corner_radius(8.),
-                                )
-                                .is_pointer_button_down_on()
+                            use mobile::Icon::*;
+                            ui.spacing_mut().item_spacing = vec2(4., 4.);
+                            let pad_btn = |ui: &mut Ui, icon, label, col| {
+                                mobile::icon_button(ui, icon, label, col, false)
+                                    .is_pointer_button_down_on()
                             };
                             ui.horizontal(|ui| {
-                                if pad_btn(ui, "↶", WHITE) {
+                                if pad_btn(ui, RollLeft, tr(en, "Sola yat", "Roll left"), WHITE) {
                                     self.touch_roll -= 1.;
                                 }
-                                if pad_btn(ui, "▲", CYAN) {
+                                if pad_btn(ui, Forward, tr(en, "İleri", "Forward"), CYAN) {
                                     self.touch_fwd = 1.;
                                 }
-                                if pad_btn(ui, "⚡", GOLD) {
+                                if pad_btn(ui, Boost, tr(en, "Turbo", "Boost"), GOLD) {
                                     self.touch_fwd = 1.;
                                     self.touch_boost = true;
                                 }
-                                if pad_btn(ui, "↷", WHITE) {
+                                if pad_btn(ui, RollRight, tr(en, "Sağa yat", "Roll right"), WHITE)
+                                {
                                     self.touch_roll += 1.;
                                 }
                             });
                             ui.horizontal(|ui| {
-                                if pad_btn(ui, "◀", WHITE) {
+                                if pad_btn(ui, Left, tr(en, "Sola kay", "Strafe left"), WHITE) {
                                     self.touch_strafe -= 1.;
                                 }
-                                if pad_btn(ui, "▼", WHITE) {
+                                if pad_btn(
+                                    ui,
+                                    Back,
+                                    tr(en, "Geri / seyri bırak", "Reverse / stop cruise"),
+                                    WHITE,
+                                ) {
                                     self.touch_cruise = false;
                                     self.touch_fwd = -1.;
                                 }
-                                if pad_btn(ui, "▶", WHITE) {
+                                if pad_btn(ui, Right, tr(en, "Sağa kay", "Strafe right"), WHITE) {
                                     self.touch_strafe += 1.;
                                 }
-                                let cruise_col = if self.touch_cruise { GOLD } else { DIM };
-                                let cruise_fill = if self.touch_cruise {
-                                    Color32::from_rgba_unmultiplied(64, 42, 16, 230)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(18, 32, 48, 210)
-                                };
-                                if ui
-                                    .add(
-                                        Button::new(
-                                            RichText::new("🔒").size(15.).strong().color(cruise_col),
-                                        )
-                                        .min_size(btn_sz)
-                                        .fill(cruise_fill)
-                                        .stroke(Stroke::new(
-                                            1.2_f32,
-                                            cruise_col.gamma_multiply(0.8),
-                                        ))
-                                        .corner_radius(8.),
-                                    )
-                                    .clicked()
+                                if mobile::icon_button(
+                                    ui,
+                                    Cruise,
+                                    tr(en, "Sabit ileri", "Cruise"),
+                                    DIM,
+                                    self.touch_cruise,
+                                )
+                                .clicked()
                                 {
                                     self.touch_cruise = !self.touch_cruise;
                                 }
                             });
                         });
                 });
+            self.flight_ui_regions[1] = Some(pad.response.rect);
         }
         if !self.menu {
-            let mission_y = if comms_active { 142. } else { 65. };
+            let mission_y = if mobile.compact {
+                notices_bottom
+            } else if comms_active {
+                142.
+            } else {
+                65.
+            };
             let mut checklist_y = mission_y;
             if let Some(m) = data["active_missions"].get(0) {
                 let mission_w = if rect.width() < 560. { 195. } else { 245. };
@@ -1223,33 +1376,48 @@ impl Interface {
                         panel().show(ui, |ui| {
                             ui.set_max_width(mission_w);
                             ui.colored_label(GOLD, tr(en, "AKTİF GÖREV", "ACTIVE MISSION"));
-                            ui.label(m["title"].as_str().unwrap_or(""));
-                            ui.colored_label(
-                                CYAN,
-                                format!(
-                                    "{} t  ·  {} GPL  ·  {}",
-                                    m["amount"],
-                                    m["reward"],
-                                    english::mission_time(en, m)
-                                ),
-                            );
+                            ui.add(Label::new(m["title"].as_str().unwrap_or("")).truncate());
+                            if !mobile.compact || !mobile.short {
+                                ui.colored_label(
+                                    CYAN,
+                                    format!(
+                                        "{} t  ·  {} GPL  ·  {}",
+                                        m["amount"],
+                                        m["reward"],
+                                        english::mission_time(en, m)
+                                    ),
+                                );
+                            }
                         });
                     });
                 checklist_y = mission.response.rect.bottom() + 8.;
             }
             if !external {
-                self.first_flight.draw(ctx, en, checklist_y);
+                self.first_flight
+                    .draw(ctx, en, checklist_y, mobile.compact && mobile.short);
             }
-            Area::new(Id::new((
+            let (action_center, action_w, action_bottom) = if mobile.compact || show_pad {
+                mobile.action_bounds(rect, height, show_pad)
+            } else {
+                (rect.center().x, rect.width() - 24., height + 10.)
+            };
+            let actions = Area::new(Id::new((
                 "actions",
                 docked,
                 pilot.autopilot.is_some(),
                 rect.width() as u32,
             )))
-            .default_width(rect.width() - 24.)
-            .anchor(Align2::CENTER_BOTTOM, [0., -height - 10.])
+            .default_width(action_w)
+            .anchor(
+                Align2::CENTER_BOTTOM,
+                [action_center - rect.center().x, -action_bottom],
+            )
             .show(ctx, |ui| {
-                ui.set_width((rect.width() - 24.).max(1.));
+                ui.set_width(action_w.max(1.));
+                if mobile.compact {
+                    ui.spacing_mut().interact_size.y = mobile::TARGET;
+                    ui.spacing_mut().item_spacing = vec2(4., 4.);
+                }
                 ui.vertical_centered(|ui| {
                     let notice = |ui: &mut Ui, color: Color32, message: String| {
                         ui.add(
@@ -1289,11 +1457,12 @@ impl Interface {
                                 .show_percentage(),
                         );
                     }
-                    if s.time_sec < self.until {
+                    if s.time_sec < self.until && !(mobile.compact && mobile.short && !docked) {
                         notice(ui, GOLD, self.toast.clone());
                     }
                     if self.net.can_name_planets()
-                        && button(ui, tr(en, "Gezegene Ad Ver", "Name a Planet"), "", GOLD).clicked()
+                        && button(ui, tr(en, "Gezegene Ad Ver", "Name a Planet"), "", GOLD)
+                            .clicked()
                     {
                         self.tab = 5;
                         self.menu = true;
@@ -1308,86 +1477,92 @@ impl Interface {
                         }
                         return;
                     }
-                    ScrollArea::horizontal()
-                        .id_salt("flight buttons")
-                        .max_width(rect.width() - 24.)
-                        .auto_shrink([true, true])
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let pad = ((rect.width() - 24. - self.action_width) * 0.5).max(0.);
-                                ui.add_space(pad);
-                                let start = ui.cursor().left();
+                    let flight_buttons = |ui: &mut Ui| {
+                        if !mobile.compact {
+                            let pad = ((action_w - self.action_width) * 0.5).max(0.);
+                            ui.add_space(pad);
+                        }
+                        let start = ui.cursor().left();
 
-                                ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
-                                if rect.width() < 760. {
-                                    ui.spacing_mut().button_padding.x = 6.;
-                                    ui.spacing_mut().item_spacing.x = 4.;
-                                }
-                                if !docked
-                                    && pilot.flight_status()
-                                        != yorunge_core::flight::FlightStatus::WarpTransit
-                                {
-                                    if let Some(cmd) = effects::target_controls(ui, s, en) {
-                                        command = Some(json!({"cmd":cmd}));
-                                    }
-                                }
-                                let mut action = |label: &str, cmd: &str| {
-                                    let (name, key) = label.split_once("  ").unwrap_or((label, ""));
-                                    let tint = match cmd {
-                                        "cancel_autopilot" | "emergency_refuel" => RED,
-                                        "toggle_mining" | "toggle_autopilot_turbo" => GOLD,
-                                        _ => CYAN,
-                                    };
-                                    if button(ui, name, key, tint).clicked() {
-                                        command = Some(json!({"cmd":cmd}));
-                                    }
-                                };
-                                if let Some(ap) = &pilot.autopilot {
-                                    if matches!(
-                                        ap.stage,
-                                        yorunge_core::flight::AutopilotStage::Aligning
-                                            | yorunge_core::flight::AutopilotStage::Cruising
-                                    ) {
-                                        action(
-                                            if ap.turbo {
-                                                "Turbo ON  Shift"
-                                            } else {
-                                                "Turbo  Shift"
-                                            },
-                                            "toggle_autopilot_turbo",
-                                        );
-                                    }
-                                    action(
-                                        tr(en, "Otopilotu iptal et", "Cancel autopilot"),
-                                        "cancel_autopilot",
-                                    );
-                                } else {
-                                    if !data["can_dock_station"].is_null() {
-                                        action(tr(en, "Yanaş  F", "Dock  F"), "dock");
-                                    }
-                                    if data["can_mine"] == true || pilot.mining_active {
-                                        action(
-                                            tr(en, "Maden lazeri  Space", "Mining laser  Space"),
-                                            "toggle_mining",
-                                        );
-                                    }
-                                    if !data["exploration"]["can_scan_id"].is_null() {
-                                        action(tr(en, "Tara  T", "Scan  T"), "start_scan");
-                                    }
-                                    if pilot.fuel <= 0. {
-                                        action(
-                                            tr(en, "Acil ikmal", "Emergency fuel"),
-                                            "emergency_refuel",
-                                        );
-                                    }
-                                }
-                                self.action_width =
-                                    (ui.cursor().left() - start - ui.spacing().item_spacing.x)
-                                        .max(0.);
+                        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                        if rect.width() < 760. {
+                            ui.spacing_mut().button_padding.x = 6.;
+                            ui.spacing_mut().item_spacing.x = 4.;
+                        }
+                        if !docked
+                            && pilot.flight_status()
+                                != yorunge_core::flight::FlightStatus::WarpTransit
+                        {
+                            if let Some(cmd) = effects::target_controls(ui, s, en) {
+                                command = Some(json!({"cmd":cmd}));
+                            }
+                        }
+                        let mut action = |label: &str, cmd: &str| {
+                            let (name, key) = label.split_once("  ").unwrap_or((label, ""));
+                            let tint = match cmd {
+                                "cancel_autopilot" | "emergency_refuel" => RED,
+                                "toggle_mining" | "toggle_autopilot_turbo" => GOLD,
+                                _ => CYAN,
+                            };
+                            if button(ui, name, key, tint).clicked() {
+                                command = Some(json!({"cmd":cmd}));
+                            }
+                        };
+                        if let Some(ap) = &pilot.autopilot {
+                            if matches!(
+                                ap.stage,
+                                yorunge_core::flight::AutopilotStage::Aligning
+                                    | yorunge_core::flight::AutopilotStage::Cruising
+                            ) {
+                                action(
+                                    if ap.turbo {
+                                        "Turbo ON  Shift"
+                                    } else {
+                                        "Turbo  Shift"
+                                    },
+                                    "toggle_autopilot_turbo",
+                                );
+                            }
+                            action(
+                                tr(en, "Otopilotu iptal et", "Cancel autopilot"),
+                                "cancel_autopilot",
+                            );
+                        } else {
+                            if !data["can_dock_station"].is_null() {
+                                action(tr(en, "Yanaş  F", "Dock  F"), "dock");
+                            }
+                            if data["can_mine"] == true || pilot.mining_active {
+                                action(
+                                    tr(en, "Maden lazeri  Space", "Mining laser  Space"),
+                                    "toggle_mining",
+                                );
+                            }
+                            if !data["exploration"]["can_scan_id"].is_null() {
+                                action(tr(en, "Tara  T", "Scan  T"), "start_scan");
+                            }
+                            if pilot.fuel <= 0. {
+                                action(tr(en, "Acil ikmal", "Emergency fuel"), "emergency_refuel");
+                            }
+                        }
+                        if !mobile.compact {
+                            self.action_width =
+                                (ui.cursor().left() - start - ui.spacing().item_spacing.x).max(0.);
+                        }
+                    };
+                    if mobile.compact {
+                        ui.horizontal_wrapped(flight_buttons);
+                    } else {
+                        ScrollArea::horizontal()
+                            .id_salt("flight buttons")
+                            .max_width(action_w)
+                            .auto_shrink([true, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(flight_buttons);
                             });
-                        });
+                    }
                 });
             });
+            self.flight_ui_regions[2] = Some(actions.response.rect);
         } else {
             command = self.navigation(ctx, s);
         }
@@ -1449,10 +1624,17 @@ pub fn mining_fixture(sim: &mut Simulation) {
     sim.time_sec = 1.27;
     sim.pilot.mining_active = true;
     sim.pilot.vel = Vec3::new(80., 0., 370.);
-    sim.universe.system_mut("merkez").unwrap().asteroids.insert(0, Asteroid {
-        id: "preview".into(), pos: sim.pilot.pos.add(Vec3::new(-140., 35., 410.)),
-        radius: 32., max_ore: 10., ore_remaining: 10., rot_phase: 0.,
-    });
+    sim.universe.system_mut("merkez").unwrap().asteroids.insert(
+        0,
+        Asteroid {
+            id: "preview".into(),
+            pos: sim.pilot.pos.add(Vec3::new(-140., 35., 410.)),
+            radius: 32.,
+            max_ore: 10.,
+            ore_remaining: 10.,
+            rot_phase: 0.,
+        },
+    );
 }
 #[cfg(test)]
 pub fn render_test(
@@ -1577,6 +1759,32 @@ pub fn render_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_hud_keeps_primary_touch_regions_separate_after_rotation() {
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        ui.touch_ui = true;
+        let mut sim = Simulation::new();
+        for (width, height) in [(320.,568.), (390.,844.), (780.,360.), (667.,270.), (390.,844.)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+            for _ in 0..3 {
+                let _ = ctx.run(RawInput { screen_rect: Some(screen), ..Default::default() }, |ctx| {
+                    ui.show(ctx, &mut sim, &mut None, (0., 0.));
+                });
+            }
+            let [Some(top), Some(pad), Some(actions)] = ui.flight_ui_regions else {
+                panic!("missing mobile control region");
+            };
+            assert!(screen.expand(0.5).contains_rect(top), "{width}x{height}: {top:?}");
+            assert!(screen.expand(0.5).contains_rect(pad), "{width}x{height}: {pad:?}");
+            assert!(screen.expand(0.5).contains_rect(actions), "{width}x{height}: {actions:?}");
+            assert!(!pad.intersects(actions), "{width}x{height}: {pad:?} vs {actions:?}");
+            assert!(!top.intersects(pad));
+            assert!(top.height() >= 44. && pad.height() >= 88.);
+        }
+    }
+
     #[test]
     fn docking_reveals_terminal_then_resets() {
         let ctx = Context::default();
