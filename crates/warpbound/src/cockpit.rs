@@ -153,6 +153,9 @@ impl Cockpit {
         }
         approach::progress(self.ui.entry, self.state.egui_ctx().input(|i| i.time))
     }
+    pub fn entry_active(&self) -> bool {
+        self.ui.entry.is_some()
+    }
     pub fn entry_phase(&self) -> u8 {
         self.ui.entry.map_or(0, |start| {
             let progress = (self.state.egui_ctx().input(|i| i.time) - start) / approach::DURATION;

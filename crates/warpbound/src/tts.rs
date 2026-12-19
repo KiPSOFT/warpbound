@@ -36,6 +36,7 @@ pub struct Tts {
     backend: Backend,
     initialized: bool,
     was_docked: bool,
+    pending_dock_announcement: Option<String>,
     last_status: Option<FlightStatus>,
     was_autopilot: bool,
     last_shield: f64,
@@ -77,6 +78,7 @@ impl Tts {
     pub fn silence(&mut self) {
         self.backend.stop();
         self.active_comms = None;
+        self.pending_dock_announcement = None;
     }
 
     pub fn active_comms(&self, now: f64) -> Option<ActiveComms> {
@@ -95,7 +97,9 @@ impl Tts {
             text: text.clone(),
             until: now + dur,
         });
-        self.backend.speak(&text, en, role);
+        if !cfg!(test) {
+            self.backend.speak(&text, en, role);
+        }
     }
 
     pub fn update(&mut self, s: &Simulation, muted: bool, enabled: bool, en: bool) {
@@ -133,6 +137,7 @@ impl Tts {
 
         let mut phrase: Option<(VoiceRole, String, String, bool)> = None;
         if !active {
+            self.pending_dock_announcement = None;
             if self.was_enabled {
                 self.backend.stop();
                 self.active_comms = None;
@@ -150,14 +155,17 @@ impl Tts {
 
             // 1. Docking / Undocking
             if docked != self.was_docked {
-                let line = if docked {
-                    if en { "Docking complete." } else { "İstasyona yanaşıldı." }
-                } else if en {
-                    "Undocked. Flight systems online."
+                if docked {
+                    self.pending_dock_announcement = a.docked_station_id.clone();
                 } else {
-                    "İstasyondan ayrılındı. Uçuş sistemleri aktif."
-                };
-                phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+                    self.pending_dock_announcement = None;
+                    let line = if en {
+                        "Undocked. Flight systems online."
+                    } else {
+                        "İstasyondan ayrılındı. Uçuş sistemleri aktif."
+                    };
+                    phrase = Some((VoiceRole::Computer, comp.into(), line.into(), true));
+                }
             }
             // 2. Warp transitions
             else if self.last_status != Some(status) {
@@ -320,6 +328,25 @@ impl Tts {
         self.last_kills = kills;
         self.last_cargo_used = cargo_used;
         self.last_drops = drops;
+    }
+
+    /// Called after presenting the frame; the cockpit may start or finish its
+    /// hangar entry during drawing (notably when a server update confirms docking).
+    pub fn finish_dock_announcement(
+        &mut self,
+        s: &Simulation,
+        entry_active: bool,
+        active: bool,
+        en: bool,
+    ) {
+        if !active || self.pending_dock_announcement != s.pilot.docked_station_id {
+            self.pending_dock_announcement = None;
+            return;
+        }
+        if !entry_active && self.pending_dock_announcement.take().is_some() {
+            self.next_global = s.time_sec + 1.5;
+            self.speak_now("İstasyona yanaşıldı.", "Docking complete.", en, s.time_sec);
+        }
     }
 
     pub fn speak_now(&mut self, tr_text: &str, en_text: &str, en: bool, now: f64) {
@@ -714,5 +741,49 @@ impl Backend {
 impl Drop for Backend {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docking_confirmation_waits_for_hangar_entry_or_skip_in_both_languages() {
+        for en in [false, true] {
+            let mut sim = Simulation::new();
+            sim.pilot.docked_station_id = None;
+            let mut tts = Tts::default();
+            tts.update(&sim, false, true, en);
+            sim.pilot.docked_station_id = Some("yorunge_pazari".into());
+            tts.update(&sim, false, true, en);
+
+            tts.finish_dock_announcement(&sim, true, true, en);
+            assert!(tts.active_comms.is_none());
+            tts.finish_dock_announcement(&sim, false, true, en);
+            let text = if en { "Docking complete." } else { "İstasyona yanaşıldı." };
+            assert_eq!(tts.active_comms.as_ref().unwrap().text, text);
+            tts.active_comms = None;
+            tts.finish_dock_announcement(&sim, false, true, en);
+            assert!(tts.active_comms.is_none());
+        }
+    }
+
+    #[test]
+    fn docking_confirmation_does_not_play_after_muting_or_leaving() {
+        for muted in [false, true] {
+            let mut sim = Simulation::new();
+            sim.pilot.docked_station_id = None;
+            let mut tts = Tts::default();
+            tts.update(&sim, false, true, true);
+            sim.pilot.docked_station_id = Some("yorunge_pazari".into());
+            tts.update(&sim, false, true, true);
+            if !muted {
+                sim.pilot.docked_station_id = None;
+            }
+            tts.finish_dock_announcement(&sim, false, !muted, true);
+            assert!(tts.active_comms.is_none());
+            assert!(tts.pending_dock_announcement.is_none());
+        }
     }
 }
