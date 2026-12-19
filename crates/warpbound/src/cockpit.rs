@@ -1128,9 +1128,6 @@ impl Interface {
                         });
                 });
         }
-        if !self.menu && !external {
-            self.first_flight.draw(ctx, en);
-        }
         if !self.menu && !docked && pilot.autopilot.is_none() && (self.touch_ui || rect.width() < 860.) {
             Area::new("touch-pad".into())
                 .order(Order::Foreground)
@@ -1212,10 +1209,11 @@ impl Interface {
                 });
         }
         if !self.menu {
+            let mission_y = if comms_active { 142. } else { 65. };
+            let mut checklist_y = mission_y;
             if let Some(m) = data["active_missions"].get(0) {
-                let mission_y = if comms_active { 142. } else { 65. };
                 let mission_w = if rect.width() < 560. { 195. } else { 245. };
-                Area::new("mission".into())
+                let mission = Area::new("mission".into())
                     .fixed_pos(pos2(14., mission_y))
                     .interactable(false)
                     .show(ctx, |ui| {
@@ -1234,6 +1232,10 @@ impl Interface {
                             );
                         });
                     });
+                checklist_y = mission.response.rect.bottom() + 8.;
+            }
+            if !external {
+                self.first_flight.draw(ctx, en, checklist_y);
             }
             Area::new(Id::new((
                 "actions",

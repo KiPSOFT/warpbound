@@ -161,7 +161,7 @@ impl Checklist {
         }
     }
 
-    pub(super) fn draw(&mut self, ctx: &Context, en: bool) {
+    pub(super) fn draw(&mut self, ctx: &Context, en: bool, top: f32) {
         let Some(progress) = self.progress.as_ref() else {
             return;
         };
@@ -176,10 +176,12 @@ impl Checklist {
         let width = (ctx.screen_rect().width() * 0.42).clamp(152., 222.);
         let success = Color32::from_rgb(104, 227, 167);
         Area::new("first-flight-checklist".into())
-            .anchor(Align2::LEFT_TOP, [12., 108.])
+            .fixed_pos(pos2(14., top))
             .show(ctx, |ui| {
                 panel().show(ui, |ui| {
                     ui.set_max_width(width);
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    ui.spacing_mut().interact_size.y = 15.;
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!(
@@ -284,8 +286,8 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 750.))),
                 ..Default::default()
             };
-            let _ = ctx.run(input(), |ctx| hud.draw(ctx, en));
-            let output = ctx.run(input(), |ctx| hud.draw(ctx, en));
+            let _ = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
+            let output = ctx.run(input(), |ctx| hud.draw(ctx, en, 148.));
             let mut labels = String::new();
             for clip in output.shapes {
                 collect(&clip.shape, &mut labels);
