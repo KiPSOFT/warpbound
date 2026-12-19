@@ -1,0 +1,247 @@
+// Persistent in-game campaign. Mobile Kragor raids and their tactical tick are independent.
+const integer = (value, fallback, min, max) => {
+  const n = Number.parseInt(value, 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+};
+
+const SCAN_RANGE = 8000;
+const STRIKE_RANGE = 1800;
+const COOLDOWN = 3;
+const HULL = 120;
+const safeSystem = "merkez";
+
+export function campaignConfig(env = {}) {
+  const constructionSeconds = integer(env.KRAGOR_CONSTRUCTION_SECONDS, 86400, 60, 604800);
+  return {
+    constructionSeconds,
+    spawnInterval: integer(env.KRAGOR_SPAWN_SECONDS, constructionSeconds, 60, 604800),
+    threshold: integer(env.KRAGOR_BASE_THRESHOLD, 3, 1, 8),
+    systems: [...new Set(String(env.KRAGOR_CAMPAIGN_SYSTEMS || "sinir,kusak")
+      .split(",").map(s => s.trim()).filter(s => /^[a-z0-9_:-]{1,64}$/.test(s) && s !== safeSystem))].slice(0, 8),
+  };
+}
+
+const migration = new WeakMap();
+export function ensureKragorCampaign(db) {
+  const existing = migration.get(db);
+  if (existing) return existing;
+  const task = installKragorTables(db).catch(error => {
+    migration.delete(db);
+    throw error;
+  });
+  migration.set(db, task);
+  return task;
+}
+
+async function installKragorTables(db) {
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS kragor_bases (
+      id TEXT PRIMARY KEY, system_id TEXT NOT NULL, anchor_id TEXT NOT NULL,
+      x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, hp INTEGER NOT NULL,
+      created_unix INTEGER NOT NULL, ready_unix INTEGER NOT NULL, active_unix INTEGER,
+      destroyed_unix INTEGER, CHECK (hp BETWEEN 0 AND 120)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS kragor_control (
+      system_id TEXT PRIMARY KEY, owner TEXT NOT NULL CHECK (owner IN ('federation','kragor')),
+      changed_unix INTEGER NOT NULL
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS kragor_surveys (
+      base_id TEXT NOT NULL, pilot_name TEXT NOT NULL, PRIMARY KEY(base_id, pilot_name)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS kragor_strikes (
+      id TEXT PRIMARY KEY, base_id TEXT NOT NULL, pilot_name TEXT NOT NULL,
+      damage INTEGER NOT NULL, ts_unix INTEGER NOT NULL
+    )`),
+  ]);
+  await db.batch([
+    db.prepare("CREATE INDEX IF NOT EXISTS kragor_base_system ON kragor_bases(system_id, created_unix)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS kragor_base_deadline ON kragor_bases(ready_unix) WHERE destroyed_unix IS NULL AND active_unix IS NULL"),
+    db.prepare("CREATE INDEX IF NOT EXISTS kragor_strike_pilot ON kragor_strikes(pilot_name, ts_unix)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS kragor_strike_base ON kragor_strikes(base_id, pilot_name)"),
+  ]);
+}
+
+function updateControl(db, now, threshold, system = null) {
+  const filter = system ? " AND system_id = ?3" : "";
+  const current = system ? " AND kragor_control.system_id = ?3" : "";
+  const filterBy = query => {
+    const stmt = db.prepare(query);
+    return system ? stmt.bind(now, threshold, system) : stmt.bind(now, threshold);
+  };
+  return [
+    filterBy(`INSERT INTO kragor_control (system_id, owner, changed_unix)
+      SELECT system_id, 'kragor', ?1 FROM kragor_bases
+      WHERE active_unix IS NOT NULL AND destroyed_unix IS NULL AND system_id != 'merkez'${filter}
+      GROUP BY system_id HAVING COUNT(*) >= ?2
+      ON CONFLICT(system_id) DO UPDATE SET owner = excluded.owner, changed_unix = excluded.changed_unix
+      WHERE kragor_control.owner != 'kragor'`),
+    filterBy(`UPDATE kragor_control SET owner = 'federation', changed_unix = ?1
+      WHERE owner = 'kragor' AND ?2 > 0${current} AND NOT EXISTS (
+        SELECT 1 FROM kragor_bases WHERE kragor_bases.system_id = kragor_control.system_id
+          AND active_unix IS NOT NULL AND destroyed_unix IS NULL
+      )`),
+  ];
+}
+
+// Timestamp-based, not presence-based. We retain an explicit owner to distinguish
+// a system with two active bases that has been captured from one not yet captured.
+export async function resolveKragorDeadlines(db, now, config) {
+  const due = await db.prepare(`SELECT 1 AS due FROM kragor_bases
+    WHERE active_unix IS NULL AND destroyed_unix IS NULL AND ready_unix <= ?1 LIMIT 1`).bind(now).first();
+  if (!due) return;
+  await db.batch([
+    db.prepare(`UPDATE kragor_bases SET active_unix = ready_unix
+      WHERE active_unix IS NULL AND destroyed_unix IS NULL AND ready_unix <= ?1`).bind(now),
+    ...updateControl(db, now, config.threshold),
+  ]);
+}
+
+const usableLocation = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
+const normalizedSystem = (world, id) => (world.allSystems || world.SYSTEMS)[id];
+const listBodies = world => Object.values(world.allBodies || world.BODIES);
+function candidate(world, system, used) {
+  const bodies = listBodies(world);
+  const anchors = bodies.filter(b => b.system_id === system && !b.lane_id && b.kind !== "star"
+    && !b.namable && b.radius < 4600 && usableLocation(b.pos));
+  const pool = anchors.filter(a => used[a.id] !== true);
+  const stations = Object.values(world.allStations || world.STATIONS).filter(s => s.system_id === system);
+  if (!pool.length) return null;
+  for (let i = 0; i < 12; i++) {
+    const r = crypto.getRandomValues(new Uint32Array(4));
+    const anchor = pool[r[0] % pool.length];
+    // The game's normal body approach arrives on the -Z side. Keep a site
+    // in scanner reach of that arrival while not publishing its exact offset.
+    const angle = -Math.PI / 2 + (r[1] / 2 ** 32 - 0.5) * Math.PI * 0.65;
+    const d = Number(anchor.radius) + 1650 + (r[3] % 651);
+    const point = [anchor.pos[0] + Math.cos(angle) * d, anchor.pos[1] + (r[2] % 801) - 400,
+      anchor.pos[2] + Math.sin(angle) * d];
+    const clear = (obj, margin) => !usableLocation(obj.pos) || Math.hypot(
+      ...point.map((p, j) => p - obj.pos[j])) > Number(obj.radius || 0) + margin;
+    if (bodies.every(b => b.system_id !== system || clear(b, 1200)) && stations.every(s => clear(s, 4600))) {
+      return { anchor: anchor.id, point };
+    }
+  }
+  return null;
+}
+
+// Called on the five-minute scheduler even when no pilot is online. Conditional
+// insertion caps live sites and enforces the per-system cadence across overlapping ticks.
+export async function runKragorCampaign(db, now, config, world) {
+  await resolveKragorDeadlines(db, now, config);
+  for (const system of config.systems) {
+    if (system === safeSystem || !normalizedSystem(world, system)) continue;
+    const recent = await db.prepare(`SELECT anchor_id, created_unix, destroyed_unix FROM kragor_bases
+      WHERE system_id = ?1 AND (destroyed_unix IS NULL OR created_unix > ?2)`)
+      .bind(system, now - config.spawnInterval).all();
+    const rows = recent.results || [];
+    if (rows.some(b => b.created_unix > now - config.spawnInterval)) continue;
+    // Don't start a second construction at the same location while one is alive.
+    const used = Object.fromEntries(rows.filter(b => b.destroyed_unix == null).map(b => [b.anchor_id, true]));
+    const next = candidate(world, system, used) || candidate(world, system, {});
+    if (!next) continue;
+    await db.prepare(`INSERT INTO kragor_bases (id, system_id, anchor_id, x, y, z, hp, created_unix, ready_unix)
+      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+      WHERE ?2 != 'merkez' AND NOT EXISTS (
+        SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND created_unix > ?10
+      ) AND (SELECT COUNT(*) FROM kragor_bases WHERE system_id = ?2 AND destroyed_unix IS NULL) < ?11`)
+      .bind(`kb_${crypto.randomUUID()}`, system, next.anchor, ...next.point, HULL,
+        now, now + config.constructionSeconds, now - config.spawnInterval, config.threshold).run();
+  }
+}
+
+export async function campaignSnapshot(db, now, config, world, pilot = null) {
+  await resolveKragorDeadlines(db, now, config);
+  const [bases, owners] = await Promise.all([
+    db.prepare(`SELECT b.*,
+      CASE WHEN b.system_id = ?2 AND EXISTS (
+        SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?1
+      ) THEN 1 ELSE 0 END AS surveyed,
+      (SELECT COUNT(DISTINCT h.pilot_name) FROM kragor_strikes h WHERE h.base_id = b.id) AS contributors,
+      (SELECT COALESCE(SUM(h.damage),0) FROM kragor_strikes h WHERE h.base_id = b.id AND h.pilot_name = ?1) AS your_damage
+      FROM kragor_bases b WHERE b.destroyed_unix IS NULL OR b.destroyed_unix > ?3
+      ORDER BY b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", pilot?.system_id || "", now - 86400).all(),
+    db.prepare("SELECT system_id, owner, changed_unix FROM kragor_control").all(),
+  ]);
+  const control = new Map(owners.results?.map(s => [s.system_id, s]));
+  const anchor = new Map(listBodies(world).map(b => [b.id, b]));
+  const groups = new Map();
+  for (const row of bases.results || []) {
+    if (row.system_id === safeSystem) continue;
+    const state = row.destroyed_unix != null ? "destroyed" : row.active_unix != null ? "active" : "constructing";
+    const system = normalizedSystem(world, row.system_id);
+    if (!system) continue;
+    const status = control.get(row.system_id);
+    if (!groups.has(row.system_id)) groups.set(row.system_id, {
+      system_id: row.system_id, name: system.name, name_en: system.name_en || system.name,
+      owner: status?.owner || "federation", changed_unix: status?.changed_unix || null,
+      active_bases: 0, threshold: config.threshold, bases: [],
+    });
+    const group = groups.get(row.system_id);
+    if (state === "active") group.active_bases += 1;
+    const body = anchor.get(row.anchor_id);
+    group.bases.push({
+      id: row.id, state, hp: row.hp, max_hp: HULL, ready_unix: row.ready_unix,
+      remaining_seconds: Math.max(0, row.ready_unix - now),
+      destroyed_unix: row.destroyed_unix, anchor_id: row.anchor_id,
+      anchor_name: body?.name || row.anchor_id, anchor_name_en: body?.name_en || body?.name || row.anchor_id,
+      contributors: row.contributors, your_damage: row.your_damage,
+      ...(row.surveyed && state !== "destroyed" ? { pos: [row.x, row.y, row.z] } : {}),
+    });
+  }
+  return { systems: [...groups.values()], scan_range: SCAN_RANGE, strike_range: STRIKE_RANGE };
+}
+
+// Geometry is checked against the authenticated pilot's stored pose. The client
+// never gets to submit positions or damage, and discovery belongs to each pilot.
+const failure = (error, error_en, status = 400) => ({ ok: false, error, error_en, status });
+export async function kragorCampaignAction(db, body, pilot, now, config) {
+  if (pilot.system_id === safeSystem || pilot.docked_station_id || pilot.autopilot_json) {
+    return failure("Önce hedef yıldız sistemine uçun ve manuel uçuşa geçin.", "Fly to the target star system and switch to manual flight.");
+  }
+  const id = String(body.base_id || "");
+  if (!/^kb_[0-9a-f-]{36}$/.test(id)) return failure("Kragor üssü bulunamadı.", "Kragor base not found.", 404);
+  await resolveKragorDeadlines(db, now, config);
+  const base = await db.prepare(`SELECT * FROM kragor_bases WHERE id = ?1
+    AND system_id = ?2 AND destroyed_unix IS NULL`).bind(id, pilot.system_id).first();
+  if (!base) return failure("Kragor üssü bu sistemde değil veya zaten yok edildi.", "This Kragor base is in another system or already destroyed.", 404);
+  const distance = Math.hypot(pilot.pos_x - base.x, pilot.pos_y - base.y, pilot.pos_z - base.z);
+  const poseGuard = rangeParam => `EXISTS (
+    SELECT 1 FROM pilots p WHERE p.pilot_name = ?2 AND p.system_id = b.system_id AND p.token = ?4
+      AND p.docked_station_id IS NULL AND p.autopilot_json IS NULL
+      AND (p.pos_x-b.x)*(p.pos_x-b.x)+(p.pos_y-b.y)*(p.pos_y-b.y)+(p.pos_z-b.z)*(p.pos_z-b.z) <= ${rangeParam}
+  )`;
+  if (body.cmd === "scan_kragor_base") {
+    if (!(distance <= SCAN_RANGE)) return failure("Sinyal menzil dışında. İstihbaratta belirtilen gök cismine yaklaşın.", "Signal out of range. Approach the celestial body in the intelligence report.");
+    await db.prepare(`INSERT OR IGNORE INTO kragor_surveys (base_id, pilot_name)
+      SELECT b.id, ?2 FROM kragor_bases b WHERE b.id = ?1 AND b.destroyed_unix IS NULL
+      AND ${poseGuard("?3")}`).bind(id, pilot.pilot_name, SCAN_RANGE ** 2, pilot.token).run();
+    const surveyed = await db.prepare("SELECT 1 AS found FROM kragor_surveys WHERE base_id = ?1 AND pilot_name = ?2")
+      .bind(id, pilot.pilot_name).first();
+    return surveyed ? { ok: true, message: "Kragor üssünün konumu kokpitte işaretlendi.", message_en: "Kragor base marked in the cockpit." }
+      : failure("Tarama sırasında hedef veya konum değişti.", "The target or position changed during the scan.", 409);
+  }
+  if (!(distance <= STRIKE_RANGE)) return failure("Ateş menziline girmek için Kragor üssüne yaklaşın.", "Approach the Kragor base to reach firing range.");
+  const strike = crypto.randomUUID();
+  const writes = await db.batch([
+    db.prepare(`INSERT INTO kragor_strikes (id, base_id, pilot_name, damage, ts_unix)
+      SELECT ?5, b.id, ?2, MIN(b.hp, 18 + MIN(5, MAX(0, COALESCE(
+        (SELECT weapon_level FROM pilots WHERE pilot_name = ?2),0)))*4), ?6
+      FROM kragor_bases b WHERE b.id = ?1 AND b.destroyed_unix IS NULL AND b.hp > 0
+      AND ${poseGuard("?3")}
+      AND EXISTS (SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?2)
+      AND NOT EXISTS (SELECT 1 FROM kragor_strikes h WHERE h.pilot_name = ?2 AND h.ts_unix > ?6 - ?7)`
+    ).bind(id, pilot.pilot_name, STRIKE_RANGE ** 2, pilot.token, strike, now, COOLDOWN),
+    db.prepare(`UPDATE kragor_bases SET
+      hp = hp - (SELECT damage FROM kragor_strikes WHERE id = ?1),
+      destroyed_unix = CASE WHEN hp <= (SELECT damage FROM kragor_strikes WHERE id = ?1) THEN ?3 ELSE NULL END
+      WHERE id = ?2 AND EXISTS (SELECT 1 FROM kragor_strikes WHERE id = ?1)`).bind(strike, id, now),
+    ...updateControl(db, now, config.threshold, pilot.system_id),
+  ]);
+  if (!writes[0]?.meta?.changes) return failure("Önce hedefi tarayın; atışlar arasında üç saniye bekleyin.", "Scan the target first; wait three seconds between strikes.", 409);
+  const remaining = await db.prepare("SELECT hp FROM kragor_bases WHERE id = ?1").bind(id).first();
+  return {
+    ok: true,
+    message: remaining.hp === 0 ? "Ortak saldırı Kragor üssünü yok etti." : `Kragor üssü vuruldu · ${remaining.hp}/${HULL} gövde`,
+    message_en: remaining.hp === 0 ? "The joint assault destroyed the Kragor base." : `Kragor base hit · ${remaining.hp}/${HULL} hull`,
+  };
+}
