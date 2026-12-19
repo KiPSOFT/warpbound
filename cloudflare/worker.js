@@ -21,6 +21,8 @@ import { campaignConfig, campaignSnapshot, ensureKragorCampaign, kragorCampaignA
 const campaignSettings = new WeakMap();
 const configForCampaign = db => campaignSettings.get(db) || campaignConfig();
 
+import { flightTrack, sampleFlight, flightWire } from "./autopilot-path.js";
+
 const APP_VERSION = "0.2.1";
 const PRESENCE_TTL_SEC = 180;
 
@@ -603,16 +605,22 @@ async function advancePilotTimers(db, pilotRow) {
 
   // 2. Advance offline/online autopilot!
   if (ap && ap.arrive_unix) {
-    const startUnix = ap.start_unix || (ap.arrive_unix - 10);
+    const flightNow = ap.track ? Date.now() / 1000 : now;
+    const startUnix = ap.start_unix ?? (ap.arrive_unix - 10);
     const totalDur = Math.max(1, ap.arrive_unix - startUnix);
-    const frac = Math.max(0, Math.min(1, (now - startUnix) / totalDur));
+    const frac = Math.max(0, Math.min(1, (flightNow - startUnix) / totalDur));
     const hasFuelBudget = typeof ap.fuel_cost === "number" && ap.fuel_cost > 0 && typeof ap.start_fuel === "number";
     const burned = hasFuelBudget ? ap.fuel_cost * frac : 0;
     const remainingFuel = hasFuelBudget ? ap.start_fuel - burned : pilotRow.fuel;
 
     // Auto-stop autopilot immediately if fuel runs out mid-flight!
     if (remainingFuel <= 0.05) {
-      if (
+      if (ap.track && hasFuelBudget) {
+        const stopAt = startUnix + totalDur * Math.max(0, Math.min(1, ap.start_fuel / ap.fuel_cost));
+        const pose = sampleFlight(ap.track, stopAt);
+        if (stopAt >= ap.track.approach_unix) pilotRow.system_id = ap.target_system_id;
+        [pilotRow.pos_x, pilotRow.pos_y, pilotRow.pos_z] = pose.pos;
+      } else if (
         ap.stage_code === "cruising" &&
         Array.isArray(ap.start_pos) &&
         Array.isArray(ap.target_pos) &&
@@ -630,7 +638,7 @@ async function advancePilotTimers(db, pilotRow) {
       ap = null;
       pilotRow._apArrived = true;
       changed = true;
-    } else if (now >= ap.arrive_unix) {
+    } else if (flightNow >= ap.arrive_unix) {
       if (hasFuelBudget) pilotRow.fuel = Math.max(0, ap.start_fuel - ap.fuel_cost);
       pilotRow.system_id = ap.target_system_id || pilotRow.system_id;
       const exp = parseJsonSafe(pilotRow.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
@@ -666,9 +674,7 @@ async function advancePilotTimers(db, pilotRow) {
         pilotRow.docked_station_id = null;
         pilotRow.last_notice = `${tb.name} hedefine ulaşıldı. Taramaya hazır!`;
       } else {
-        pilotRow.pos_x = 0;
-        pilotRow.pos_y = 45;
-        pilotRow.pos_z = 450;
+        [pilotRow.pos_x, pilotRow.pos_y, pilotRow.pos_z] = ap.track?.points?.at(-1) || [0,45,450];
         pilotRow.docked_station_id = null;
         pilotRow.last_notice = `${ap.target_name || pilotRow.system_id} sistemine ulaşıldı.`;
       }
@@ -702,7 +708,12 @@ async function advancePilotTimers(db, pilotRow) {
         pilotRow.fuel = Math.max(0, remainingFuel);
         changed = true;
       }
-      if (
+      if (ap.track) {
+        const pose = sampleFlight(ap.track, flightNow);
+        if (flightNow >= ap.track.approach_unix) pilotRow.system_id = ap.target_system_id;
+        [pilotRow.pos_x, pilotRow.pos_y, pilotRow.pos_z] = pose.pos;
+        changed = true;
+      } else if (
         ap.stage_code === "cruising" &&
         Array.isArray(ap.start_pos) &&
         Array.isArray(ap.target_pos)
@@ -762,7 +773,8 @@ function projectRemotePilotPose(op, dynWorld, now) {
   let dir = null;
   const oap = parseJsonSafe(op.autopilot_json, null);
   if (oap) {
-    if (now >= (oap.arrive_unix || 0)) {
+    const flightNow = oap.track ? Date.now() / 1000 : now;
+    if (flightNow >= (oap.arrive_unix || 0)) {
       sysId = oap.target_system_id || sysId;
       if (oap.target_station_id && dynWorld.allStations[oap.target_station_id]) {
         const st = dynWorld.allStations[oap.target_station_id];
@@ -780,6 +792,15 @@ function projectRemotePilotPose(op, dynWorld, now) {
           ? [...oap.target_pos]
           : [0, 45, 450];
         docked = null;
+      }
+    } else if (oap.track) {
+      pos = sampleFlight(oap.track, flightNow).pos;
+      if (flightNow >= oap.track.approach_unix) {
+        sysId = oap.target_system_id || sysId;
+        const next = sampleFlight(oap.track, flightNow + 0.08).pos;
+        vel = next.map((v,i)=>(v-pos[i])/0.08);
+        const speed = Math.hypot(...vel);
+        if (speed > 1) dir = vel.map(v=>v/speed);
       }
     } else if (oap.stage_code === "cruising" && Array.isArray(oap.start_pos) && Array.isArray(oap.target_pos)) {
       const dur = Math.max(1, (oap.arrive_unix || now) - (oap.start_unix || now));
@@ -823,7 +844,10 @@ async function buildSyncPayload(db, p, forcePose = false) {
   const activeMissions = parseJsonSafe(p.active_missions_json, []);
   const ap = parseJsonSafe(p.autopilot_json, null);
   const exp = parseJsonSafe(p.exploration_json, { visited_systems: ["merkez"], scanned_bodies: [], charted_routes: [], pending_data: [] });
-  const myPos = [p.pos_x, p.pos_y, p.pos_z];
+  const flightNow = ap?.track ? Date.now() / 1000 : now;
+  const myFlight = ap?.track ? sampleFlight(ap.track, flightNow) : null;
+  const mySystem = ap?.track && flightNow >= ap.track.approach_unix ? ap.target_system_id : p.system_id;
+  const myPos = myFlight?.pos || [p.pos_x, p.pos_y, p.pos_z];
 
   // Board missions, completed missions, global notices, markets, remote players, chats, credits leaderboard
   const [boardRes, compRes, gnRes, otherPilotsRes, guestsRes, stChatRes, galChatRes, dmRes, discRes, laneRes, dynWorld, uniCfg, topRichRes, pendingSysRes, myRankRow] = await Promise.all([
@@ -942,7 +966,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     station_delivery_receipts: true,
     pilot: {
       pilot_name: p.pilot_name,
-      system_id: p.system_id,
+      system_id: mySystem,
       pos: myPos,
       credits: p.credits,
       fuel: p.fuel,
@@ -961,11 +985,12 @@ async function buildSyncPayload(db, p, forcePose = false) {
         target_system_id: ap.target_system_id,
         target_station_id: ap.target_station_id || null,
         target_body_id: ap.target_body_id || null,
-        stage_code: ap.stage_code === "warp_transit" && ap.start_unix && (now - ap.start_unix) < 2
+        stage_code: myFlight?.stage || (ap.stage_code === "warp_transit" && ap.start_unix && (now - ap.start_unix) < 2
           ? "warp_charging"
-          : (ap.stage_code || "cruising"),
-        eta_sec: Math.max(0, (ap.arrive_unix || now) - now),
+          : (ap.stage_code || "cruising")),
+        eta_sec: Math.max(0, (ap.arrive_unix || flightNow) - flightNow),
         turbo: Boolean(ap.turbo),
+        ...(ap.track ? { track: flightWire(ap, flightNow) } : {}),
       } : null,
       notice: p.last_notice || "",
     },
@@ -1913,7 +1938,17 @@ export default {
         }
         const curSys = allSystems[p.system_id] || allSystems.merkez;
         const ly = dist2(curSys.coords, tSys.coords);
+        const warp = curSys.id !== tSys.id;
+        if ((tSt && tSt.system_id !== tSys.id) || (tBody && tBody.system_id !== tSys.id)) {
+          return jsonResp({ ok:false, error:"Hedef belirtilen sistemde değil.", error_en:"The destination is not in the selected system." }, 400);
+        }
         let startPos = [p.pos_x, p.pos_y, p.pos_z];
+        const departurePort = p.docked_station_id && allStations[p.docked_station_id];
+        if (departurePort) {
+          // Use the same outside-hangar position as an ordinary departure.
+          startPos = [departurePort.pos[0], departurePort.pos[1] + 25,
+            departurePort.pos[2] - ((departurePort.radius || 220) + 280)];
+        }
         if (!p.docked_station_id && Array.isArray(body.pos) && body.pos.length === 3) {
           const cp = body.pos.map(Number);
           if (cp.every(Number.isFinite) && dist3(startPos, cp) <= 2600) {
@@ -1929,22 +1964,24 @@ export default {
           const dx = startPos[0] - tBody.pos[0];
           const dy = startPos[1] - tBody.pos[1];
           const dz = startPos[2] - tBody.pos[2];
-          const len = Math.hypot(dx, dy, dz) || 1;
-          const safeDist = tBody.radius + 950;
-          targetPos = [
-            tBody.pos[0] + (dx / len) * safeDist,
-            tBody.pos[1] + (dy / len) * safeDist,
-            tBody.pos[2] + (dz / len) * safeDist,
-          ];
+          const len = Math.hypot(dx, dy, dz);
+          const safeDist = tBody.radius + (tBody.planet_type === "star" || /yildiz|gunes|kizil_cuce/.test(tBody.id) ? 1600 : 950);
+          targetPos = warp || len < 1
+            ? [tBody.pos[0], tBody.pos[1], tBody.pos[2] - safeDist]
+            : [tBody.pos[0] + (dx / len) * safeDist, tBody.pos[1] + (dy / len) * safeDist,
+                tBody.pos[2] + (dz / len) * safeDist];
         }
-        const inSysDist = ly <= 0.1 ? dist3(startPos, targetPos) : 0;
+        if (!tSt && !tBody) targetPos = warp ? [0, 45, 450] : startPos;
+        const inSysDist = warp ? 0 : dist3(startPos, targetPos);
         const cruiseSpeed = (caps.spec.max_speed || 420) * 1.15;
-        const cruiseDist = tSt ? Math.max(0, inSysDist - 480) : inSysDist;
-        const dockSec = tSt ? 2.0 : 0;
-        const eta = ly > 0.1
-          ? Math.max(9, Math.min(18, Math.round(9.4 + ly * 0.4)))
-          : Math.max(2, Math.round((cruiseDist / cruiseSpeed) + dockSec));
-        const fuelCost = ly > 0.1
+        const track = flightTrack({
+          from:p.system_id, start:startPos, destination:targetPos, sameSystem:!warp,
+          bodies:Object.values(allBodies).filter(b=>b.system_id===tSys.id), speed:cruiseSpeed,
+          warpSeconds:Math.max(6,Math.min(15,Math.round(6.4+ly*0.4))), station:tSt,
+          now:Date.now()/1000,
+        });
+        if (!track) return jsonResp({ ok:false, error:"Güvenli otopilot rotası bulunamadı.", error_en:"No safe autopilot approach was found." }, 400);
+        const fuelCost = warp
           ? Math.ceil(ly * caps.spec.burn + 1.9 * 0.9)
           : Math.ceil(Math.max(1, (inSysDist / 1000) * 0.85));
         if (p.fuel <= 0.5) {
@@ -1952,20 +1989,22 @@ export default {
         }
         const lowFuelWarn = p.fuel + 1e-6 < fuelCost;
         p.docked_station_id = null;
+        [p.pos_x, p.pos_y, p.pos_z] = startPos;
         const targetName = tSt ? tSt.name : (tBody ? tBody.name : tSys.name);
         p.autopilot_json = JSON.stringify({
           target_name: targetName,
           target_system_id: tSys.id,
           target_station_id: tSt ? tSt.id : null,
           target_body_id: tBody ? tBody.id : null,
-          start_unix: now,
+          start_unix: track.start_unix,
           start_pos: startPos,
           target_pos: targetPos,
           start_fuel: p.fuel,
           fuel_cost: fuelCost,
-          stage_code: ly > 0.1 ? "warp_transit" : "cruising",
-          arrive_unix: now + eta,
+          stage_code: warp ? "warp_transit" : "cruising",
+          arrive_unix: track.arrive_unix,
           turbo: false,
+          track,
         });
         msg = lowFuelWarn
           ? `⚠️ Uyarı: Yakıt bu rota için yetersiz (${fuelCost} gerekli, mevcut ${Math.round(p.fuel)})! Yakıt bitince otopilot otomatik duracak.`
@@ -1986,17 +2025,22 @@ export default {
         const curPos = [p.pos_x, p.pos_y, p.pos_z];
         const targetPos = Array.isArray(ap.target_pos) && ap.target_pos.length === 3 ? ap.target_pos : curPos;
         const remDist = dist3(curPos, targetPos);
-        const cruiseDist = ap.target_station_id ? Math.max(0, remDist - 480) : remDist;
         const cruiseSpeed = (caps.spec.max_speed || 420) * 1.15 * (nextTurbo ? 2.2 : 1.0);
-        const dockSec = ap.target_station_id ? 2.2 : 0;
-        const eta = Math.max(2, Math.ceil((cruiseDist / cruiseSpeed) + dockSec + 1.0));
+        const track = flightTrack({
+          from:p.system_id,start:curPos,destination:targetPos,sameSystem:true,
+          bodies:Object.values(allBodies).filter(b=>b.system_id===p.system_id),speed:cruiseSpeed,
+          station:ap.target_station_id,now:Date.now()/1000,
+        });
+        if (!track) return jsonResp({ok:false,error:"Güvenli turbo rotası bulunamadı.",error_en:"No safe turbo approach was found."},400);
+        const eta = Math.ceil(track.arrive_unix-track.start_unix);
         const fuelCost = Math.ceil(Math.max(1, (remDist / 1000) * 0.85 * (nextTurbo ? 1.85 : 1.0)));
         ap.turbo = nextTurbo;
-        ap.start_unix = now;
+        ap.start_unix = track.start_unix;
         ap.start_pos = curPos;
         ap.start_fuel = p.fuel;
         ap.fuel_cost = fuelCost;
-        ap.arrive_unix = now + eta;
+        ap.arrive_unix = track.arrive_unix;
+        ap.track = track;
         p.autopilot_json = JSON.stringify(ap);
         msg = nextTurbo
           ? `⚡ Otopilot Turbo AÇIK (2.2x hız · ETA ~${eta}s)`
