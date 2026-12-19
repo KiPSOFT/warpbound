@@ -142,14 +142,21 @@ export function stationServiceCandidates(world, laneRows = [], signals = [], exc
     || (b.fuelPct ?? 1000) - (a.fuelPct ?? 1000) || a.systemId.localeCompare(b.systemId));
 }
 
+// Keep both the station and enough room for the arrival/docking corridor.
+export function stationPositionIsClear(world, systemId, p) {
+  if (!validPos(p)) return false;
+  const bodies = Object.values(world.allBodies || {}).filter(v => v.system_id === systemId && validPos(v.pos));
+  const stations = Object.values(world.allStations).filter(v => v.system_id === systemId && validPos(v.pos));
+  return bodies.every(obj => dist(obj.pos,p) >= (Number(obj.radius) || 0) + 2400)
+    && stations.every(st => dist(st.pos,p) >= Math.max(8000,(Number(st.dock_r) || 620) + 2300));
+}
+
 export function stationServicePosition(world, { systemId, anchor }) {
-  const obstacles = [...Object.values(world.allBodies || {}), ...Object.values(world.allStations)]
-    .filter(v => v.system_id === systemId && validPos(v.pos));
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 18; i++) {
     const angle = i * 2.399963;
-    const offset = 3000 + i * 1100;
+    const offset = 3000 + i * 1300;
     const p = [anchor[0] + Math.cos(angle) * offset, anchor[1] + 240, anchor[2] + Math.sin(angle) * offset].map(Math.round);
-    if (obstacles.every(obj => dist(obj.pos, p) >= (Number(obj.radius) || 0) + 2200)) return p;
+    if (stationPositionIsClear(world, systemId, p)) return p;
   }
   return null;
 }
