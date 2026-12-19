@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Warpbound | Multiplayer 3D Space Flight Simulator</title>
   <meta name="description" content="Play Warpbound in your browser, a multiplayer 3D space flight simulator. Mine asteroids, trade at orbital stations, and explore a shared galaxy." />
   <meta name="robots" content="index, follow" />
@@ -40,9 +40,10 @@
 </head>
 <body>
   <canvas id="game" tabindex="0"></canvas>
-  <input id="warpbound-mobile-input" aria-label="Game keyboard input" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+  <input id="warpbound-mobile-input" tabindex="-1" aria-label="Game keyboard input" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
   <main id="loading">
     <h1>Warpbound — Multiplayer 3D Space Flight Simulator</h1>
+    <p role="status">Loading Warpbound…</p>
     <p>Fly from the cockpit, mine asteroids, trade at orbital stations, and battle Kragor raiders in a shared galaxy shaped by Universea. Play in your browser or download the desktop game for macOS, Windows, and Linux.</p>
     <section class="pilot-overview" aria-labelledby="pilot-overview-title">
       <h2 id="pilot-overview-title">What can you do in Warpbound?</h2>
@@ -60,7 +61,6 @@
       </ul>
       <p>For your first flight, check the station missions in Core. After that, choose your own path.</p>
     </section>
-    <p role="status">Loading Warpbound…</p>
     <nav aria-label="Site links">
       <a href="/pano">Galactic Board and Leaderboard</a>
       <a href="https://github.com/KiPSOFT/warpbound/releases" >Desktop downloads</a>

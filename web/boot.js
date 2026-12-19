@@ -13,6 +13,9 @@ function showStatus(message, showLinks = false) {
   if (!status) {
     status = document.createElement("div");
     status.id = "loading";
+    const messageNode = document.createElement("p");
+    messageNode.setAttribute("role", "status");
+    status.append(messageNode);
     document.body.append(status);
   }
   const messageNode = status.querySelector?.('[role="status"]') || status;
@@ -72,5 +75,5 @@ window.addEventListener("beforeunload", notifyLeave);
   const binary = new Request(new URL("./warpbound_bg.wasm", import.meta.url), { cache: "no-cache" });
   await init({ module_or_path: binary });
   const canvas = document.getElementById("game");
-  if (canvas) canvas.focus();
+  if (canvas) canvas.focus({ preventScroll: true });
 })();

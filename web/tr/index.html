@@ -2,7 +2,7 @@
 <html lang="tr">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Warpbound | Çok Oyunculu 3D Uzay Simülasyonu</title>
   <meta name="description" content="Warpbound’u tarayıcıda oyna: çok oyunculu 3D uzay simülasyonunda asteroid madenciliği yap, istasyonlarda ticaret et ve yeni yıldız sistemleri keşfet." />
   <meta name="robots" content="index, follow" />
@@ -40,9 +40,10 @@
 </head>
 <body>
   <canvas id="game" tabindex="0"></canvas>
-  <input id="warpbound-mobile-input" aria-label="Oyun klavye girişi" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
+  <input id="warpbound-mobile-input" tabindex="-1" aria-label="Oyun klavye girişi" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" />
   <main id="loading">
     <h1>Warpbound — Çok Oyunculu 3D Uzay Simülasyonu</h1>
+    <p role="status">Warpbound yükleniyor…</p>
     <p>Rust ve wgpu/WebGPU ile geliştirilmiş çok oyunculu 3D uzay uçuş, madencilik, ticaret, çatışma ve galaksi keşfi oyunu. Tarayıcıda doğrudan oynayın veya macOS, Windows ve Linux masaüstü sürümlerini indirin.</p>
     <section class="pilot-overview" aria-labelledby="pilot-overview-title">
       <h2 id="pilot-overview-title">Oyunda neler yapabilirsin?</h2>
@@ -60,7 +61,6 @@
       </ul>
       <p>İlk uçuş için Merkez’deki istasyon görevlerine bak. Sonrası sana kalmış.</p>
     </section>
-    <p role="status">Warpbound yükleniyor…</p>
     <nav aria-label="Site bağlantıları">
       <a href="/tr/pano">Galaktik Pano ve Liderlik Tablosu</a>
       <a href="https://github.com/KiPSOFT/warpbound/releases">Masaüstü sürümleri</a>
