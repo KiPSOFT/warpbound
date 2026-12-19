@@ -1,6 +1,7 @@
 use super::*;
 pub(super) mod board_route;
 pub(super) mod frontier;
+mod galaxy;
 pub(super) mod services;
 use controls::EDGE;
 
@@ -420,6 +421,7 @@ impl Interface {
                 ui.add_space(6.);
             }
             let height = (size.y - (ui.cursor().top() - top) - 4.).max(80.);
+            let kragor_campaign = self.net.data["kragor_campaign"].clone();
             let split = self.tab <= 1 && size.x >= 780. && height >= 300.;
             let stars = self.tab == 1;
             let mut list = |ui: &mut Ui| {
@@ -471,7 +473,7 @@ impl Interface {
                         vec2(width, height),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            chart(ui, d, stars, vec2(width, height), en);
+                            chart(ui, d, &kragor_campaign, stars, vec2(width, height), en);
                         },
                     );
                     ui.add_space(12.);
@@ -510,7 +512,7 @@ fn tab_contents(
             let stars = tab == 1;
             let objects = chart_objects(d, sys, stars);
             if !split {
-                chart(ui, d, stars, vec2(ui.available_width(), 230.), en);
+                chart(ui, d, &net.data["kragor_campaign"], stars, vec2(ui.available_width(), 230.), en);
             }
             services::card(ui, |ui| {
                 services::title(
@@ -720,7 +722,11 @@ fn chart_objects<'a>(d: &'a Value, sys: &'a Value, stars: bool) -> Vec<(&'a Valu
         .collect()
 }
 
-fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
+fn chart(ui: &mut Ui, d: &Value, campaign: &Value, stars: bool, size: Vec2, en: bool) {
+    if stars {
+        galaxy::draw(ui, d, campaign, size, en);
+        return;
+    }
     let Some(sys) = rows(&d["systems"])
         .iter()
         .find(|v| v["id"] == d["system_id"])
@@ -728,30 +734,23 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
         return;
     };
 
-    let objects = chart_objects(d, sys, stars);
+    let objects = chart_objects(d, sys, false);
     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
     let p = ui.painter_at(r);
     p.rect_filled(r, 8., Color32::from_rgb(9, 13, 18));
     p.rect_stroke(r, 8., Stroke::new(1_f32, EDGE), StrokeKind::Inside);
-    if !stars {
-        let grid = Stroke::new(1_f32, CYAN.gamma_multiply(0.075));
-        for i in 1..(r.width() / 42.).ceil() as i32 {
-            p.vline(r.left() + 42. * i as f32, r.y_range(), grid);
-        }
-        for i in 1..(r.height() / 42.).ceil() as i32 {
-            p.hline(r.x_range(), r.top() + 42. * i as f32, grid);
-        }
+    let grid = Stroke::new(1_f32, CYAN.gamma_multiply(0.075));
+    for i in 1..(r.width() / 42.).ceil() as i32 {
+        p.vline(r.left() + 42. * i as f32, r.y_range(), grid);
+    }
+    for i in 1..(r.height() / 42.).ceil() as i32 {
+        p.hline(r.x_range(), r.top() + 42. * i as f32, grid);
     }
     let r = r.shrink2(vec2(10., 22.));
     let coords = |v: &Value| {
-        let (x, y) = if stars {
-            ("map_x", "map_y")
-        } else {
-            ("x", "z")
-        };
         vec2(
-            v[x].as_f64().unwrap_or_default() as f32,
-            -v[y].as_f64().unwrap_or_default() as f32,
+            v["x"].as_f64().unwrap_or_default() as f32,
+            -v["z"].as_f64().unwrap_or_default() as f32,
         )
     };
     let ship = vec2(
@@ -762,99 +761,53 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
     for (v, _) in &objects {
         bounds.extend_with(coords(v).to_pos2());
     }
-    if !stars {
-        bounds.extend_with(ship.to_pos2());
-    }
+    bounds.extend_with(ship.to_pos2());
     let scale =
         0.78 * (r.width() / bounds.width().max(1.)).min(r.height() / bounds.height().max(1.));
     let project = |a: Vec2| r.center() + (a - bounds.center().to_vec2()) * scale;
     let point = |v: &Value| project(coords(v));
     let mut labels = vec![];
-    if !stars {
-        // Draw concentric orbital rings centered on the system's star(s) barycenter
-        let star_pts: Vec<Vec2> = objects
+    // Draw concentric orbital rings centered on the system's star(s) barycenter
+    let star_pts: Vec<Vec2> = objects
+        .iter()
+        .filter(|(v, k)| *k == "bodies" && v["kind"] == "star")
+        .map(|(v, _)| coords(v))
+        .collect();
+    if !star_pts.is_empty() {
+        let bary = star_pts
             .iter()
-            .filter(|(v, k)| *k == "bodies" && v["kind"] == "star")
-            .map(|(v, _)| coords(v))
-            .collect();
-        if !star_pts.is_empty() {
-            let bary = star_pts
-                .iter()
-                .copied()
-                .fold(Vec2::ZERO, |acc, v| acc + v)
-                / (star_pts.len() as f32);
-            let bary_px = project(bary);
-            for (v, k) in &objects {
-                if *k != "bodies" {
-                    continue;
-                }
-                let bk = v["kind"].as_str().unwrap_or("");
-                if matches!(bk, "planet" | "asteroid_belt") {
-                    let r_px = (coords(v) - bary).length() * scale;
-                    if r_px > 6. {
-                        let col = if bk == "asteroid_belt" {
-                            GOLD.gamma_multiply(0.18)
-                        } else {
-                            CYAN.gamma_multiply(0.16)
-                        };
-                        p.circle_stroke(bary_px, r_px, Stroke::new(1_f32, col));
-                    }
+            .copied()
+            .fold(Vec2::ZERO, |acc, v| acc + v)
+            / (star_pts.len() as f32);
+        let bary_px = project(bary);
+        for (v, k) in &objects {
+            if *k != "bodies" {
+                continue;
+            }
+            let bk = v["kind"].as_str().unwrap_or("");
+            if matches!(bk, "planet" | "asteroid_belt") {
+                let r_px = (coords(v) - bary).length() * scale;
+                if r_px > 6. {
+                    let col = if bk == "asteroid_belt" {
+                        GOLD.gamma_multiply(0.18)
+                    } else {
+                        CYAN.gamma_multiply(0.16)
+                    };
+                    p.circle_stroke(bary_px, r_px, Stroke::new(1_f32, col));
                 }
             }
         }
-        let at = project(ship);
-        p.circle_filled(at, 5., CYAN);
-        let label = p.text(
-            at + vec2(0., 10.),
-            Align2::CENTER_TOP,
-            tr(en, "GEMİNİZ", "YOUR SHIP"),
-            FontId::proportional(12.),
-            CYAN,
-        );
-        labels.push(label.expand(3.));
     }
-    if stars {
-        p.circle_stroke(
-            point(sys),
-            scale * d["warp_range"].as_f64().unwrap_or_default() as f32,
-            Stroke::new(1.5_f32, CYAN.gamma_multiply(0.28)),
-        );
-        for lane in rows(&d["warp_lanes"]) {
-            let at = |key: &str| {
-                objects
-                    .iter()
-                    .find(|(v, _)| v["id"] == lane[key])
-                    .map(|(v, _)| point(v))
-            };
-            if let (Some(a), Some(b)) = (at("from"), at("to")) {
-                let mid = a.lerp(b, 0.5) + vec2(0., -12.);
-                let dist = lane["distance_ly"].as_f64().unwrap_or_default();
-                let by = lane["discovered_by"]
-                    .as_str()
-                    .map(|pilot| format!(" · {pilot}"))
-                    .unwrap_or_default();
-                let label = p.text(
-                    mid,
-                    Align2::CENTER_CENTER,
-                    format!("{dist:.1} {}{by}", tr(en, "IY", "LY")),
-                    FontId::monospace(11.),
-                    DIM,
-                );
-                labels.push(label.expand(2.));
-                p.line_segment(
-                    [a, b],
-                    Stroke::new(
-                        1_f32,
-                        if lane["discovered"] == true {
-                            CYAN
-                        } else {
-                            DIM
-                        },
-                    ),
-                );
-            }
-        }
-    }
+    let at = project(ship);
+    p.circle_filled(at, 5., CYAN);
+    let label = p.text(
+        at + vec2(0., 10.),
+        Align2::CENTER_TOP,
+        tr(en, "GEMİNİZ", "YOUR SHIP"),
+        FontId::proportional(12.),
+        CYAN,
+    );
+    labels.push(label.expand(3.));
 
     for (v, kind) in &objects {
         let at = point(v);
@@ -875,7 +828,7 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
                 Stroke::new(1.6_f32, GOLD),
             ));
         } else {
-            p.circle_filled(at, if stars { 7. } else { 5. }, color);
+            p.circle_filled(at, 5., color);
         }
         let galley = p.layout_no_wrap(name_localized(v, en).to_owned(), FontId::monospace(11.), color);
         let size = galley.size();
@@ -902,26 +855,14 @@ fn chart(ui: &mut Ui, d: &Value, stars: bool, size: Vec2, en: bool) {
     p.text(
         r.left_top(),
         Align2::LEFT_BOTTOM,
-        if stars {
-            tr(en, "YILDIZ SİSTEMLERİ", "STAR SYSTEMS")
-        } else {
-            d["system_name"].as_str().unwrap_or_default()
-        },
+        d["system_name"].as_str().unwrap_or_default(),
         FontId::monospace(12.),
         CYAN,
     );
     p.text(
         r.left_bottom(),
         Align2::LEFT_TOP,
-        if stars {
-            tr(en, "Yıldızlar arası rotalar", "Interstellar routes")
-        } else {
-            tr(
-                en,
-                "İstasyonlar ve gök cisimleri",
-                "Stations and celestial bodies",
-            )
-        },
+        tr(en, "İstasyonlar ve gök cisimleri", "Stations and celestial bodies"),
         FontId::proportional(11.),
         DIM,
     );
