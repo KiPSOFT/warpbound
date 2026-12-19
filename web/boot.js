@@ -15,8 +15,9 @@ function showStatus(message, showLinks = false) {
     status.id = "loading";
     document.body.append(status);
   }
-  status.textContent = String(message);
-  if (showLinks) {
+  const messageNode = status.querySelector?.('[role="status"]') || status;
+  messageNode.textContent = String(message);
+  if (showLinks && !status.querySelector?.('a[href*="/releases"]')) {
     const links = document.createElement("div");
     links.style.marginTop = "10px";
     const gh = document.createElement("a");

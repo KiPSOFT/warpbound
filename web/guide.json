@@ -6,6 +6,77 @@
   "subtitle_en": "Survival, exploration, trading, and combat guide for a living galaxy",
   "sections": [
     {
+      "id": "what-you-can-do",
+      "icon": "✦",
+      "accent": "cyan",
+      "title_tr": "Oyunda neler yapabilirsin?",
+      "title_en": "What can you do in Warpbound?",
+      "intro_tr": "İlk uçuş için Merkez’deki istasyon görevlerine bak. Sonrası sana kalmış.",
+      "intro_en": "For your first flight, check the station missions in Core. After that, choose your own path.",
+      "items": [
+        {
+          "key": "Uç ve yanaş",
+          "key_en": "Fly and dock",
+          "tr": "Kokpitten gemini yönet; spiral haritada rota çiz, otopilota geç, sistemler arasında warp yap ve istasyonlara yanaş.",
+          "en": "Fly from the cockpit, chart a course on the spiral map, use autopilot, warp between systems, and dock."
+        },
+        {
+          "key": "Galaksiyi keşfet",
+          "key_en": "Explore the galaxy",
+          "tr": "Gezegenleri ve anomalileri tara, gizli warp rotalarını aç, yeni sistemler bul ve isimsiz gezegenleri adlandır.",
+          "en": "Scan planets and anomalies, unlock hidden warp routes, discover systems, and name uncharted worlds."
+        },
+        {
+          "key": "Maden çıkar ve ticaret yap",
+          "key_en": "Mine and trade",
+          "tr": "Asteroitlerden cevher çıkar; istasyonlarda mal alıp sat ve fiyat farklarından GPL kazan.",
+          "en": "Mine asteroids, buy and sell goods at stations, and earn GPL from price differences."
+        },
+        {
+          "key": "Görev al",
+          "key_en": "Run missions",
+          "tr": "Yanaştığın istasyondan kurye ve nakliye işi al, yükü hedefine teslim et ve ödülünü topla.",
+          "en": "Take courier and freight contracts at your station, deliver the cargo, and collect your reward."
+        },
+        {
+          "key": "Gemini ve rütbeni geliştir",
+          "key_en": "Upgrade and rank up",
+          "tr": "Yeni gemiler al; ambarı, yakıt deposunu, warp sürücüsünü ve fazerleri yükselt. Profilinden terfi hedeflerini takip et.",
+          "en": "Buy ships and upgrade cargo, fuel, warp drive, and phasers. Track promotion goals in your profile."
+        },
+        {
+          "key": "Kragorlarla savaş",
+          "key_en": "Fight the Kragor",
+          "tr": "Akıncıları avla, ganimet topla. Gizli üsleri tara, diğer pilotlarla ortak hasar ver ve bir sistemi Federasyon’a geri kazandır.",
+          "en": "Hunt raiders and collect loot. Scan hidden bases, share damage with other pilots, and reclaim systems for the Federation."
+        },
+        {
+          "key": "İstasyon inşa et",
+          "key_en": "Build stations together",
+          "tr": "Universea’nın ihtiyaç gördüğü şantiyelere malzeme götür. Katkın GPL yerine kurucu payına ve açılış ayrıcalığına yazılır.",
+          "en": "Supply the projects Universea starts where services are needed. Earn founder shares and opening perks instead of GPL."
+        },
+        {
+          "key": "NPC konvoylarına baskın yap",
+          "key_en": "Raid NPC convoys",
+          "tr": "Merkez dışında NPC konvoylarına baskın yap. Çalıntı yük alabilirsin ama aranırken Merkez limanlarına yanaşamazsın.",
+          "en": "Raid NPC convoys outside Core. Take cargo, but Core ports refuse regular docking while you are wanted."
+        },
+        {
+          "key": "Diğer pilotlarla iletişim kur",
+          "key_en": "Meet other pilots",
+          "tr": "Galaksi ve liman sohbetine katıl, yakındaki pilotlara özel mesaj gönder ve ortak hedefler için ekip kur.",
+          "en": "Use galaxy and station chat, message nearby pilots, and team up on shared objectives."
+        },
+        {
+          "key": "İkmal yap ve hayatta kal",
+          "key_en": "Refuel and survive",
+          "tr": "İstasyonda yakıt alıp gemini tamir ettir. Uzayda kalırsan acil ikmal iste; ağır hasarda kurtarma çekicisi devreye girer.",
+          "en": "Refuel and repair at a station. Call for emergency fuel if stranded; a rescue tug responds to critical hull loss."
+        }
+      ]
+    },
+    {
       "id": "controls",
       "icon": "🎮",
       "accent": "cyan",

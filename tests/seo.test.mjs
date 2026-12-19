@@ -75,3 +75,22 @@ test("cockpit initialization uses the page language without resetting a saved ro
     assert.equal(captured, expected);
   }
 });
+
+test("both opening screens show the same localized activity list as the in-game guide", () => {
+  const guide = JSON.parse(resource("guide.json"));
+  const first = guide.sections[0];
+  assert.equal(first.id, "what-you-can-do");
+  assert.ok(first.items.length >= 9);
+  const escape = s => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  for (const [lang, file] of [["en", "index.html"], ["tr", "tr/index.html"]]) {
+    const main = resource(file).match(/<main id="loading">([\s\S]*?)<\/main>/)[1];
+    const section = main.match(/<section class="pilot-overview"[^>]*>([\s\S]*?)<\/section>/)[1];
+    assert.ok(section.includes(escape(first["title_" + lang])));
+    assert.ok(section.includes(escape(first["intro_" + lang])));
+    assert.equal([...section.matchAll(/<li>/g)].length, first.items.length);
+    for (const item of first.items) {
+      assert.ok(section.includes(escape(lang === "en" ? item.key_en : item.key)));
+      assert.ok(section.includes(escape(item[lang])));
+    }
+  }
+});

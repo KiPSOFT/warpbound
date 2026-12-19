@@ -201,7 +201,7 @@
         const itemsHtml = (sec.items || [])
           .map(
             (it) =>
-              `<li><kbd>${esc(it.key || "")}</kbd> ${esc(en ? it.en || it.tr : it.tr || it.en)}</li>`
+              `<li><kbd>${esc(en ? it.key_en || it.key || "" : it.key || "")}</kbd> ${esc(en ? it.en || it.tr : it.tr || it.en)}</li>`
           )
           .join("");
         return `
