@@ -716,7 +716,6 @@ impl Network {
                         "docked_pilots",
                         "pending_system_proposals",
                         "station_projects",
-                        "kragor_campaign",
                     ] {
                         obj.remove(ui_only);
                     }

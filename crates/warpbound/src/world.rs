@@ -907,6 +907,14 @@ impl World {
                 identity,
             );
         }
+        for base in sim.kragor_bases.iter().filter(|base| base.system_id == pilot.system_id) {
+            let (model, material) = if base.constructing {
+                ("construction_station", 3.)
+            } else {
+                ("outpost", 2.)
+            };
+            add(1, model, base.pos, 154., time * 0.028, material, sys.sun_dir, zero, identity);
+        }
         if let Some(orbit) = &self.orbit {
             let id = pilot.ship.spec().id;
             let scale = player_ship_scale(id);
@@ -1709,6 +1717,18 @@ mod tests {
         render(&preview, "construction_approach");
         render(&preview, "construction_inspect");
         preview.universe.systems[0].stations.clear();
+        let empty = render(&preview, "kragor_unseen");
+        preview.kragor_bases.push(yorunge_core::KragorBaseVisual {
+            system_id: preview.pilot.system_id.clone(),
+            pos: Vec3::new(0., 0., 1100.),
+            constructing: true,
+        });
+        let site = render(&preview, "kragor_construction");
+        preview.kragor_bases[0].constructing = false;
+        let base = render(&preview, "kragor_active");
+        assert_ne!(empty, site, "surveyed construction renders 3D geometry");
+        assert_ne!(site, base, "active installation has a different silhouette");
+        preview.kragor_bases.clear();
         preview.universe.systems[0].sky = yorunge_core::universe::Sky::Comet;
         preview.pilot.pos = Vec3::new(13000., 0., 24000.);
         let comet = render(&preview, "sky_comet");
