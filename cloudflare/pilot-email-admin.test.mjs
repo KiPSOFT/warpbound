@@ -174,6 +174,10 @@ test("per-pilot actions are owner-only and accept an exact pilot, never an email
   assert.equal(accepted.status, 202);
   assert.deepEqual(await accepted.json(), {ok:true,status:"queued"});
   assert.deepEqual(db.tests, [other, choice]);
+  db.status = "rate_limited";
+  const duplicate = await check(queue, access, "POST", db, choice);
+  assert.equal(duplicate.status, 429);
+  assert.match((await duplicate.json()).error, /aynı türde e-posta.*Son gönderim kayıtları/);
 });
 
 test("one KiPSOFT row opens one safe preview and sends only after explicit confirmation", async () => {

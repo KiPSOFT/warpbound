@@ -989,7 +989,7 @@ export default {
           not_verified: [409, "Pilotun e-posta adresi henüz doğrulanmamış."],
           already_verified: [409, "Pilotun e-posta adresi zaten doğrulanmış."],
           not_subscribed: [409, "Pilot haftalık bültene abone değil."],
-          rate_limited: [429, "Gönderim sınırına ulaşıldı. Biraz sonra tekrar deneyin."],
+          rate_limited: [429, "Bu pilot için aynı türde e-posta kısa süre önce zaten kuyruğa alındı. Durumunu Son gönderim kayıtları bölümünden kontrol edebilirsin."],
           invalid: [400, "Bu pilot ve e-posta işlemi geçerli değil."],
         };
         const error = Object.hasOwn(known, result.status) ? known[result.status] : null;
