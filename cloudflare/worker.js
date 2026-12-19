@@ -16,7 +16,7 @@ import { CREATE_STATION_DEMAND_TABLE, recordStationServiceSignal } from "./stati
 
 import { ensurePilotRankSchema, pilotRank, rankColumns } from "./pilot-rank.js";
 
-import { campaignConfig, campaignSnapshot, ensureKragorCampaign, kragorCampaignAction, runKragorCampaign } from "./kragor-campaign.js";
+import { campaignConfig, campaignSnapshot, ensureKragorCampaign, kragorCampaignAction, resolveKragorDeadlines } from "./kragor-campaign.js";
 
 const campaignSettings = new WeakMap();
 const configForCampaign = db => campaignSettings.get(db) || campaignConfig();
@@ -1041,7 +1041,7 @@ export default {
       await ensureSeedData(env.DB);
       const now = nowUnix();
       try {
-        await runKragorCampaign(env.DB, now, campaignConfig(env), await loadDynamicUniverse(env.DB, BASE_WORLD));
+        await resolveKragorDeadlines(env.DB, now, campaignConfig(env));
       } catch (error) {
         console.error("Kragor campaign tick failed:", error);
       }

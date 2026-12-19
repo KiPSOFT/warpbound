@@ -48,7 +48,7 @@ export async function loadStationServiceSignals(db, now) {
     WHERE observed_unix >= ?1 ORDER BY observed_unix DESC`).bind(cutoff).all()).results || [];
 }
 
-function graphFor(world, laneRows) {
+export function chartedSystemGraph(world, laneRows) {
   const flags = new Map(laneRows.map(row => [row.lane_id, Boolean(row.discovered)]));
   const lanes = [
     ...BASE_LANES,
@@ -100,7 +100,7 @@ export function stationServiceCandidates(world, laneRows = [], signals = [], exc
     ...stations.filter(s => s.under_construction).map(s => s.system_id),
     ...(world.stationProjects || []).filter(p => p.status === "active").map(p => p.system_id),
   ]);
-  const graph = graphFor(world, laneRows);
+  const graph = chartedSystemGraph(world, laneRows);
   const candidates = [];
   for (const system of Object.values(world.allSystems)) {
     const systemId = system.id;

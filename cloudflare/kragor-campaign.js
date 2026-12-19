@@ -1,4 +1,5 @@
 // Persistent in-game campaign. Mobile Kragor raids and their tactical tick are independent.
+import { chartedSystemGraph } from "./station-demand.js";
 const integer = (value, fallback, min, max) => {
   const n = Number.parseInt(value, 10);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -12,11 +13,13 @@ const safeSystem = "merkez";
 
 export function campaignConfig(env = {}) {
   const constructionSeconds = integer(env.KRAGOR_CONSTRUCTION_SECONDS, 86400, 60, 604800);
+  const allowedSystems = String(env.KRAGOR_CAMPAIGN_SYSTEMS || "").trim();
   return {
     constructionSeconds,
     spawnInterval: integer(env.KRAGOR_SPAWN_SECONDS, constructionSeconds, 60, 604800),
     threshold: integer(env.KRAGOR_BASE_THRESHOLD, 3, 1, 8),
-    systems: [...new Set(String(env.KRAGOR_CAMPAIGN_SYSTEMS || "sinir,kusak")
+    restrictSystems: Boolean(allowedSystems),
+    systems: [...new Set(allowedSystems
       .split(",").map(s => s.trim()).filter(s => /^[a-z0-9_:-]{1,64}$/.test(s) && s !== safeSystem))].slice(0, 8),
   };
 }
@@ -121,29 +124,68 @@ function candidate(world, system, used) {
   return null;
 }
 
-// Called on the five-minute scheduler even when no pilot is online. Conditional
-// insertion caps live sites and enforces the per-system cadence across overlapping ticks.
-export async function runKragorCampaign(db, now, config, world) {
-  await resolveKragorDeadlines(db, now, config);
-  for (const system of config.systems) {
-    if (system === safeSystem || !normalizedSystem(world, system)) continue;
-    const recent = await db.prepare(`SELECT anchor_id, created_unix, destroyed_unix FROM kragor_bases
-      WHERE system_id = ?1 AND (destroyed_unix IS NULL OR created_unix > ?2)`)
-      .bind(system, now - config.spawnInterval).all();
-    const rows = recent.results || [];
-    if (rows.some(b => b.created_unix > now - config.spawnInterval)) continue;
-    // Don't start a second construction at the same location while one is alive.
-    const used = Object.fromEntries(rows.filter(b => b.destroyed_unix == null).map(b => [b.anchor_id, true]));
-    const next = candidate(world, system, used) || candidate(world, system, {});
-    if (!next) continue;
-    await db.prepare(`INSERT INTO kragor_bases (id, system_id, anchor_id, x, y, z, hp, created_unix, ready_unix)
-      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-      WHERE ?2 != 'merkez' AND NOT EXISTS (
-        SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND created_unix > ?10
-      ) AND (SELECT COUNT(*) FROM kragor_bases WHERE system_id = ?2 AND destroyed_unix IS NULL) < ?11`)
-      .bind(`kb_${crypto.randomUUID()}`, system, next.anchor, ...next.point, HULL,
-        now, now + config.constructionSeconds, now - config.spawnInterval, config.threshold).run();
+// Send only viable IDs and strategic aggregates to Universea. Neither
+// untrusted model text nor the model itself determines the exact coordinates.
+export async function kragorConstructionOptions(db, now, config, world) {
+  const allSystems = world.allSystems || world.SYSTEMS;
+  const laneRows = await db.prepare("SELECT lane_id, discovered FROM warp_lanes").all();
+  const graph = chartedSystemGraph({...world, allSystems}, laneRows.results || []);
+  const reachable = new Set([safeSystem]);
+  const pending = [safeSystem];
+  while (pending.length) {
+    for (const [systemId] of graph.get(pending.pop()) || []) {
+      if (reachable.has(systemId)) continue;
+      reachable.add(systemId);
+      pending.push(systemId);
+    }
   }
+  const systems = Object.values(allSystems)
+    .filter(s => s.id !== safeSystem && reachable.has(s.id)
+      && (!config.restrictSystems || config.systems.includes(s.id)));
+  const bases = await db.prepare(`SELECT system_id, anchor_id, created_unix, active_unix, destroyed_unix
+    FROM kragor_bases WHERE destroyed_unix IS NULL OR created_unix > ?1`).bind(now - config.spawnInterval).all();
+  const owners = await db.prepare("SELECT system_id, owner FROM kragor_control").all();
+  const opStations = Object.values(world.allStations || world.STATIONS).filter(s => !s.under_construction);
+  const candidates = [];
+  for (const system of systems) {
+    const rows = (bases.results || []).filter(b => b.system_id === system.id);
+    const live = rows.filter(b => b.destroyed_unix == null);
+    if (live.length >= config.threshold || rows.some(b => b.created_unix > now - config.spawnInterval)) continue;
+    const used = Object.fromEntries(live.map(b => [b.anchor_id, true]));
+    if (!candidate(world, system.id, used)) continue;
+    candidates.push({
+      system_id: system.id,
+      owner: (owners.results || []).find(o => o.system_id === system.id)?.owner || "federation",
+      active_bases: live.filter(b => b.active_unix != null).length,
+      constructing: live.filter(b => b.active_unix == null).length,
+      operating_ports: opStations.filter(s => s.system_id === system.id).length,
+    });
+  }
+  return candidates;
+}
+
+export async function startChosenKragorConstruction(db, now, config, world, modelId, options) {
+  if (typeof modelId !== "string" || modelId === safeSystem
+      || !options.some(entry => entry.system_id === modelId) || !normalizedSystem(world, modelId)) return null;
+  const recentlyUsed = await db.prepare(`SELECT anchor_id, x, y, z FROM kragor_bases
+    WHERE system_id = ?1 AND destroyed_unix IS NULL`).bind(modelId).all();
+  const used = Object.fromEntries((recentlyUsed.results || []).map(b => [b.anchor_id, true]));
+  const next = candidate(world, modelId, used);
+  if (!next) return null;
+  const id = `kb_${crypto.randomUUID()}`;
+  const result = await db.prepare(`INSERT INTO kragor_bases (id, system_id, anchor_id, x, y, z, hp, created_unix, ready_unix)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+    WHERE ?2 != 'merkez' AND NOT EXISTS (
+      SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND created_unix > ?10
+    ) AND (SELECT COUNT(*) FROM kragor_bases WHERE system_id = ?2 AND destroyed_unix IS NULL) < ?11
+    AND NOT EXISTS (
+      SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND anchor_id = ?3 AND destroyed_unix IS NULL
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM kragor_bases WHERE created_unix >= ?12
+    )`).bind(id,modelId,next.anchor,...next.point,HULL,now,now+config.constructionSeconds,
+      now-config.spawnInterval,config.threshold,now-5*60).run();
+  return result.meta.changes === 1 ? { id, system_id:modelId } : null;
 }
 
 export async function campaignSnapshot(db, now, config, world, pilot = null) {
