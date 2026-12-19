@@ -409,7 +409,7 @@ export async function previewPilotAction(db,input={},now=seconds()){
   const {pilot,locale}=action;
   const monday=4*DAY,week=monday+Math.floor((now-monday)/WEEK)*WEEK;
   const runtime=await db.prepare("SELECT origin FROM pilot_email_runtime WHERE id=1").first();
-  const mail=renderPilotMail({kind:input.kind,locale,pilot_name:pilot.pilot_name,
+  const mail=renderPilotMail({kind:input.kind,locale,pilot_name:pilot.pilot_name,link_token:"preview-not-a-token",
     content_json:input.kind==="newsletter"?await digestContent(db,week):null},{origin:runtime?.origin||"https://warpbound.online"});
   return {status:"ok",subject:(input.test?(locale==="en"?"[TEST] ":"[DENEME] "):"")+mail.subject,text:mail.text};
 }
