@@ -23,6 +23,8 @@ const configForCampaign = db => campaignSettings.get(db) || campaignConfig();
 
 import { flightTrack, sampleFlight, flightWire } from "./autopilot-path.js";
 import { relocateFrontierStations } from "./frontier-station-layout.js";
+import { ensurePilotEmailSchema, emailPreferences, handlePilotEmailLink, registerPilotEmail,
+  runPilotEmailTick, setEmailPreferences, resendVerification } from "./pilot-email.js";
 
 const APP_VERSION = "0.2.1";
 const PRESENCE_TTL_SEC = 180;
@@ -533,6 +535,7 @@ async function ensureSeedData(db) {
     for (const sql of PIRACY_SCHEMA) await db.prepare(sql).run();
     await ensurePilotRankSchema(db);
     await relocateFrontierStations(db);
+    await ensurePilotEmailSchema(db);
     ensuredSchemas.add(db);
   }
   const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();
@@ -965,6 +968,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
   return {
     ok: true,
     force_pose: Boolean(forcePose),
+    email_preferences: await emailPreferences(db,p.pilot_name),
     station_delivery_receipts: true,
     pilot: {
       pilot_name: p.pilot_name,
@@ -1042,6 +1046,9 @@ export default {
     try {
       await ensureSeedData(env.DB);
       const now = nowUnix();
+      const emailTick = runPilotEmailTick(env.DB,env,now).catch(() => console.error("Pilot mail tick failed"));
+      if (ctx?.waitUntil) ctx.waitUntil(emailTick);
+      else await emailTick;
       try {
         await resolveKragorDeadlines(env.DB, now, campaignConfig(env));
       } catch (error) {
@@ -1069,6 +1076,10 @@ export default {
 
     if (!path.startsWith("/api/")) {
       return env.ASSETS.fetch(request);
+    }
+
+    if (path === "/api/email/verify" || path === "/api/email/unsubscribe") {
+      return handlePilotEmailLink(request,env);
     }
 
     if (request.method === "GET" && path === "/api/health") {
@@ -1392,6 +1403,8 @@ export default {
         last_seen_unix: now,
       };
       await savePilot(db, pilotRow, true);
+      // Do not prevent gameplay/account creation if mail setup is unavailable.
+      await registerPilotEmail(db,env,request,pilotRow,body,now).catch(() => console.error("Could not initialize pilot mail"));
       const sync = await buildSyncPayload(db, pilotRow, true);
       return jsonResp({ ok: true, token: tok, pilot_name: name, email, migrated, sync });
     }
@@ -1583,6 +1596,15 @@ export default {
 
     if (path === "/api/action") {
       const cmd = String(body.cmd || "");
+      if (cmd === "email_preferences") {
+        if (!await setEmailPreferences(db,p,body,now)) return jsonResp({ok:false,error:"Geçerli e-posta adresi gerekli.",error_en:"A valid email address is required."},400);
+        return jsonResp({ok:true,message:"E-posta tercihleri kaydedildi.",message_en:"Email preferences saved.",sync:await buildSyncPayload(db,p)});
+      }
+      if (cmd === "resend_verification") {
+        const result = await resendVerification(db,env,request,p,body,now);
+        if(!result.ok) return jsonResp({ok:false,error:result.message,error_en:result.message_en},result.status);
+        return jsonResp({...result,sync:await buildSyncPayload(db,p)});
+      }
       if (cmd === "scan_kragor_base" || cmd === "strike_kragor_base") {
         const result = await kragorCampaignAction(db, body, p, now, configForCampaign(db));
         if (!result.ok) return jsonResp({ ok: false, error: result.error, error_en: result.error_en }, result.status);
