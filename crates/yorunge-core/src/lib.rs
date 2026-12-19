@@ -229,6 +229,8 @@ pub struct Simulation {
     pub kragor_zones_from_server: bool,
     pub stars: Vec<StarPoint>,
     pub completed_missions: Vec<(String, i64)>,
+    // Guest practice contract: 0 locked, 1 offered, 2 accepted, 3 completed.
+    pub first_flight_job: u8,
     pub time_sec: f64,
     pub input: FlightInput,
 }
@@ -257,6 +259,7 @@ impl Simulation {
             kragor_zones_from_server: false,
             stars: generate_starfield(),
             completed_missions: Vec::new(),
+            first_flight_job: 0,
             time_sec: 0.0,
             input: FlightInput::default(),
         }
@@ -301,6 +304,7 @@ impl Simulation {
         // Tick player active mission timers & apply timeout penalty when expired
         let mut expired_missions = Vec::new();
         for m in &mut self.pilot.active_missions {
+            if m.id == economy::FIRST_FLIGHT_JOB { continue; }
             m.time_remaining = (m.time_remaining - dt).max(0.0);
             if m.time_remaining <= 0.0 {
                 expired_missions.push(m.clone());
@@ -1213,6 +1217,14 @@ impl Simulation {
         }
     }
 
+    pub fn set_first_flight_job(&mut self, phase: u8) {
+        self.first_flight_job = phase.min(3);
+        self.economy.board_missions.retain(|m| m.id != economy::FIRST_FLIGHT_JOB);
+        if self.first_flight_job == 1 {
+            self.economy.board_missions.insert(0, EconomyState::first_warp_mission());
+        }
+    }
+
     pub fn accept_mission(&mut self, mission_id: &str) -> Result<String, String> {
         let idx = self
             .economy
@@ -1221,6 +1233,12 @@ impl Simulation {
             .position(|m| m.id == mission_id)
             .ok_or_else(|| "Görev panoda bulunamadı.".to_string())?;
         let m = self.economy.board_missions[idx].clone();
+        if m.id == economy::FIRST_FLIGHT_JOB
+            && (self.first_flight_job != 1
+                || self.pilot.docked_station_id.as_deref() != Some(m.origin_station_id.as_str()))
+        {
+            return Err("İlk warp görevini Yörünge Pazarı'na yanaştığınızda alabilirsiniz.".into());
+        }
         if self.pilot.docked_station_id.as_deref() == Some(m.target_station_id.as_str()) {
             return Err("Bulunduğunuz istasyonun kendi teslimat görevi buradan alınamaz. Başka bir istasyondan alın.".into());
         }
@@ -1232,6 +1250,7 @@ impl Simulation {
             ));
         }
         self.economy.board_missions.remove(idx);
+        if m.id == economy::FIRST_FLIGHT_JOB { self.first_flight_job = 2; }
         if m.cargo_provided {
             self.pilot.add_cargo(m.commodity, m.amount);
         }
@@ -1279,6 +1298,11 @@ impl Simulation {
         }
         self.completed_missions.push((m.title.clone(), m.reward));
         self.pilot.active_missions.remove(idx);
+        if !self.online_cargo && m.id == "gorev_ilk_kurye" && self.first_flight_job == 0 {
+            self.set_first_flight_job(1);
+        } else if !self.online_cargo && m.id == economy::FIRST_FLIGHT_JOB {
+            self.set_first_flight_job(3);
+        }
 
         // Increase station stock
         if let Some(market) = self.economy.markets.get_mut(&st_id) {
@@ -2966,7 +2990,10 @@ impl Simulation {
         out.push_str("],");
 
         out.push_str("\"board_missions\":[");
-        for (i, m) in self.economy.board_missions.iter().enumerate() {
+        for (i, m) in self.economy.board_missions.iter().filter(|m|
+            m.id != economy::FIRST_FLIGHT_JOB
+                || self.pilot.docked_station_id.as_deref() == Some(m.origin_station_id.as_str())
+        ).enumerate() {
             if i > 0 {
                 out.push(',');
             }
@@ -3761,6 +3788,35 @@ mod tests {
             sim.step(0.05);
         }
         assert!(sim.pilot.vel.len() < speed_before * 0.15);
+    }
+
+    #[test]
+    fn starter_delivery_unlocks_one_private_cross_system_training_job() {
+        let mut sim = Simulation::new();
+        let job = EconomyState::first_warp_mission();
+        sim.pilot.docked_station_id = Some(job.origin_station_id.clone());
+        assert!(sim.accept_mission(&job.id).is_err());
+        sim.auto_deliver_missions_if_ready();
+        assert_eq!(sim.first_flight_job, 1);
+        assert!(sim.pilot.active_missions.is_empty());
+        assert!(sim.economy.board_missions.iter().any(|m| m.id == job.id));
+        sim.economy.step(&sim.universe, 3600.);
+        sim.pilot.docked_station_id = Some("merkez_limani".into());
+        assert!(!sim.state_json().contains(&job.id));
+        assert!(sim.accept_mission(&job.id).is_err());
+        sim.pilot.docked_station_id = Some(job.origin_station_id.clone());
+        let before = sim.pilot.cargo_qty(job.commodity);
+        assert!(sim.accept_mission(&job.id).is_ok());
+        assert_eq!(sim.pilot.cargo_qty(job.commodity), before + job.amount);
+        assert!(sim.accept_mission(&job.id).is_err());
+        assert!(sim.universe.can_warp_between("merkez", &job.target_system_id, sim.pilot.ship.warp_range()).is_ok());
+        sim.pilot.docked_station_id = Some(job.target_station_id.clone());
+        let before = sim.pilot.credits;
+        sim.auto_deliver_missions_if_ready();
+        sim.auto_deliver_missions_if_ready();
+        assert_eq!(sim.pilot.credits, before + job.reward);
+        assert_eq!(sim.first_flight_job, 3);
+        assert!(sim.accept_mission(&job.id).is_err());
     }
 
     #[test]

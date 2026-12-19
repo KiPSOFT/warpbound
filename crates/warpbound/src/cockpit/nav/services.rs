@@ -303,7 +303,11 @@ pub(super) fn missions(
                                 },
                             );
                             job.append(
-                                m["title"].as_str().unwrap_or(""),
+                                if m["id"] == yorunge_core::economy::FIRST_FLIGHT_JOB && en {
+                                    "First Warp Delivery"
+                                } else {
+                                    m["title"].as_str().unwrap_or("")
+                                },
                                 6.,
                                 TextFormat {
                                     font_id: FontId::proportional(13.),
@@ -327,13 +331,17 @@ pub(super) fn missions(
                             meta(
                                 ui,
                                 format!(
-                                    "{} {} · {} t {}{} · {:.0} s · {}",
+                                    "{} {} · {} t {}{} · {} · {}",
                                     tr(en, "Hedef", "Target"),
                                     m["target_station_name"].as_str().unwrap_or(""),
                                     qty,
                                     m["commodity_name"].as_str().unwrap_or(""),
                                     source,
-                                    m["time_remaining"].as_f64().unwrap_or(0.),
+                                    if m["id"] == yorunge_core::economy::FIRST_FLIGHT_JOB {
+                                        tr(en, "Süresiz", "No time limit").to_string()
+                                    } else {
+                                        format!("{:.0} s", m["time_remaining"].as_f64().unwrap_or(0.))
+                                    },
                                     money(m["reward"].as_i64().unwrap_or_default())
                                 ),
                             );

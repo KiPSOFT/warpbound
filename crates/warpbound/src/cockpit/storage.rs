@@ -162,6 +162,7 @@ pub fn snapshot(s: &Simulation) -> Option<Value> {
     ] {
         save[k] = data[k].take();
     }
+    save["first_flight_job"] = json!(s.first_flight_job);
     Some(save)
 }
 pub fn restore(s: &mut Simulation, save: &Value) -> bool {
@@ -176,7 +177,20 @@ pub fn restore(s: &mut Simulation, save: &Value) -> bool {
     s.economy
         .board_missions
         .retain(|m| !s.pilot.active_missions.iter().any(|a| a.id == m.id));
-    serde_json::from_str::<Value>(&result).is_ok_and(|v| v["ok"] == true)
+    let ok = serde_json::from_str::<Value>(&result).is_ok_and(|v| v["ok"] == true);
+    if ok {
+        let legacy_offer = || {
+            let progress = read("warpbound_first_flight_guest_v1")
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            u8::from(s.pilot.active_missions.is_empty()
+                && s.pilot.docked_station_id.as_deref() == Some("yorunge_pazari")
+                && progress.is_some_and(|v| v["delivered"] == true && v["target"].is_null()))
+        };
+        let phase = save["first_flight_job"].as_u64().filter(|&p| p <= 3)
+            .map_or_else(legacy_offer, |p| p as u8);
+        s.set_first_flight_job(phase);
+    }
+    ok
 }
 #[test]
 fn guest_round_trip() {
@@ -204,4 +218,21 @@ fn guest_round_trip() {
     ] {
         assert_eq!(save[k], after[k], "{k}");
     }
+}
+
+#[test]
+fn guest_first_warp_offer_and_acceptance_survive_restart() {
+    let id = yorunge_core::economy::FIRST_FLIGHT_JOB;
+    let mut s = Simulation::new();
+    s.pilot.docked_station_id = Some("yorunge_pazari".into());
+    s.auto_deliver_missions_if_ready();
+    let mut offered = Simulation::new();
+    assert!(restore(&mut offered, &snapshot(&s).unwrap()));
+    assert_eq!(offered.first_flight_job, 1);
+    assert!(offered.accept_mission(id).is_ok());
+    let mut accepted = Simulation::new();
+    assert!(restore(&mut accepted, &snapshot(&offered).unwrap()));
+    assert_eq!(accepted.first_flight_job, 2);
+    assert!(accepted.pilot.active_missions.iter().any(|m| m.id == id));
+    assert!(accepted.accept_mission(id).is_err());
 }

@@ -1,3 +1,5 @@
+pub const FIRST_FLIGHT_JOB: &str = "gorev_ilk_warp";
+
 use std::collections::BTreeMap;
 use crate::math::Vec3;
 use crate::universe::Universe;
@@ -378,6 +380,24 @@ impl EconomyState {
         }
     }
 
+    pub fn first_warp_mission() -> Mission {
+        Mission {
+            id: FIRST_FLIGHT_JOB.into(),
+            title: "İlk Warp Teslimatı".into(),
+            kind: "kurye".into(),
+            origin_station_id: "yorunge_pazari".into(),
+            target_station_id: "kusak_rafinerisi".into(),
+            target_system_id: "kusak".into(),
+            target_station_name: "Kuşak Rafinerisi".into(),
+            commodity: Commodity::Gida,
+            amount: 2,
+            reward: 360,
+            time_remaining: 1200.0,
+            age_unclaimed: 0.0,
+            cargo_provided: true,
+        }
+    }
+
     pub fn step(&mut self, universe: &Universe, dt: f64) {
         // 1. Update station production & consumption
         for (st_id, market) in &mut self.markets {
@@ -395,6 +415,7 @@ impl EconomyState {
 
         // 2. Age board missions & expire old ones
         for m in &mut self.board_missions {
+            if m.id == FIRST_FLIGHT_JOB { continue; }
             m.time_remaining -= dt;
             m.age_unclaimed += dt;
         }
@@ -512,7 +533,7 @@ impl EconomyState {
             return;
         }
         for m in &mut self.board_missions {
-            if m.age_unclaimed >= 28.0 && self.npcs.len() < 6 {
+            if m.id != FIRST_FLIGHT_JOB && m.age_unclaimed >= 28.0 && self.npcs.len() < 6 {
                 // NPC fulfills part of the need so economy stays alive even with 0 players
                 m.age_unclaimed = 0.0;
                 if let Some((sys, st)) = universe.find_station(&m.target_station_id) {

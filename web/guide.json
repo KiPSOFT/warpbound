@@ -23,8 +23,8 @@
         {
           "key": "2. Yeni görev al",
           "key_en": "2. Take another mission",
-          "tr": "Yanaştığın istasyonda Görevler → Görevi Al. İlk seferinde yükü istasyonun verdiği bir kurye görevi seç; hedef sistem ve istasyon adını görevde görebilirsin.",
-          "en": "While docked, open Missions and select Accept. For an easy run, pick a courier job with cargo provided. The mission shows its destination system and station."
+          "tr": "Yörünge Pazarı’na yanaştıktan sonra Görevler’de İlk Warp Teslimatı’nı al. İstasyon yükü verir; hedefin Kuşak sistemindeki Kuşak Rafinerisi.",
+          "en": "While docked at Orbital Market, accept First Warp Delivery in Missions. Cargo is provided. Your destination is Belt Refinery in the Belt system."
         },
         {
           "key": "3. Başka sisteme warp yap",
