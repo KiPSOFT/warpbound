@@ -10,6 +10,7 @@ mod web_paste;
 use controls::button;
 mod english;
 mod guide;
+mod first_flight;
 mod nav;
 use crate::orbit::Orbit;
 use egui::*;
@@ -95,7 +96,7 @@ struct Interface {
     touch_bay_yaw: f64,
     touch_bay_pitch: f64,
     guide_open: bool,
-    guide_dont_show: bool,
+    first_flight: first_flight::Checklist,
     guide_section: usize,
 }
 impl Cockpit {
@@ -104,18 +105,13 @@ impl Cockpit {
         let mut ui = Interface::new(&ctx);
         ui.net.persistent = true;
         ui.en = storage::read(storage::LANG).as_deref() == Some("en");
-        let hidden = storage::read(storage::HIDE_GUIDE).as_deref() == Some("1");
-        ui.guide_dont_show = hidden;
         #[cfg(target_arch = "wasm32")]
         if let Some(id) = nav::board_route::from_location() {
             ui.board_project = Some(id);
             ui.menu = true;
             ui.tab = 2;
         }
-        ui.guide_open = !hidden && ui.board_project.is_none();
-        if ui.guide_open {
-            ui.guide_section = guide::first_flight_section();
-        }
+        ui.guide_section = guide::first_flight_section();
         Self {
             ui,
             #[cfg(target_arch = "wasm32")]
@@ -426,7 +422,7 @@ impl Interface {
             touch_bay_yaw: 0.,
             touch_bay_pitch: 0.,
             guide_open: false,
-            guide_dont_show: false,
+            first_flight: first_flight::Checklist::default(),
             guide_section: 0,
         }
     }
@@ -444,10 +440,14 @@ impl Interface {
             }
             return;
         }
+        let prior_fuel = s.pilot.fuel;
         let res: Value =
             serde_json::from_str(&s.handle_command_json(&cmd.to_string())).unwrap_or_default();
         let ok = res["ok"] == true;
         if ok {
+            if cmd["cmd"] == "refuel" && s.pilot.fuel > prior_fuel + 0.01 {
+                self.first_flight.observe_refuel();
+            }
             self.net.save(s);
         }
         self.toast = res[if ok { "message" } else { "error" }]
@@ -500,6 +500,7 @@ impl Interface {
         let en = self.en;
         let was_online = self.net.online();
         self.tick_network(s);
+        self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
         let docked = s.pilot.docked_station_id.is_some();
         let pilot = &s.pilot;
@@ -1126,6 +1127,9 @@ impl Interface {
                             });
                         });
                 });
+        }
+        if !self.menu && !external {
+            self.first_flight.draw(ctx, en);
         }
         if !self.menu && !docked && pilot.autopilot.is_none() && (self.touch_ui || rect.width() < 860.) {
             Area::new("touch-pad".into())

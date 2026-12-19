@@ -11,8 +11,8 @@
       "accent": "gold",
       "title_tr": "İlk Uçuş",
       "title_en": "First Flight",
-      "intro_tr": "Hesap açmadan misafir olarak uçuşa başlayabilirsin. İlk kurye görevin hazır, yükün ambarda.",
-      "intro_en": "You can start flying as a guest without signing up. Your first courier job is ready and the cargo is aboard.",
+      "intro_tr": "Hesap açmadan misafir olarak başlayabilirsin. İlk kurye görevin hazır; kokpitteki liste yaptığın adımları otomatik işaretler.",
+      "intro_en": "You can start as a guest without signing up. Your first courier job is ready; the cockpit checklist updates as you complete each step.",
       "items": [
         {
           "key": "1. İlk yükü teslim et",

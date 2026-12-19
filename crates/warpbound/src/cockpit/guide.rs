@@ -9,6 +9,10 @@ fn guide_data() -> &'static Value {
 }
 
 /// The modal uses zero for "All" and one-based section indices.
+pub(super) fn first_flight_data() -> Option<&'static Value> {
+    guide_data()["sections"].as_array()?.iter().find(|section| section["id"] == "first-flight")
+}
+
 pub(super) fn first_flight_section() -> usize {
     guide_data()["sections"]
         .as_array()
@@ -292,46 +296,10 @@ impl Interface {
             ui.separator();
             ui.add_space(4.);
 
-            // Footer: "Don't show again" checkbox + Start Flying button
-            ui.horizontal_wrapped(|ui| {
-                let mut hide = self.guide_dont_show;
-                if ui
-                    .checkbox(
-                        &mut hide,
-                        RichText::new(tr(
-                            en,
-                            "Bu ekranı girişte bir daha gösterme",
-                            "Don't show this guide on startup again",
-                        ))
-                        .size(13.)
-                        .color(Color32::from_rgb(188, 206, 228)),
-                    )
-                    .changed()
-                {
-                    self.guide_dont_show = hide;
-                    if self.net.persistent {
-                        storage::write(storage::HIDE_GUIDE, hide.then_some("1"));
-                    }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, tr(en, "Kokpite Dön", "Back to Cockpit"), "Esc", GOLD).clicked() {
+                    close = true;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            Button::new(
-                                RichText::new(tr(en, "Uçuşa Başla ↗", "Start Flying ↗"))
-                                    .size(14.)
-                                    .strong()
-                                    .color(GOLD),
-                            )
-                            .min_size(vec2(150., 36.))
-                            .fill(Color32::from_rgb(59, 42, 27))
-                            .stroke(Stroke::new(1.2_f32, GOLD))
-                            .corner_radius(8.),
-                        )
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                });
             });
         });
 
