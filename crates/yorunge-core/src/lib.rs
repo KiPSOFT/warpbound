@@ -2073,7 +2073,7 @@ impl Simulation {
         }
 
         if let Some(nc_arr) = data.get("npc_convoys").and_then(|v| v.as_arr()) {
-            if !nc_arr.is_empty() {
+            {
                 let prev_npcs: std::collections::HashMap<String, (Vec3, Vec3, Vec3)> = self
                     .economy
                     .npcs
@@ -2111,7 +2111,19 @@ impl Simulation {
                         let far = st_a.pos.add(Vec3::new(ang.cos() * 6800.0, 160.0, ang.sin() * 6800.0));
                         (far, st_a.pos, st_a.id.clone())
                     };
-                    let (pos, origin_pos, target_pos) = if let Some(&(p, o, t)) = prev_npcs.get(cid) {
+                    let vector = |field: &str| -> Option<Vec3> {
+                        let v = c.get(field)?.as_arr()?;
+                        Some(Vec3::new(v.first()?.as_f64()?, v.get(1)?.as_f64()?, v.get(2)?.as_f64()?))
+                    };
+                    let target_st_id = c.get("target_station_id").and_then(|v| v.as_str())
+                        .map(str::to_owned).unwrap_or(target_st_id);
+                    let (pos, origin_pos, target_pos) = if let (Some(p), Some(o), Some(t)) =
+                        (vector("pos"), vector("origin_pos"), vector("target_pos"))
+                    {
+                        // Actionable convoys follow the server path so raid distance
+                        // matches the vessel the pilot actually sees.
+                        (p, o, t)
+                    } else if let Some(&(p, o, t)) = prev_npcs.get(cid) {
                         (p, o, t)
                     } else {
                         let frac = 0.25 + ((i % 3) as f64) * 0.25;

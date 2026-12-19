@@ -1,6 +1,8 @@
 // WARPBOUND — Cloudflare Worker + D1 (SQLite) + Static Assets Backend
 // Zero external dependencies. 100% API-compatible with web/app.js.
 import { COMMODITIES, STATIONS, SYSTEMS, BODIES, BASE_WORLD } from "./world-data.js";
+import { PIRACY_SCHEMA, RAID_RANGE, RAID_MAX_TONS, WANTED_SECONDS,
+  deniesSafeDock, eligibleRaid, piracyConvoys } from "./piracy.js";
 import {
   getUniverseaConfig,
   loadDynamicUniverse,
@@ -242,10 +244,14 @@ function getPilotStationPerkRatio(dynWorld, stationId, pilotName) {
   return Math.min(0.30, Math.max(0, Number(f.perk_ratio) || 0));
 }
 
-// Attach the delivery ledger version to every authenticated pilot snapshot used by savePilot.
+// Attach transaction ledger versions to authenticated pilot snapshots used by savePilot.
 const PILOT_WITH_DELIVERY_SEQ = `SELECT pilots.*, COALESCE(
   (SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = pilots.pilot_name), 0
-) AS delivery_seq FROM pilots`;
+) AS delivery_seq, COALESCE(
+  (SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = pilots.pilot_name), 0
+) AS piracy_seq, COALESCE(
+  (SELECT wanted_until FROM convoy_raids WHERE pilot_name = pilots.pilot_name ORDER BY seq DESC LIMIT 1), 0
+) AS wanted_until FROM pilots`;
 const conflictResponse = () => jsonResp({
   ok: false, conflict: true,
   error: "Pilot veya şantiye durumu değişti. Güncel durumu kontrol edip tekrar deneyin.",
@@ -414,6 +420,64 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
   return jsonResp({ ok: true, message, sync: await buildSyncPayload(db, currentPilot, true) });
 }
 
+async function raidNpcConvoy(db, p, body, world, cargo, capacity, now) {
+  if (body.confirm !== true || typeof body.raid_key !== "string" || body.raid_key.length > 116) {
+    return jsonResp({ ok: false, error: "Konvoy baskınını onaylayın.", error_en: "Confirm the convoy raid." }, 400);
+  }
+  const cfg = await getUniverseaConfig(db);
+  const { convoy, ...failure } = eligibleRaid(piracyConvoys(cfg.npc_convoys, world, now), body.raid_key, p, now);
+  if (!convoy) return jsonResp({ok:false, ...failure}, 400);
+  const commodity = Object.hasOwn(COMMODITIES, convoy.commodity) ? COMMODITIES[convoy.commodity] : null;
+  const tons = Math.floor(Math.min(Number(convoy.amount) || 0, RAID_MAX_TONS, capacity - cargoUsed(cargo)));
+  if (!commodity || tons <= 0) {
+    return jsonResp({ ok: false, error: "Baskın için boş ambar gerekli.",
+      error_en: "The raid requires space in your cargo hold." }, 400);
+  }
+
+  // One dispatch can be robbed once globally. A stale action cannot override
+  // the awarded cargo; full pilot saves also check the raid ledger version.
+  const attemptId = randomHex(16);
+  const wantedUntil = now + WANTED_SECONDS;
+  const message = `Konvoy kargoyu bıraktı: +${tons} t ${commodity.name}. Merkez limanlarında 20 dakika aranıyorsunuz.`;
+  const nextCargo = JSON.stringify(addCargo(cargo, convoy.commodity, tons));
+  const results = await db.batch([
+    db.prepare(`INSERT INTO convoy_raids (raid_key, attempt_id, pilot_name, wanted_until)
+      SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
+        SELECT 1 FROM pilots WHERE pilot_name = ?3 AND token = ?5 AND system_id = ?6
+          AND docked_station_id IS NULL AND autopilot_json IS NULL
+          AND pos_x = ?7 AND pos_y = ?8 AND pos_z = ?9 AND json(cargo_json) = json(?10)
+          AND ship_id = ?13 AND cargo_level = ?14
+          AND COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?3), 0) = ?11
+          AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?3), 0) = ?12
+      ) ON CONFLICT (raid_key) DO NOTHING`)
+      .bind(convoy.raid_key, attemptId, p.pilot_name, wantedUntil, p.token, p.system_id,
+        p.pos_x, p.pos_y, p.pos_z, p.cargo_json, p.delivery_seq, p.piracy_seq, p.ship_id, p.cargo_level || 0),
+    db.prepare(`UPDATE pilots SET cargo_json = ?1, last_notice = ?2, last_seen_unix = MAX(last_seen_unix, ?3)
+      WHERE pilot_name = ?4 AND EXISTS (
+        SELECT 1 FROM convoy_raids WHERE raid_key = ?5 AND attempt_id = ?6 AND pilot_name = ?4
+      )`).bind(nextCargo, message, now, p.pilot_name, convoy.raid_key, attemptId),
+  ]);
+  if (results[0].meta.changes !== 1) {
+    if (await db.prepare("SELECT 1 AS raided FROM convoy_raids WHERE raid_key = ?1").bind(convoy.raid_key).first()) {
+      return jsonResp({ok:false, error:"Konvoy daha önce basılmış.", error_en:"This convoy was already raided."}, 409);
+    }
+    return conflictResponse();
+  }
+  const current = await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE pilot_name = ?1`).bind(p.pilot_name).first();
+  const response = await buildSyncPayload(db, current, false);
+  return jsonResp({ok:true, message, message_en:`The convoy surrendered: +${tons} t of cargo. Merkez ports will refuse landing for 20 minutes.`, sync:response});
+}
+
+async function convoyContacts(db, cfg, world, now, systemId) {
+  const convoys = piracyConvoys(cfg.npc_convoys, world, now).filter(c => c.system_id === systemId);
+  const keys = convoys.map(c => c.raid_key).filter(Boolean);
+  if (!keys.length) return convoys;
+  const rows = await db.prepare(`SELECT raid_key FROM convoy_raids WHERE raid_key IN (${keys.map((_, index) => "?" + (index + 1)).join(",")})`)
+    .bind(...keys).all();
+  const raided = new Set((rows.results || []).map(row => row.raid_key));
+  return convoys.map(c => ({...c, raided: raided.has(c.raid_key)}));
+}
+
 async function ensureSeedData(db) {
   if (!ensuredSchemas.has(db)) {
     await db.prepare(
@@ -457,6 +521,7 @@ async function ensureSeedData(db) {
       db.prepare(`CREATE INDEX IF NOT EXISTS idx_delivery_receipts_pilot_seq
   ON station_delivery_receipts(pilot_name, seq DESC)`),
     ]);
+    for (const sql of PIRACY_SCHEMA) await db.prepare(sql).run();
     await ensurePilotRankSchema(db);
     ensuredSchemas.add(db);
   }
@@ -569,7 +634,9 @@ async function advancePilotTimers(db, pilotRow) {
         pilotRow.exploration_json = JSON.stringify(exp);
       }
       const dynWorld = await loadDynamicUniverse(db, BASE_WORLD);
-      const st = ap.target_station_id ? dynWorld.allStations[ap.target_station_id] : null;
+      const requestedStation = ap.target_station_id ? dynWorld.allStations[ap.target_station_id] : null;
+      const deniedDock = deniesSafeDock(pilotRow.wanted_until, requestedStation, now);
+      const st = deniedDock ? null : requestedStation;
       const tb = ap.target_body_id ? dynWorld.allBodies[ap.target_body_id] : null;
       if (st) {
         pilotRow.pos_x = st.pos[0];
@@ -577,6 +644,12 @@ async function advancePilotTimers(db, pilotRow) {
         pilotRow.pos_z = st.pos[2];
         pilotRow.docked_station_id = st.id;
         pilotRow.last_notice = `${st.name} istasyonuna başarıyla yanaşıldı.`;
+      } else if (deniedDock) {
+        pilotRow.pos_x = requestedStation.pos[0];
+        pilotRow.pos_y = requestedStation.pos[1] + (requestedStation.dock_r || 620) + 500;
+        pilotRow.pos_z = requestedStation.pos[2];
+        pilotRow.docked_station_id = null;
+        pilotRow.last_notice = "Merkez güvenliği yanaşmayı reddetti: aranıyorsunuz.";
       } else if (tb) {
         const dest = Array.isArray(ap.target_pos) && ap.target_pos.length === 3
           ? ap.target_pos
@@ -661,7 +734,8 @@ async function savePilot(db, p, create = false) {
       exploration_json, last_notice, last_seen_unix, peak_credits
     ) SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,
       MAX(?9, COALESCE((SELECT MAX(credits, peak_credits) FROM pilots WHERE pilot_name = ?1),0))
-    ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24`}`
+    ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24
+      AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?1), 0) = ?25`}`
   );
   const params = [
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
@@ -669,7 +743,7 @@ async function savePilot(db, p, create = false) {
     p.docked_station_id || null, p.cargo_json, p.active_missions_json, p.autopilot_json || null,
     p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix(),
   ];
-  if (!create) params.push(p.delivery_seq);
+  if (!create) params.push(p.delivery_seq, p.piracy_seq || 0);
   const result = await stmt.bind(...params).run();
   return result.meta.changes === 1;
 }
@@ -909,7 +983,9 @@ async function buildSyncPayload(db, p, forcePose = false) {
     kragor_zones: uniCfg.kragor_zones || [],
     kragor_drops: (Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [])
       .filter(d => d.until > now).map(d => ({...d, ttl: d.until - now})),
-    npc_convoys: uniCfg.npc_convoys || [],
+    npc_convoys: await convoyContacts(db, uniCfg, dynWorld, now, p.system_id),
+    piracy: { wanted_seconds: Math.max(0, (Number(p.wanted_until) || 0) - now),
+      raid_range: RAID_RANGE, max_tons: RAID_MAX_TONS },
     economy_multipliers: {
       price: uniCfg.price_multiplier || 1.0,
       reward: uniCfg.reward_multiplier || 1.0,
@@ -1169,7 +1245,7 @@ export default {
         active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
         active_hazards: uniCfg.active_hazards || [],
         kragor_zones: uniCfg.kragor_zones || [],
-        npc_convoys: uniCfg.npc_convoys || [],
+        npc_convoys: await convoyContacts(db, uniCfg, dynWorld, now, sysId),
       });
     }
 
@@ -1426,12 +1502,15 @@ export default {
             p.credits = Math.max(0, (p.credits || 0) - fee);
             p.system_id = st.system_id;
             p.pos_x = st.pos[0];
-            p.pos_y = st.pos[1];
+            const denied = deniesSafeDock(p.wanted_until, st, now);
+            p.pos_y = st.pos[1] + (denied ? (st.dock_r || 620) + 500 : 0);
             p.pos_z = st.pos[2];
-            p.docked_station_id = st.id;
+            p.docked_station_id = denied ? null : st.id;
             p.autopilot_json = null;
             p.hull = Math.max(25, Math.round(maxHull * 0.35));
-            p.last_notice = `🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi ${st.name} istasyonuna çekti (-${fee} GPL).`;
+            p.last_notice = denied
+              ? `🚨 GÖVDE KRİTİK! Acil kurtarma tamamlandı; Merkez güvenliği yanaşmayı reddetti (-${fee} GPL).`
+              : `🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi ${st.name} istasyonuna çekti (-${fee} GPL).`;
             if (!await savePilot(db, p)) return conflictResponse();
             return jsonResp(await buildSyncPayload(db, p, true));
           }
@@ -1473,7 +1552,9 @@ export default {
       let msg = "";
       let emergencyShortfall = 0;
 
-      if (cmd === "dock") {
+      if (cmd === "raid_convoy") {
+        return raidNpcConvoy(db, p, body, dynWorld, cargo, caps.cargoCap, now);
+      } else if (cmd === "dock") {
         // Use client's latest flight position if within reasonable sync drift (prevents 1.5s sync lag rejecting valid dock!)
         let dockPos = [p.pos_x, p.pos_y, p.pos_z];
         if (Array.isArray(body.pos) && body.pos.length === 3) {
@@ -1484,6 +1565,9 @@ export default {
         }
         const st = Object.values(allStations).find((s) => s.system_id === p.system_id && dist3(dockPos, s.pos) <= s.dock_r + 220);
         if (!st) return jsonResp({ ok: false, error: "Yanaşma menzilinde istasyon yok." }, 400);
+        if (deniesSafeDock(p.wanted_until, st, now)) {
+          return jsonResp({ok:false, error:"Merkez güvenliği yanaşmayı reddetti: aranıyorsunuz.", error_en:"Merkez security denied docking: you are wanted."}, 400);
+        }
         p.docked_station_id = st.id;
         [p.pos_x, p.pos_y, p.pos_z] = st.pos;
         p.autopilot_json = null;
@@ -1797,6 +1881,9 @@ export default {
       } else if (cmd === "start_autopilot") {
         const tSys = allSystems[String(body.system_id || p.system_id)] || allSystems.merkez;
         const tSt = body.station_id ? allStations[body.station_id] : null;
+        if (deniesSafeDock(p.wanted_until, tSt, now)) {
+          return jsonResp({ok:false, error:"Merkez güvenliği yanaşmayı reddetti: aranıyorsunuz.", error_en:"Merkez security denied docking: you are wanted."}, 400);
+        }
         const tBody = body.body_id ? allBodies[body.body_id] : null;
         if (tBody) {
           const lockCheck = checkAnomalyUnlocked(tBody, allBodies, exp);
