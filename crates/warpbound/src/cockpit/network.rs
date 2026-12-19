@@ -162,6 +162,9 @@ pub(super) struct Network {
     last_galaxy_id: Option<i64>,
     last_station_chat: Option<(String, i64)>,
     last_dm_id: Option<i64>,
+    pub(super) first_flight_registered: bool,
+    pub(super) first_flight_refueled: bool,
+    refuel_in_flight: bool,
     pub incoming_voice: VecDeque<(crate::tts::VoiceRole, String, String, String)>,
 }
 impl Network {
@@ -394,6 +397,9 @@ impl Network {
     pub fn can_chat(&self) -> bool {
         self.online() || self.data["remote_players"].is_array()
     }
+    pub(super) fn resuming(&self) -> bool {
+        self.pending.as_ref().is_some_and(|(path, _)| *path == "resume")
+    }
     pub fn online(&self) -> bool {
         self.backup.is_some()
     }
@@ -602,6 +608,8 @@ impl Network {
                 Err(_) => Err("Bağlantı kesildi".into()),
             };
             self.pending = None;
+            let refuel = std::mem::take(&mut self.refuel_in_flight);
+            let prior_fuel = s.pilot.fuel;
             self.delivering_in_flight = false;
             let frontier_action = self.frontier_in_flight.take();
             // Keep this receipt for a manual retry in the same cockpit after ambiguous failures.
@@ -672,6 +680,7 @@ impl Network {
                 if data["sync"]["ok"] != true {
                     return Some(Err("Eksik oturum verisi".into()));
                 }
+                self.first_flight_registered = path == "register" && data["migrated"] == true;
                 self.token = token.into();
                 self.backup = Some(Box::new(std::mem::replace(s, Simulation::new())));
                 self.data = Value::Null;
@@ -736,6 +745,7 @@ impl Network {
                     exploration.remove("namable_bodies");
                 }
                 s.handle_command_json(&update.to_string());
+                self.first_flight_refueled |= refuel && s.pilot.fuel > prior_fuel + 0.01;
                 if let Some(namable) = sync["exploration"]["namable_bodies"].as_array() {
                     self.planet_names.retain(|id, _| namable.iter().any(|body| body["body_id"] == *id));
                 }
@@ -814,6 +824,7 @@ impl Network {
             body["client_session_id"] = json!(self.sid());
             self.delivering_in_flight = body["cmd"] == "deliver_discoveries";
             self.frontier_in_flight = FrontierAction::from_body(&body);
+            self.refuel_in_flight = body["cmd"] == "refuel";
             self.pending = Some((path, request(path, body)));
         }
         None
