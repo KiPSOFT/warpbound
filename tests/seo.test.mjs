@@ -59,8 +59,14 @@ test("cockpit initialization uses the page language without resetting a saved ro
   ]) {
     let value = stored;
     let captured;
+    let focusPreventedScroll = false;
+    const canvas = { focus: (options) => { focusPreventedScroll = options.preventScroll === true; } };
     const promise = runInNewContext(boot, {
-      document: { documentElement: { lang }, createElement: () => ({ getContext: () => true }), getElementById: () => null },
+      document: {
+        documentElement: { lang },
+        createElement: () => ({ getContext: () => true }),
+        getElementById: (id) => id === "game" ? canvas : null,
+      },
       localStorage: {
         getItem: (key) => (assert.equal(key, "warpbound_lang"), value),
         setItem: (key, next) => (assert.equal(key, "warpbound_lang"), value = next),
@@ -73,6 +79,18 @@ test("cockpit initialization uses the page language without resetting a saved ro
     });
     await promise;
     assert.equal(captured, expected);
+    assert.equal(focusPreventedScroll, true);
+  }
+});
+
+test("mobile game entry uses the browser's safe viewport and announces loading above the feature list", () => {
+  for (const page of ["index.html", "tr/index.html"]) {
+    const html = resource(page);
+    const viewport = html.match(/<meta name="viewport" content="([^"]+)"/)[1];
+    assert.match(viewport, /width=device-width/);
+    assert.doesNotMatch(viewport, /viewport-fit=cover|user-scalable=no|maximum-scale=1(?:[,. ]|$)/);
+    assert.match(html, /<input id="warpbound-mobile-input" tabindex="-1"/);
+    assert.match(html, /<h1>[^<]+<\/h1>\s*<p role="status">[^<]+<\/p>/);
   }
 });
 
