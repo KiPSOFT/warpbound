@@ -1,6 +1,6 @@
 // UNIVERSEA — WARPBOUND AI Game Master & Galactic Director (OpenRouter)
 // Autonomously generates missions & drafts newly discovered star systems;
-// queues major world decisions (events, economy shifts, stations, new systems) for Admin approval.
+// approves bounded strategic changes; leaves exceptions with the Council.
 
 import {
   CREATE_STATION_DEMAND_TABLE,
@@ -17,6 +17,15 @@ import {
   resolveKragorDeadlines,
   startChosenKragorConstruction,
 } from "./kragor-campaign.js";
+
+import {
+  AUTO_APPROVAL_NOTE,
+  STRATEGIC_KINDS,
+  STRATEGIC_WINDOW_SEC,
+  commitStrategicDecision,
+  strategicProposalTextIsSafe,
+  strategicReviewReason,
+} from "./strategic-approval.js";
 
 export const DEFAULT_UNIVERSEA_MODEL = "google/gemini-2.5-flash";
 
@@ -1354,7 +1363,7 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
     return [];
   });
 
-  // Generate 1–2 strategic proposals for Admin Approval Queue
+  // Generate strategic proposals for bounded auto-approval or Council review.
   const liveContext = await buildUniverseaLiveContext(db, baseWorld, world, cfg);
   const userPrompt = `WARPBOUND Evren Durumu Özeti:
 - Toplam kayıtlı pilot: ${pilotStats?.cnt || 0} (Ortalama bakiye: ${Math.round(pilotStats?.avg_cr || 1200)} GPL)
@@ -1367,6 +1376,8 @@ export async function runUniverseaDirectorCycle(env, db, baseWorld, trigger = "c
 ${liveContext}
 
 Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret ("galactic_event" ve "economy_balance"). İstasyon projeleri ölçülen ikmal açığına göre ayrı bir kuralla başlatılır.
+- Otomatik sınırlar: olay 1–12 saat, en fazla ±20 t stok, tehlike 0,5–2,5 DPS veya en fazla iki Kragor (60–125 gövde, 250–500 GPL ödül, 1–2 t yük, clear_others=false). Tehlike ile akını aynı olaya koyma; Merkez'i hedefleme.
+- Çarpanlar: görev ödülü 0,85–1,20; fiyat ve tamir 0,90–1,15; en çok iki emtia 0,90–1,20. Uygulanmayacak alanları tamamen çıkar.
 - ${fleetChoices}
 - Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
 - Varsa en fazla bir uygun sistemi yeni gizli Kragor üssü için seç; listeden tam sistem kimliğini kullan. Önceki üsler, sistem sahipliği ve işleyen limanlara göre karar ver. Yeni bir üs uygun değilse veya liste boşsa null döndür. Konum seçme.
@@ -1382,8 +1393,8 @@ JSON formatı:
       "summary_en": "Effect on players and galaxy (English 1-2 sentences)",
       "reasoning": "Universea'nın bu öneriyi oyuncuların motivasyonunu sıcak tutmak için neden sunduğu (1 cümle)",
       "payload": {
-        // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -30 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "class": "heavy", "loot": "metal", "tons": 2, "clear_others": false } }
-        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.35, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
+        // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -15 }, "hazard": { "system_id": "siren_bogazi|...", "type": "ion_storm|solar_flare|radiation_belt", "label": "Siren Boğazı İyon Fırtınası", "label_en": "Siren Strait Ion Storm", "dps": 2.5 }, "kragor_raid": { "system_id": "kusak|sinir|karanlik_kusak|...", "count": 2, "hp": 110, "bounty": 480, "class": "heavy", "loot": "metal", "tons": 2, "clear_others": false } }
+        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.15, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
       }
     }
   ]
@@ -1439,27 +1450,55 @@ JSON formatı:
   }
 
   const created = [];
-  for (let i = 0; i < proposals.length && created.length < 3; i++) {
-    const pr = proposals[i];
-    if (!pr || pr.kind === "new_station") continue;
-    const kind = ["galactic_event", "economy_balance"].includes(pr.kind) ? pr.kind : "galactic_event";
-    const id = `prop_${kind}_${now}_${i}_${Math.floor(Math.random() * 999)}`;
+  const cycle = Math.floor(now / STRATEGIC_WINDOW_SEC);
+  const generated = ai.ok && Array.isArray(ai.data?.proposals) && ai.data.proposals.length > 0;
+  for (const [slot, pr] of proposals.slice(0, 3).entries()) {
+    if (!pr || typeof pr !== "object" || Array.isArray(pr)) continue;
+    const kind = ["galactic_event", "economy_balance", "new_station"].includes(pr.kind) ? pr.kind : "unsupported";
+    const id = `strategy_${cycle}_${generated ? "model" : "fallback"}_${kind}_${slot}`;
     const title = String(pr.title || "Universea Evren Önerisi").slice(0, 96);
     const summary = String(pr.summary || "").slice(0, 320);
     const reasoning = String(pr.reasoning || "").slice(0, 280);
-    const payloadObj = { ...(pr.payload && typeof pr.payload === "object" ? pr.payload : {}) };
-    if (typeof pr.title_en === "string" && pr.title_en.trim()) {
-      payloadObj.title_en = pr.title_en.trim().slice(0, 96);
+    const plainPayload = pr.payload && typeof pr.payload === "object" && !Array.isArray(pr.payload);
+    const payloadObj = plainPayload ? { ...pr.payload } : {};
+    if (typeof pr.title_en === "string" && pr.title_en.trim()) payloadObj.title_en = pr.title_en.trim().slice(0, 96);
+    if (typeof pr.summary_en === "string" && pr.summary_en.trim()) payloadObj.summary_en = pr.summary_en.trim().slice(0, 320);
+    const payloadJson = JSON.stringify(plainPayload ? payloadObj : pr.payload ?? null);
+    const initialReason = !generated ? "Modelden geçerli öneri alınamadı; yerel yedek öneri."
+      : !strategicProposalTextIsSafe({title: pr.title, summary: pr.summary})
+        ? "Öneri başlığı veya özeti yayın sınırına uygun değil."
+        : strategicReviewReason(kind, plainPayload ? payloadObj : pr.payload, world, baseWorld);
+    const reviewNote = initialReason ? `Otomatik uygulanmadı: ${initialReason}` : "";
+    const stored = await db.prepare(
+      `INSERT OR IGNORE INTO universea_proposals (id, kind, title, summary, reasoning, payload_json, status, triggered_by, created_unix, admin_note)
+       VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9)`
+    ).bind(id, kind, title, summary, reasoning, payloadJson, trigger, now, reviewNote).run();
+    const proposal = stored.meta.changes === 1
+      ? { id, kind, title, summary, payload_json: payloadJson, status: "pending", admin_note: reviewNote }
+      : await db.prepare("SELECT * FROM universea_proposals WHERE id=?1").bind(id).first();
+    // Retry a newly stored valid draft only. Never reinterpret an older model
+    // response, retry a final decision, or automatically drain legacy rows.
+    let approved = proposal?.status === "approved" && proposal.admin_note === AUTO_APPROVAL_NOTE;
+    if (proposal?.status === "pending" && !proposal.admin_note) {
+      let reason = "";
+      if (env?.UNIVERSEA_AUTO_APPROVE_STRATEGY === "0") {
+        reason = "Otomatik strateji onayı kapalı.";
+      } else {
+        try {
+          const result = await applyProposal(env, db, baseWorld, proposal, AUTO_APPROVAL_NOTE, { automaticStrategy: true });
+          approved = result.ok;
+          if (!approved) reason = result.error;
+        } catch (error) {
+          // Transaction rollback leaves this exact draft eligible for a safe retry.
+          console.error("Universea automatic strategy transaction failed", error);
+        }
+      }
+      if (reason) {
+        await db.prepare("UPDATE universea_proposals SET admin_note=?2 WHERE id=?1 AND status='pending'")
+          .bind(id, `Otomatik uygulanmadı: ${reason}`).run();
+      }
     }
-    if (typeof pr.summary_en === "string" && pr.summary_en.trim()) {
-      payloadObj.summary_en = pr.summary_en.trim().slice(0, 320);
-    }
-    const payloadJson = JSON.stringify(payloadObj);
-    await db.prepare(
-      `INSERT INTO universea_proposals (id, kind, title, summary, reasoning, payload_json, status, triggered_by, created_unix)
-       VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8)`
-    ).bind(id, kind, title, summary, reasoning, payloadJson, trigger, now).run();
-    created.push({ id, kind, title });
+    created.push({ id, kind: proposal?.kind || kind, title: proposal?.title || title, auto_approved: approved });
   }
 
   await setUniverseaConfig(db, { last_cron_unix: now });
@@ -1551,6 +1590,16 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
   const world = opts.stationWorld || await loadDynamicUniverse(db, baseWorld);
   let effectSummary = "";
   let stationResult = {};
+  const autoStrategy = opts.automaticStrategy === true;
+  if (autoStrategy) {
+    const invalid = !strategicProposalTextIsSafe(proposal)
+      ? "Öneri başlığı veya özeti yayın sınırına uygun değil."
+      : strategicReviewReason(proposal.kind, parseJsonSafe(proposal.payload_json, null), world, baseWorld);
+    if (invalid) return { ok: false, error: invalid };
+  }
+  if (!["new_system", "new_station"].includes(proposal.kind) && !STRATEGIC_KINDS.has(proposal.kind)) {
+    return { ok: false, error: "Öneri türü desteklenmiyor." };
+  }
 
   if (proposal.kind === "new_system") {
     const sysId = payload.id || slugify(payload.name || proposal.title);
@@ -1720,19 +1769,18 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       });
       evUpdates.kragor_zones_json = JSON.stringify(keptZones);
     }
-    await setUniverseaConfig(db, evUpdates);
-    if (payload.commodity_shock && baseWorld.COMMODITIES[payload.commodity_shock.commodity_id]) {
+    let stock = null;
+    if (payload.commodity_shock && Object.hasOwn(baseWorld.COMMODITIES, payload.commodity_shock.commodity_id)) {
       const delta = Math.max(-60, Math.min(80, Number(payload.commodity_shock.stock_delta) || 0));
-      if (delta !== 0) {
-        await db.prepare("UPDATE markets SET stock = MAX(5, MIN(220, stock + ?1)) WHERE commodity_id = ?2")
-          .bind(delta, payload.commodity_shock.commodity_id).run();
-      }
+      if (delta !== 0) stock = { delta, commodityId: payload.commodity_shock.commodity_id };
     }
     const text = payload.announcement || `⚡ GALAKTİK OLAY: ${proposal.title} — ${proposal.summary}`;
     const textEn = payload.announcement_en || (titleEn ? `⚡ GALACTIC EVENT: ${titleEn}${summaryEn ? ` — ${summaryEn}` : ""}` : "");
-    await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
-      .bind("event", text, textEn, now).run();
-    effectSummary = `Galaktik olay '${proposal.title}' yürürlüğe girdi (${durHrs} saat).`;
+    const applied = await commitStrategicDecision(db, proposal, now, adminNote, autoStrategy, {
+      updates: evUpdates, stock, notice: { kind: "event", text, textEn },
+    });
+    return applied ? { ok: true, effect: `Galaktik olay '${proposal.title}' yürürlüğe girdi (${durHrs} saat).` }
+      : { ok: false, error: autoStrategy ? "Aktif olay veya son 6 saatlik otomatik onay sınırı var." : "Öneri artık beklemede değil." };
   } else if (proposal.kind === "economy_balance") {
     const updates = {};
     if (typeof payload.reward_multiplier === "number") {
@@ -1754,14 +1802,13 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       }
       updates.commodity_multipliers_json = JSON.stringify(merged);
     }
-    if (Object.keys(updates).length > 0) {
-      await setUniverseaConfig(db, updates);
-    }
     const text = payload.announcement || `📊 EKONOMİ GÜNCELLEMESİ: ${proposal.title} — ${proposal.summary}`;
     const textEn = payload.announcement_en || (payload.title_en ? `📊 ECONOMY UPDATE: ${payload.title_en}${payload.summary_en ? ` — ${payload.summary_en}` : ""}` : "");
-    await db.prepare("INSERT INTO global_notices (kind, text, text_en, ts_unix) VALUES (?1,?2,?3,?4)")
-      .bind("economy", text, textEn, now).run();
-    effectSummary = `Ekonomi dengesi güncellendi (${JSON.stringify(updates)}).`;
+    const applied = await commitStrategicDecision(db, proposal, now, adminNote, autoStrategy, {
+      updates, notice: { kind: "economy", text, textEn },
+    });
+    return applied ? { ok: true, effect: `Ekonomi dengesi güncellendi (${JSON.stringify(updates)}).` }
+      : { ok: false, error: autoStrategy ? "Son 6 saatlik otomatik ekonomi onayı sınırı var." : "Öneri artık beklemede değil." };
   }
 
   await db.prepare(

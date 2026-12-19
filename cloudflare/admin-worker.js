@@ -634,9 +634,11 @@ const ADMIN_JS = `(() => {
       pList.innerHTML = d.proposals.map((p) => {
         let prettyPayload = p.payload_json;
         try { prettyPayload = JSON.stringify(JSON.parse(p.payload_json), null, 2); } catch {}
-        const statusLabel = p.status === "pending" ? "⏳ Bekliyor" : p.status === "approved" ? "✅ Onaylandı" : "❌ Reddedildi";
+        const statusLabel = p.status === "pending" ? "⏳ Bekliyor" : p.status === "approved"
+          ? (String(p.admin_note || "").startsWith("Universea otomatik:") ? "✅ Otomatik Onaylandı" : "✅ Onaylandı") : "❌ Reddedildi";
         const actionsHtml = p.status === "pending"
-          ? '<div class="prop-actions">' +
+          ? (p.admin_note ? '<div class="muted" style="font-size:12px;">' + esc(p.admin_note) + '</div>' : '') +
+            '<div class="prop-actions">' +
               '<button class="btn-approve" data-decide="' + esc(p.id) + '" data-action="approve">✅ Onayla ve Uygula</button>' +
               '<button class="btn-reject" data-decide="' + esc(p.id) + '" data-action="reject">❌ Reddet</button>' +
             '</div>'
@@ -1152,11 +1154,13 @@ export default {
         if (prop.status !== "pending") return jsonResp({ ok: false, error: "Bu öneri zaten karara bağlanmış." }, 400);
         if (decision === "approve") {
           const applied = await applyProposal(env, db, BASE_WORLD, prop, note);
+          if (!applied.ok) return jsonResp({ ok: false, error: applied.error || "Öneri uygulanamadı." }, 409);
           return jsonResp({ ok: true, decision: "approved", effect: applied.effect });
         }
         if (decision === "reject") {
-          await db.prepare("UPDATE universea_proposals SET status = 'rejected', decided_unix = ?1, admin_note = ?2 WHERE id = ?3")
+          const result = await db.prepare("UPDATE universea_proposals SET status = 'rejected', decided_unix = ?1, admin_note = ?2 WHERE id = ?3 AND status='pending'")
             .bind(nowUnix(), note, pid).run();
+          if (result.meta.changes !== 1) return jsonResp({ ok: false, error: "Öneri artık beklemede değil." }, 409);
           return jsonResp({ ok: true, decision: "rejected" });
         }
         return jsonResp({ ok: false, error: "Geçersiz karar (approve/reject)." }, 400);

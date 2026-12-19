@@ -1,0 +1,128 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import { BASE_WORLD } from "./world-data.js";
+import { applyProposal, runUniverseaDirectorCycle } from "./universea.js";
+import { AUTO_APPROVAL_NOTE, strategicReviewReason } from "./strategic-approval.js";
+
+function fixture() {
+  const sql = new DatabaseSync(":memory:");
+  sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  const db = {
+    prepare(query) {
+      return {
+        params: [],
+        bind(...args) {
+          this.params = [Object.fromEntries(args.map((v, i) => [`?${i + 1}`, v]))];
+          return this;
+        },
+        async first() { return sql.prepare(query).get(...this.params); },
+        async all() { return { results: sql.prepare(query).all(...this.params) }; },
+        runSync() { return { meta: { changes: sql.prepare(query).run(...this.params).changes } }; },
+        async run() { return this.runSync(); },
+      };
+    },
+    async batch(stmts) {
+      sql.exec("BEGIN");
+      try {
+        const result = stmts.map(s => s.runSync());
+        sql.exec("COMMIT");
+        return result;
+      } catch (e) {
+        sql.exec("ROLLBACK");
+        throw e;
+      }
+    },
+  };
+  return { db, sql };
+}
+
+const event = {
+  kind: "galactic_event", title: "Kuşak stokları", summary: "Kuşakta sevkiyat hacmi arttı.",
+  payload: { duration_hours: 12, commodity_shock: { commodity_id: "metal", stock_delta: 10 } },
+};
+const economy = {
+  kind: "economy_balance", title: "Ödül ayarı", summary: "Teslimatlar daha kârlı.",
+  payload: { reward_multiplier: 1.10, price_multiplier: 1.05, commodity_multipliers: { metal: 1.05 } },
+};
+const unsafe = {
+  kind: "galactic_event", title: "Korunan alana müdahale", summary: "Gözden geçirilmeli.",
+  payload: { duration_hours: 4, hazard: { system_id: "merkez", type: "ion_storm", dps: 1 } },
+};
+
+test("automatic allowlist rejects unknown keys, protected Merkez, drastic economy and global fleet clearing", () => {
+  const world = { allSystems: BASE_WORLD.SYSTEMS };
+  const review = (kind, payload) => strategicReviewReason(kind, payload, world, BASE_WORLD);
+  assert.equal(review(event.kind, event.payload), null);
+  assert.equal(review(economy.kind, economy.payload), null);
+  assert.match(review(unsafe.kind, unsafe.payload), /Merkez/);
+  assert.match(review(event.kind, { ...event.payload, action: "destroy_everything" }), /tanınmayan/);
+  assert.match(review(event.kind, { ...event.payload, commodity_shock:{ commodity_id:"metal", stock_delta:80 } }), /Stok/);
+  assert.match(review(economy.kind, { reward_multiplier:2 }), /çarpanı/);
+  assert.match(review(event.kind, { duration_hours:2, kragor_raid:{
+    system_id:"kusak", count:1, hp:90, bounty:400, class:"scout", loot:"metal", tons:1, clear_others:true
+  } }), /Kragor/);
+  assert.match(review(economy.kind, JSON.parse('{"commodity_multipliers":{"__proto__":1.05}}')), /emtia/);
+});
+
+test("real Director approves only valid fresh proposals, caps repetition, and leaves old backlog untouched", async t => {
+  const { db, sql } = fixture();
+  t.after(() => sql.close());
+  t.mock.method(Date, "now", () => 1_800_000_000_000);
+  sql.exec(`INSERT INTO universea_config (key,value) VALUES ('system_prompt','test only');
+    INSERT INTO markets VALUES ('kusak_rafinerisi','metal',50);
+    INSERT INTO universea_proposals (id,kind,title,summary,payload_json,created_unix) VALUES
+      ('legacy','economy_balance','Legacy','Unreviewed','{"price_multiplier":1.1}',100)`);
+  let fixtureProposals = [event, economy, unsafe, { ...economy, title:"Fourth proposal ignored" }];
+  t.mock.method(globalThis, "fetch", async (_url, req) => {
+    const prompt = JSON.parse(req.body).messages[1].content;
+    const data = prompt.startsWith("WARPBOUND Evren Durumu Özeti:") ? { proposals: fixtureProposals } : {};
+    return Response.json({ choices:[{ message:{ content: JSON.stringify(data) } }] });
+  });
+  const env = { OPENROUTER_API_KEY:"fake-key-no-live-use" };
+  const first = await runUniverseaDirectorCycle(env, db, BASE_WORLD, "fixture");
+  assert.deepEqual(first.created_proposals.map(p => p.auto_approved), [true, true, false]);
+  const select = sql.prepare("SELECT status, admin_note FROM universea_proposals WHERE id=?");
+  assert.equal(select.get("legacy").status, "pending");
+  assert.equal(select.get(first.created_proposals[0].id).admin_note, AUTO_APPROVAL_NOTE);
+  assert.match(select.get(first.created_proposals[2].id).admin_note, /Merkez/);
+  assert.equal(sql.prepare("SELECT stock FROM markets WHERE commodity_id='metal'").get().stock, 60);
+  assert.equal(sql.prepare("SELECT value FROM universea_config WHERE key='reward_multiplier'").get().value, "1.10");
+  await runUniverseaDirectorCycle(env, db, BASE_WORLD, "retry");
+  assert.equal(sql.prepare("SELECT COUNT(*) as n FROM universea_proposals").get().n, 4);
+  assert.equal(sql.prepare("SELECT COUNT(*) as n FROM global_notices WHERE kind IN ('event','economy')").get().n, 2);
+  assert.equal(sql.prepare("SELECT stock FROM markets WHERE commodity_id='metal'").get().stock, 60);
+
+  // Just across the aligned bucket edge, a rolling 6h cap still holds.
+  t.mock.method(Date, "now", () => 1_800_014_400_000);
+  fixtureProposals = [event, economy];
+  const next = await runUniverseaDirectorCycle(env, db, BASE_WORLD, "fixture");
+  assert.deepEqual(next.created_proposals.map(p => p.auto_approved), [false, false]);
+  assert.match(select.get(next.created_proposals[1].id).admin_note, /6 saat/);
+  assert.match(select.get(next.created_proposals[0].id).admin_note, /Aktif olay/);
+  assert.equal(sql.prepare("SELECT stock FROM markets WHERE commodity_id='metal'").get().stock, 60);
+});
+
+test("proposal mutation, decision and notice roll back together, then retry precisely once", async t => {
+  const { db, sql } = fixture();
+  t.after(() => sql.close());
+  const now = Math.floor(Date.now() / 1000);
+  const draft = { ...event, id:"fixture_atomic", payload_json: JSON.stringify(event.payload) };
+  sql.prepare(`INSERT INTO universea_proposals (id,kind,title,summary,payload_json,created_unix)
+    VALUES (?,?,?,?,?,?)`).run(draft.id,draft.kind,draft.title,draft.summary,draft.payload_json,now);
+  sql.prepare("INSERT INTO markets VALUES ('kusak_rafinerisi','metal',50)").run();
+  sql.exec(`CREATE TRIGGER fail_notice BEFORE INSERT ON global_notices
+    WHEN NEW.kind='event' BEGIN SELECT RAISE(ABORT, 'fixture'); END`);
+  const apply = () => applyProposal({}, db, BASE_WORLD, draft, AUTO_APPROVAL_NOTE, { automaticStrategy:true });
+  await assert.rejects(apply, /fixture/);
+  assert.equal(sql.prepare("SELECT status FROM universea_proposals").get().status, "pending");
+  assert.equal(sql.prepare("SELECT stock FROM markets").get().stock, 50);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM universea_config").get().n, 0);
+  sql.exec("DROP TRIGGER fail_notice");
+  const results = await Promise.all([apply(), apply()]);
+  assert.equal(results.filter(r => r.ok).length, 1);
+  assert.equal(sql.prepare("SELECT status FROM universea_proposals").get().status, "approved");
+  assert.equal(sql.prepare("SELECT stock FROM markets").get().stock, 60);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM global_notices").get().n, 1);
+});
