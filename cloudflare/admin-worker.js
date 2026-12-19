@@ -4,6 +4,7 @@
 // Serves HTML + external /admin.js (zero inline scripts — strict CSP safe!).
 
 import { BASE_WORLD } from "./world-data.js";
+import { readPilotEmailAdmin } from "./pilot-email.js";
 import {
   getUniverseaConfig,
   setUniverseaConfig,
@@ -31,6 +32,53 @@ function jsonResp(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", ...SEC_HEADERS },
+  });
+}
+
+// Treat the mail service response as private and explicitly project its fields.
+const mailCount = value => Math.max(0, Math.floor(Number(value) || 0));
+const mailText = (value, n) => typeof value === "string" ? value.slice(0, n) : "";
+const knownMailErrors = new Set([
+  "provider_timeout", "provider_error", "provider_unavailable", "provider_rejected",
+  "rate_limited", "configuration_missing", "invalid_recipient", "recipient_unverified",
+  "expired", "superseded", "not_subscribed", "disabled",
+]);
+function mailError(value) {
+  if (!value) return "";
+  const key = String(value);
+  if (knownMailErrors.has(key) || /^(?:http_|provider_http_)[45][0-9]{2}$/.test(key)) return key;
+  return "withheld";
+}
+function publicMailStatus(result) {
+  const stats = result?.stats || {};
+  const light = value => value === true ? true : value === false ? false : null;
+  return {
+    enabled: light(result?.enabled),
+    newsletter_enabled: light(result?.newsletter_enabled),
+    stats: Object.fromEntries(["verified", "subscribed", "queued", "sent", "failed"].map(k => [k, mailCount(stats[k])])),
+    pilots: (Array.isArray(result?.pilots) ? result.pilots : []).slice(0, 50).map(p => ({
+      pilot_name: mailText(p?.pilot_name, 80),
+      email: mailText(p?.email, 254),
+      verified: Boolean(p?.verified),
+      subscribed: Boolean(p?.subscribed),
+      locale: p?.locale === "en" ? "en" : "tr",
+    })),
+    deliveries: (Array.isArray(result?.deliveries) ? result.deliveries : []).slice(0, 50).map(d => ({
+      kind: ["welcome","verified","newsletter","verification"].includes(d?.kind) ? d.kind : "unknown",
+      pilot_name: mailText(d?.pilot_name, 80),
+      status: ["queued","pending","processing","sending","retry","sent","failed","skipped","cancelled"].includes(d?.status) ? d.status : "unknown",
+      created_unix: mailCount(d?.created_unix),
+      sent_unix: mailCount(d?.sent_unix),
+      attempts: mailCount(d?.attempts),
+      error: mailError(d?.error),
+    })),
+  };
+}
+
+function mailResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store", ...SEC_HEADERS },
   });
 }
 
@@ -126,6 +174,11 @@ const ADMIN_HTML = `<!DOCTYPE html>
     .log-row { font-size: 12px; padding: 7px 0; border-bottom: 1px solid #1b2a44; display: flex; justify-content: space-between; gap: 12px; }
     .log-row:last-child { border-bottom: none; }
     .muted { color: var(--muted); }
+    .mail-table-wrap { overflow-x: auto; margin: 8px 0 16px; }
+    .mail-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .mail-table th, .mail-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; }
+    .mail-table th { color: var(--muted); font-weight: 650; }
+    .mail-flags { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
     .chat-box { display: flex; flex-direction: column; gap: 12px; }
     .chat-chips { display: flex; flex-wrap: wrap; gap: 8px; }
     .chat-chip { font-size: 12px; padding: 5px 10px; border-radius: 999px; background: #13223a; border: 1px solid var(--border); color: var(--cyan); cursor: pointer; }
@@ -259,6 +312,16 @@ const ADMIN_HTML = `<!DOCTYPE html>
       <div id="dyn-systems-list"></div>
     </div>
 
+    <section class="section" aria-labelledby="pilot-email-title">
+      <h2 id="pilot-email-title">✉️ Pilot E-postaları</h2>
+      <details id="pilot-email-panel">
+        <summary>Abonelikleri ve gönderim kayıtlarını göster</summary>
+        <button type="button" id="btn-refresh-email">↻ E-posta durumunu yenile</button>
+        <div id="pilot-email-status" class="muted" role="status"></div>
+        <div id="pilot-email-results"></div>
+      </details>
+    </section>
+
     <div class="section">
       <h2>🧾 Universea Çağrı Geçmişi (OpenRouter Logları)</h2>
       <div id="logs-list"></div>
@@ -312,6 +375,77 @@ const ADMIN_JS = `(() => {
     economy_balance: "Ekonomi & Denge",
     new_station: "Yeni İstasyon",
   };
+
+  const EMAIL_KINDS = {
+    welcome: "Hoş geldin ve doğrulama bağlantısı", verification: "Doğrulama bağlantısı",
+    verified: "Adres doğrulandı", newsletter: "Haftalık bülten",
+  };
+  const EMAIL_STATES = {
+    queued: "Kuyrukta", pending: "Bekliyor", sending: "İşleniyor", processing: "İşleniyor",
+    retry: "Yeniden denenecek", sent: "Sağlayıcı kabul etti", failed: "Başarısız",
+    skipped: "Atlandı", cancelled: "İptal edildi",
+  };
+  const EMAIL_ERRORS = {
+    provider_timeout:"Sağlayıcı zaman aşımı", provider_error:"Sağlayıcı hatası",
+    provider_unavailable:"Sağlayıcıya ulaşılamadı", provider_rejected:"Sağlayıcı reddetti",
+    rate_limited:"Gönderim sınırına ulaşıldı", configuration_missing:"Yapılandırma eksik",
+    invalid_recipient:"Alıcı adresi geçersiz", recipient_unverified:"Adres doğrulanmamış",
+    expired:"Süresi doldu", superseded:"Yerine yeni kayıt oluşturuldu",
+    not_subscribed:"Bülten aboneliği yok", disabled:"Gönderim kapalı",
+    withheld:"Güvenlik nedeniyle hata ayrıntısı gösterilmiyor",
+  };
+  function mailTable(labels, cells, empty) {
+    if (cells.length === 0) return '<p class="muted">' + esc(empty) + '</p>';
+    return '<div class="mail-table-wrap"><table class="mail-table"><thead><tr>' +
+      labels.map(label => '<th scope="col">' + esc(label) + '</th>').join("") +
+      '</tr></thead><tbody>' +
+      cells.map(row => '<tr>' + row.map(cell => '<td>' + esc(cell) + '</td>').join("") + '</tr>').join("") +
+      '</tbody></table></div>';
+  }
+
+  function renderPilotEmail(data) {
+    const stats = data.stats || {};
+    const summary = [
+      ["Adresi doğrulanmış", stats.verified], ["Bültene abone", stats.subscribed],
+      ["Kuyrukta", stats.queued], ["Sağlayıcı kabul etti", stats.sent], ["Başarısız", stats.failed],
+    ];
+    const badge = (name, value) => '<span class="pill ' + (value === true ? 'ok' : 'warn') + '">' +
+      esc(name) + ': ' + (value === true ? 'Açık' : value === false ? 'Kapalı' : 'Bilinmiyor') + '</span>';
+    $("pilot-email-results").innerHTML = '<div class="mail-flags">' +
+      badge("Hesap e-postaları", data.enabled) + badge("Haftalık bülten", data.newsletter_enabled) + '</div>' +
+      '<div class="grid-stats">' + summary.map(([label,n]) => '<div class="stat-card"><div class="lbl">' +
+        esc(label) + '</div><div class="val">' + esc(n ?? "—") + '</div></div>').join("") + '</div>' +
+      '<p class="muted">Sağlayıcının kabulü, iletinin gelen kutusuna ulaştığı anlamına gelmez. Bu panelden e-posta gönderilmez.</p>' +
+      '<h3>Son pilot kayıtları</h3>' +
+      mailTable(["Pilot","E-posta","Adres doğrulama","Bülten","Dil"], (data.pilots || []).map(p => [
+        p.pilot_name, p.email, p.verified ? "Doğrulandı" : "Doğrulanmadı",
+        p.subscribed ? "Abone" : "Abone değil", p.locale === "en" ? "İngilizce" : "Türkçe",
+      ]), "Henüz pilot kaydı yok.") +
+      '<h3>Son gönderim kayıtları</h3>' +
+      mailTable(["Tür","Pilot","Durum","Oluşturulma","Kabul zamanı","Deneme","Hata"], (data.deliveries || []).map(d => [
+        EMAIL_KINDS[d.kind] || "Bilinmiyor", d.pilot_name, EMAIL_STATES[d.status] || "Bilinmiyor",
+        fmtTime(d.created_unix), fmtTime(d.sent_unix), d.attempts,
+        EMAIL_ERRORS[d.error] || (d.error ? d.error.replace(/^(?:provider_)?http_/, "Sağlayıcı HTTP ") : "—"),
+      ]), "Henüz gönderim kaydı yok.");
+  }
+
+  async function loadPilotEmail() {
+    const status = $("pilot-email-status");
+    const button = $("btn-refresh-email");
+    if (button.disabled) return;
+    button.disabled = true;
+    status.textContent = "E-posta kayıtları yükleniyor…";
+    try {
+      const data = await api("/api/pilot-email", { cache: "no-store" });
+      if ($("pilot-email-panel").open) renderPilotEmail(data);
+      status.textContent = "";
+    } catch {
+      $("pilot-email-results").replaceChildren();
+      status.textContent = "E-posta kayıtları alınamadı. Yeniden deneyin.";
+    } finally {
+      button.disabled = false;
+    }
+  }
 
   async function loadOverview() {
     const d = await api("/api/overview");
@@ -478,6 +612,11 @@ const ADMIN_JS = `(() => {
     adminKey = "";
     location.reload();
   };
+  $("pilot-email-panel").addEventListener("toggle", () => {
+    if ($("pilot-email-panel").open) void loadPilotEmail();
+    else $("pilot-email-results").replaceChildren();
+  });
+  $("btn-refresh-email").onclick = () => loadPilotEmail();
   $("btn-refresh").onclick = () => loadOverview().then(() => toast("Güncellendi."));
 
   $("btn-save-cfg").onclick = async () => {
@@ -605,6 +744,16 @@ export default {
     }
 
     const db = env.DB;
+
+    if (path === "/api/pilot-email") {
+      if (request.method !== "GET") return mailResponse({ ok: false, error: "Yalnızca görüntüleme." }, 405);
+      try {
+        const result = await readPilotEmailAdmin(db, env);
+        return mailResponse({ ok: true, ...publicMailStatus(result) });
+      } catch {
+        return mailResponse({ ok: false, error: "E-posta kayıtları alınamadı." }, 503);
+      }
+    }
 
     if (request.method === "GET" && path === "/api/overview") {
       const [cfg, dynWorld, propRes, logRes, pilotStats, mCnt, chatHistory] = await Promise.all([
