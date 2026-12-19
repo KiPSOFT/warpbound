@@ -109,4 +109,3 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
     sql.close();
   }
 });
-

@@ -97,4 +97,3 @@ export function eligibleRaid(convoys, raidKey, pilot, now) {
   }
   return { convoy };
 }
-
