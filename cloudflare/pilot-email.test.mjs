@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 import worker from "./worker.js";
-import {runPilotEmailTick,readPilotEmailAdmin,previewPilotEmail,queuePilotEmailTest} from "./pilot-email.js";
+import {runPilotEmailTick,readPilotEmailAdmin,previewPilotEmail,queuePilotEmailTest,previewPilotAction,queuePilotAction} from "./pilot-email.js";
 
 function fixture() {
   const sql=new DatabaseSync(":memory:");
@@ -133,5 +133,82 @@ test("explicit admin-only test keeps all pilot mail and the newsletter off",asyn
     assert.equal(sent.length,1);
     assert.deepEqual(sent[0].to,["owner@example.invalid"]);
     assert.match(sent[0].subject,/^\[DENEME\]/);
+  } finally {sql.close();}
+});
+
+test("owner actions: exact test pilot, real links, isolated consent, and single-use reset invalidates the old session",async()=>{
+  const {sql,DB}=fixture();
+  const base={DB,PILOT_EMAIL_TEST_ENABLED:"true",PILOT_EMAIL_FROM:"pilot@example.invalid",
+    RESEND_API_KEY:"fixture-key",PILOT_EMAIL_ORIGIN:"https://game.example.invalid"};
+  const enabled={...base,PILOT_EMAIL_ENABLED:"true",PILOT_NEWSLETTER_ENABLED:"true"};
+  const sends=[];
+  const mock=async(url,init)=>{assert.equal(url,"https://api.resend.com/emails");sends.push(JSON.parse(init.body));return new Response("{}",{status:200});};
+  const req=(path,opts)=>worker.fetch(new Request("https://game.example.invalid"+path,opts),base);
+  const json=(path,data)=>req(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)}).then(r=>r.json());
+  const form=(url,data)=>req(url,{method:"POST",body:new URLSearchParams(data)});
+  const findLink=(mail,kind)=>new URL(mail.text.match(new RegExp("https://[^ \\n]+/api/email/"+kind+"[^ \\n]+"))?.[0]);
+  const owner={pilot_name:"KiPSOFT",kind:"welcome",test:true,locale:"tr"};
+  try {
+    const old="fixture-old-password",next="fixture-new-password";
+    const account=await json("/api/register",{pilot_name:owner.pilot_name,email:"owner@example.invalid",password:old,client_session_id:"old-desktop"});
+    const other=await json("/api/register",{pilot_name:"Other Pilot",email:"other@example.invalid",password:old});
+    assert.ok(account.ok&&other.ok);
+    assert.equal((await queuePilotAction(DB,{...owner,kind:"reset"})).status,"not_verified");
+    assert.equal((await queuePilotAction(DB,{...owner,pilot_name:"Other Pilot"})).status,"invalid");
+    assert.equal((await queuePilotAction(DB,owner)).status,"not_configured");
+    await runPilotEmailTick(DB,base,undefined,mock);
+    const preview=await previewPilotAction(DB,owner);
+    assert.equal(preview.status,"ok");
+    assert.match(preview.text,/Merhaba KiPSOFT/);
+    assert.match(preview.text,/https:\/\/game\.example\.invalid\/tr\//);
+    assert.doesNotMatch(preview.text,/[a-f0-9]{64}|owner@example/);
+    assert.equal((await queuePilotAction(DB,{...owner,to:"other@example.invalid"})).status,"queued");
+    assert.equal((await queuePilotAction(DB,owner)).status,"rate_limited");
+    await runPilotEmailTick(DB,base,undefined,mock);
+    assert.deepEqual(sends[0].to,["owner@example.invalid"]);
+    const verify=findLink(sends[0],"verify");
+    await req(verify.pathname+verify.search);
+    assert.equal((await readPilotEmailAdmin(DB)).stats.verified,0);
+    assert.equal((await form(verify.pathname,{token:verify.searchParams.get("token")})).status,200);
+    await runPilotEmailTick(DB,base,undefined,mock);
+    assert.match(sends[1].subject,/^\[DENEME\].*doğrulandı/);
+    assert.equal((await queuePilotAction(DB,{...owner,test:false})).status,"already_verified");
+    const bulletin={...owner,kind:"newsletter"};
+    assert.equal((await queuePilotAction(DB,{...bulletin,test:false})).status,"not_subscribed");
+    assert.equal((await queuePilotAction(DB,bulletin)).status,"queued");
+    await runPilotEmailTick(DB,base,undefined,mock);
+    assert.match(sends[2].text,/https:\/\/game\.example\.invalid\/tr\/pano/);
+    assert.ok(findLink(sends[2],"unsubscribe"));
+    assert.equal((await readPilotEmailAdmin(DB)).stats.subscribed,0);
+    const reset={...owner,kind:"reset"};
+    assert.equal((await queuePilotAction(DB,reset)).status,"queued");
+    assert.equal((await queuePilotAction(DB,reset)).status,"rate_limited");
+    await runPilotEmailTick(DB,base,undefined,mock);
+    const link=findLink(sends[3],"reset");
+    const token=link.searchParams.get("token");
+    assert.equal(sql.prepare("SELECT expires_unix-created_unix s FROM pilot_email_tokens t JOIN pilot_email_outbox o ON o.token_digest=t.digest WHERE t.kind='reset'").get().s,1800);
+    assert.equal((await req(link.pathname+link.search)).status,200);
+    assert.equal((await json("/api/login",{email:"owner@example.invalid",password:old})).ok,true);
+    assert.equal((await form(link.pathname+link.search,{password:next,repeat_password:next})).status,400);
+    assert.equal((await form(link.pathname,{token,password:next,repeat_password:"invalid"})).status,400);
+    const paths=await Promise.all([form(link.pathname,{token,password:next,repeat_password:next,pilot_name:"Other Pilot"}),
+      form(link.pathname,{token,password:next,repeat_password:next})]);
+    assert.deepEqual(paths.map(p=>p.status).sort(),[200,400]);
+    assert.equal((await form(link.pathname,{token,password:old,repeat_password:old})).status,400);
+    assert.equal((await json("/api/login",{email:"owner@example.invalid",password:old})).ok,false);
+    assert.equal((await json("/api/sync",{token:account.token,initial:true})).ok,false);
+    const recovered=await json("/api/login",{email:"owner@example.invalid",password:next});
+    assert.ok(recovered.ok);
+    assert.notEqual(recovered.token,account.token);
+    assert.equal((await json("/api/login",{email:"other@example.invalid",password:old})).ok,true);
+    assert.equal((await json("/api/login",{email:"other@example.invalid",password:next})).ok,false);
+    const after=Date.now()/1000|0;
+    await runPilotEmailTick(DB,enabled,after+601,mock);
+    sql.prepare("UPDATE pilot_email_preferences SET subscribed=1,consent_unix=? WHERE pilot_name=?").run(after,owner.pilot_name);
+    assert.equal((await queuePilotAction(DB,{...bulletin,test:false},after+601)).status,"queued");
+    sql.prepare("UPDATE pilot_email_preferences SET subscribed=0,consent_unix=NULL WHERE pilot_name=?").run(owner.pilot_name);
+    const count=sends.length;
+    await runPilotEmailTick(DB,enabled,after+602,mock);
+    assert.equal(sends.length,count,"consent revoked after queue prevents delivery");
   } finally {sql.close();}
 });
