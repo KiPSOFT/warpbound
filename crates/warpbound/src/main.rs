@@ -469,7 +469,7 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(key) = event.physical_key {
                     if event.state.is_pressed()
                         && !event.repeat
-                        && (r.cockpit.menu() || key == KeyM)
+                        && (r.cockpit.menu() || matches!(key, KeyM | KeyC))
                     {
                         self.keys.clear();
                         self.mouse.reset();

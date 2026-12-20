@@ -131,6 +131,7 @@ pub(super) struct Network {
     pub name: String,
     pub target: String,
     pub messages: [String; 3],
+    sent_chat: Option<(usize, String)>,
     pub data: Value,
     token: String,
     session_id: String,
@@ -442,6 +443,13 @@ impl Network {
             .is_some_and(|(p, _)| *p != "guest_sync")
             || !self.queue.is_empty()
     }
+    #[cfg(test)]
+    pub(super) fn queued_galaxy_messages(&self) -> Vec<&str> {
+        self.queue.iter().filter_map(|(path, body)| {
+            (*path == "chat/galaxy").then(|| body["text"].as_str()).flatten()
+        }).collect()
+    }
+
     pub fn delivering(&self) -> bool {
         self.delivering_in_flight
             || self
@@ -569,6 +577,16 @@ impl Network {
                 self.delivery_retry = Some(cmd.clone());
             }
         }
+        if path.starts_with("chat/") {
+            if !self.can_chat() || self.sending() {
+                return true;
+            }
+            let Some(text) = cmd["text"].as_str().map(str::trim).filter(|m| !m.is_empty()) else {
+                return true;
+            };
+            let idx = match path { "chat/direct" => 1, "chat/galaxy" => 2, _ => 0 };
+            self.sent_chat = Some((idx, text.to_owned()));
+        }
         self.queue.push_back((path, cmd));
         true
     }
@@ -620,6 +638,7 @@ impl Network {
             }
             self.next = s.time_sec + 2.0;
             self.connected = reply.is_ok();
+            let sent_chat = if path.starts_with("chat/") { self.sent_chat.take() } else { None };
             let mut data = match reply {
                 Ok(v) if v["ok"] == true => v,
                 Ok(v) => {
@@ -771,12 +790,11 @@ impl Network {
             }
             if path.starts_with("chat/") {
                 self.next = 0.;
-                let idx = match path {
-                    "chat/direct" => 1,
-                    "chat/galaxy" => 2,
-                    _ => 0,
-                };
-                self.messages[idx].clear();
+                if let Some((idx, text)) = sent_chat {
+                    if self.messages[idx].trim() == text {
+                        self.messages[idx].clear();
+                    }
+                }
             }
             if self.en {
                 if let Some(action) = frontier_action {
@@ -998,4 +1016,28 @@ fn pilot_email_actions_queue_only_for_an_authenticated_account() {
     assert!(network.route(&mut sim, resend.clone()));
     assert_eq!(network.queue.pop_front(), Some(("action", choice)));
     assert_eq!(network.queue.pop_front(), Some(("action", resend)));
+}
+
+#[test]
+fn galaxy_chat_keeps_draft_on_failure_or_if_the_pilot_types_a_new_one() {
+    let mut sim = Simulation::new();
+    for (ok, draft, expected) in [
+        (false, "İlk mesaj", "İlk mesaj"),
+        (true, "Sıradaki mesaj", "Sıradaki mesaj"),
+        (true, "  İlk mesaj  ", ""),
+    ] {
+        let mut net = Network::default();
+        net.data = json!({"remote_players":[]});
+        assert!(net.route(&mut sim, json!({"cmd":"galaxy","text":"İlk mesaj"})));
+        assert!(net.route(&mut sim, json!({"cmd":"galaxy","text":"Tekrar"})));
+        assert_eq!(net.queued_galaxy_messages(),["İlk mesaj"]);
+        let (path, _) = net.queue.pop_front().unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(json!({"ok":ok,"error":"No connection","message":"Sent"}))).unwrap();
+        net.pending = Some((path,rx));
+        net.messages[2] = draft.into();
+        assert_eq!(net.tick(&mut sim).unwrap().is_ok(),ok);
+        assert_eq!(net.messages[2],expected);
+        assert!(!net.sending());
+    }
 }

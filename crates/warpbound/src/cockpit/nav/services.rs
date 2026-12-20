@@ -1201,7 +1201,191 @@ pub(super) fn explore(
     });
     cmd
 }
-pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) -> Option<Value> {
+pub(in crate::cockpit) fn galaxy_history(ui: &mut Ui, d: &Value, en: bool, n: &network::Network) {
+    let cur_sys = d["system_id"].as_str().unwrap_or_default();
+    let local_matches = |lv: &Value| {
+        lv["system_id"].as_str().is_none_or(|sid| sid == cur_sys)
+    };
+    let msgs = rows(&n.data["galaxy_chat"]);
+    if msgs.is_empty() && !n.local_comms.iter().any(local_matches) {
+        meta(
+            ui,
+            tr(
+                en,
+                "Henüz galaksi mesajı yok. İlk selamı sen gönder!",
+                "No galaxy messages yet. Say hello!",
+            ),
+        );
+    }
+    let render_local = |ui: &mut Ui, v: &Value| {
+        let role = v["role"].as_str().unwrap_or_default();
+        let pilot = v["pilot_name"].as_str().unwrap_or_default();
+        let txt = if en {
+            v["text_en"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| v["text_tr"].as_str())
+        } else {
+            v["text_tr"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or_else(|| v["text_en"].as_str())
+        }
+        .unwrap_or_default();
+        let (col, icon) = if role == "kragor" {
+            (RED, "⚔")
+        } else {
+            (GOLD, "🚢")
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(col, format!("{icon} {pilot}"));
+            ui.label(
+                RichText::new(tr(en, "[Yakın Telsiz]", "[Local Hail]"))
+                    .size(11.)
+                    .color(DIM),
+            );
+            ui.label(txt);
+        });
+    };
+    let mut local_idx = 0usize;
+    if let Some(first_id) = msgs.first().and_then(|v| v["id"].as_i64()) {
+        while let Some(lv) = n.local_comms.get(local_idx) {
+            if !local_matches(lv) {
+                local_idx += 1;
+                continue;
+            }
+            let after = lv["after_id"].as_i64().unwrap_or(0);
+            if after == 0 || after < first_id {
+                render_local(ui, lv);
+                local_idx += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    for v in msgs {
+        let ship = v["ship_name"].as_str().unwrap_or_default();
+        let pilot = v["pilot_name"].as_str().unwrap_or_default();
+        let raw_text = v["text"].as_str().unwrap_or_default();
+        ui.horizontal_wrapped(|ui| match ship {
+            "__kragor__" => {
+                let txt = if let Some((t_tr, t_en)) = raw_text.split_once("  |  EN: ") {
+                    if en {
+                        t_en.trim()
+                    } else {
+                        t_tr.trim()
+                    }
+                } else {
+                    raw_text
+                };
+                ui.colored_label(RED, format!("⚔ {pilot}"));
+                ui.label(txt);
+            }
+            "__npc__" => {
+                let txt = if let Some((t_tr, t_en)) = raw_text.split_once("  |  EN: ") {
+                    if en {
+                        t_en.trim()
+                    } else {
+                        t_tr.trim()
+                    }
+                } else {
+                    raw_text
+                };
+                ui.colored_label(GOLD, format!("🚢 {pilot}"));
+                ui.label(txt);
+            }
+            _ => {
+                let sys_id = v["system_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| ship.strip_prefix("__sys__:"));
+                if let Some(sid) = sys_id.filter(|s| !s.is_empty()) {
+                    let sys_tr = v["system_name"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(sid);
+                    let sys_label = if en {
+                        v["system_name_en"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| english::name(true, sid, sys_tr))
+                    } else {
+                        sys_tr
+                    };
+                    ui.colored_label(
+                        Color32::from_rgb(142, 176, 218),
+                        format!("[{sys_label}]"),
+                    );
+                }
+                ui.colored_label(CYAN, pilot);
+                ui.label(raw_text);
+            }
+        });
+        if let Some(vid) = v["id"].as_i64() {
+            while let Some(lv) = n.local_comms.get(local_idx) {
+                if !local_matches(lv) {
+                    local_idx += 1;
+                    continue;
+                }
+                if lv["after_id"].as_i64().unwrap_or(0) <= vid {
+                    render_local(ui, lv);
+                    local_idx += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    while let Some(lv) = n.local_comms.get(local_idx) {
+        if local_matches(lv) {
+            render_local(ui, lv);
+        }
+        local_idx += 1;
+    }
+}
+
+pub(in crate::cockpit) fn galaxy_compose(
+    ui: &mut Ui,
+    en: bool,
+    n: &mut network::Network,
+    id: Id,
+    touch: bool,
+    focus: bool,
+) -> Option<Value> {
+    let connected = n.can_chat();
+    let busy = n.sending();
+    ui.add_enabled_ui(connected, |ui| {
+        ui.horizontal(|ui| {
+            // A single row remains usable at the narrowest supported viewport.
+            let height = if touch { NAV_TOUCH } else { 28. };
+            let input_w = (ui.available_width() - 82.).max(55.);
+            let field = ui.add(
+                TextEdit::singleline(&mut n.messages[2])
+                    .id(id)
+                    .char_limit(240)
+                    .desired_width(input_w)
+                    .min_size(vec2(0., height))
+                    .hint_text(tr(en, "Galaksiye mesaj yaz…", "Broadcast to galaxy…")),
+            );
+            let enter = (field.lost_focus() || field.has_focus()) && ui.input(|i| {
+                i.events.iter().any(|e| matches!(e, Event::Key {
+                    key: Key::Enter, pressed: true, repeat: false, modifiers, ..
+                } if !modifiers.alt && !modifiers.command))
+            });
+            let msg = n.messages[2].trim();
+            let ready = connected && !busy && !msg.is_empty();
+            let clicked = ui.add_enabled(ready, Button::new(
+                RichText::new(tr(en, "Gönder", "Send")).color(CYAN)
+            ).min_size(vec2(68., height))).on_hover_text("Enter").clicked();
+            if connected && (focus || enter || clicked) {
+                field.request_focus();
+            }
+            (ready && (enter || clicked)).then(|| json!({"cmd":"galaxy","text":msg}))
+        }).inner
+    }).inner
+}
+
+pub(in crate::cockpit) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) -> Option<Value> {
     let mut command = None;
     let online = n.online();
     card(ui, |ui| {
@@ -1263,173 +1447,10 @@ pub(super) fn comms(ui: &mut Ui, d: &Value, en: bool, n: &mut network::Network) 
                 tr(en, "Sunucu bağlantısı bekleniyor.", "Waiting for server."),
             );
         }
-        chat_log(ui,"galaxy_chat",175.,|ui| {
-                let cur_sys = d["system_id"].as_str().unwrap_or_default();
-                let local_matches = |lv: &Value| {
-                    lv["system_id"].as_str().is_none_or(|sid| sid == cur_sys)
-                };
-                let msgs = rows(&n.data["galaxy_chat"]);
-                if msgs.is_empty() && !n.local_comms.iter().any(local_matches) {
-                    meta(
-                        ui,
-                        tr(
-                            en,
-                            "Henüz galaksi mesajı yok. İlk selamı sen gönder!",
-                            "No galaxy messages yet. Say hello!",
-                        ),
-                    );
-                }
-                let render_local = |ui: &mut Ui, v: &Value| {
-                    let role = v["role"].as_str().unwrap_or_default();
-                    let pilot = v["pilot_name"].as_str().unwrap_or_default();
-                    let txt = if en {
-                        v["text_en"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| v["text_tr"].as_str())
-                    } else {
-                        v["text_tr"]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| v["text_en"].as_str())
-                    }
-                    .unwrap_or_default();
-                    let (col, icon) = if role == "kragor" {
-                        (RED, "⚔")
-                    } else {
-                        (GOLD, "🚢")
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        ui.colored_label(col, format!("{icon} {pilot}"));
-                        ui.label(
-                            RichText::new(tr(en, "[Yakın Telsiz]", "[Local Hail]"))
-                                .size(11.)
-                                .color(DIM),
-                        );
-                        ui.label(txt);
-                    });
-                };
-                let mut local_idx = 0usize;
-                if let Some(first_id) = msgs.first().and_then(|v| v["id"].as_i64()) {
-                    while let Some(lv) = n.local_comms.get(local_idx) {
-                        if !local_matches(lv) {
-                            local_idx += 1;
-                            continue;
-                        }
-                        let after = lv["after_id"].as_i64().unwrap_or(0);
-                        if after == 0 || after < first_id {
-                            render_local(ui, lv);
-                            local_idx += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                for v in msgs {
-                    let ship = v["ship_name"].as_str().unwrap_or_default();
-                    let pilot = v["pilot_name"].as_str().unwrap_or_default();
-                    let raw_text = v["text"].as_str().unwrap_or_default();
-                    ui.horizontal_wrapped(|ui| match ship {
-                        "__kragor__" => {
-                            let txt = if let Some((t_tr, t_en)) = raw_text.split_once("  |  EN: ") {
-                                if en {
-                                    t_en.trim()
-                                } else {
-                                    t_tr.trim()
-                                }
-                            } else {
-                                raw_text
-                            };
-                            ui.colored_label(RED, format!("⚔ {pilot}"));
-                            ui.label(txt);
-                        }
-                        "__npc__" => {
-                            let txt = if let Some((t_tr, t_en)) = raw_text.split_once("  |  EN: ") {
-                                if en {
-                                    t_en.trim()
-                                } else {
-                                    t_tr.trim()
-                                }
-                            } else {
-                                raw_text
-                            };
-                            ui.colored_label(GOLD, format!("🚢 {pilot}"));
-                            ui.label(txt);
-                        }
-                        _ => {
-                            let sys_id = v["system_id"]
-                                .as_str()
-                                .filter(|s| !s.is_empty())
-                                .or_else(|| ship.strip_prefix("__sys__:"));
-                            if let Some(sid) = sys_id.filter(|s| !s.is_empty()) {
-                                let sys_tr = v["system_name"]
-                                    .as_str()
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(sid);
-                                let sys_label = if en {
-                                    v["system_name_en"]
-                                        .as_str()
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or_else(|| english::name(true, sid, sys_tr))
-                                } else {
-                                    sys_tr
-                                };
-                                ui.colored_label(
-                                    Color32::from_rgb(142, 176, 218),
-                                    format!("[{sys_label}]"),
-                                );
-                            }
-                            ui.colored_label(CYAN, pilot);
-                            ui.label(raw_text);
-                        }
-                    });
-                    if let Some(vid) = v["id"].as_i64() {
-                        while let Some(lv) = n.local_comms.get(local_idx) {
-                            if !local_matches(lv) {
-                                local_idx += 1;
-                                continue;
-                            }
-                            if lv["after_id"].as_i64().unwrap_or(0) <= vid {
-                                render_local(ui, lv);
-                                local_idx += 1;
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                }
-                while let Some(lv) = n.local_comms.get(local_idx) {
-                    if local_matches(lv) {
-                        render_local(ui, lv);
-                    }
-                    local_idx += 1;
-                }
-            });
-        ui.add_enabled_ui(can_gal, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut n.messages[2])
-                        .min_size(vec2(0.,if touch_panel(ui) { NAV_TOUCH } else { 0. }))
-                        .char_limit(240)
-                        .desired_width((ui.available_width() - 88.).max(100.))
-                        .hint_text(tr(
-                            en,
-                            "Galaksiye mesaj yaz…",
-                            "Broadcast to galaxy…",
-                        )),
-                );
-                let msg = n.messages[2].trim();
-                if act(
-                    ui,
-                    tr(en, "Gönder", "Send"),
-                    CYAN,
-                    68.,
-                    !msg.is_empty() && !n.sending(),
-                ) {
-                    command = Some(json!({"cmd":"galaxy","text":msg}));
-                }
-            });
-        });
+        chat_log(ui, "galaxy_chat", 175., |ui| galaxy_history(ui, d, en, n));
+        if let Some(send) = galaxy_compose(ui, en, n, Id::new("galaxy-nav-input"), touch_panel(ui), false) {
+            command = Some(send);
+        }
     });
     pair(ui, |ui, i| {
         card(ui, |ui| {

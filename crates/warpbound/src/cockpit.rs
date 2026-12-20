@@ -2,6 +2,7 @@ mod account;
 mod approach;
 mod controls;
 mod deck;
+mod quick_chat;
 mod effects;
 mod mobile;
 mod network;
@@ -98,6 +99,7 @@ struct Interface {
     touch_bay_yaw: f64,
     touch_bay_pitch: f64,
     guide_open: bool,
+    quick_chat: quick_chat::QuickChat,
     first_flight: first_flight::Checklist,
     guide_section: usize,
 }
@@ -221,6 +223,7 @@ impl Cockpit {
         self.ui.menu
             || self.ui.net.auth
             || self.ui.guide_open
+            || self.ui.quick_chat.open
             || self.ui.net.session_replaced
             || self.ui.entry.is_some()
     }
@@ -255,6 +258,9 @@ impl Cockpit {
             if k == Escape {
                 ui.guide_open = false;
             }
+            return;
+        }
+        if ui.handle_quick_chat_key(k, self.state.egui_ctx()) {
             return;
         }
         if ui.menu && self.state.egui_ctx().wants_keyboard_input() && k != Escape {
@@ -456,6 +462,7 @@ impl Interface {
             touch_bay_yaw: 0.,
             touch_bay_pitch: 0.,
             guide_open: false,
+            quick_chat: quick_chat::QuickChat::default(),
             first_flight: first_flight::Checklist::default(),
             guide_section: 0,
         }
@@ -558,6 +565,7 @@ impl Interface {
             && !self.menu
             && !self.net.auth
             && !self.guide_open
+            && !self.quick_chat.open
             && !self.net.session_replaced
         {
             let (mut target_yaw, mut target_pitch) = if self.touch_ui {
@@ -631,6 +639,11 @@ impl Interface {
                 english::translate(&mut self.snapshot);
             }
             self.refresh = s.time_sec + if self.menu { 0.25 } else { 1.0 };
+        }
+        if self.quick_chat.open
+            && (self.entry.is_some() || self.net.auth || self.guide_open || self.net.session_replaced)
+        {
+            self.quick_chat.close(ctx);
         }
         let pilot = &s.pilot;
         let external = orbit.is_some();
@@ -1015,7 +1028,7 @@ impl Interface {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
         let mut camera = false;
-        if self.menu || docked || pilot.autopilot.is_some() {
+        if self.menu || self.quick_chat.open || docked || pilot.autopilot.is_some() {
             self.touch_cruise = false;
         }
         self.touch_fwd = if self.touch_cruise { 1.0 } else { 0. };
@@ -1131,7 +1144,8 @@ impl Interface {
                     .show(ctx, |ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
                         ui.horizontal(|ui| {
-                            let w = ((rect.width() - 24.) / 5.).clamp(46., 94.);
+                            let w = ((rect.width() - 36. - (2. * mobile::TARGET + 52.)) / 3.)
+                                .clamp(44., 94.);
                             if mobile::label_button(ui, tr(en, "Pano", "Board"), w, WHITE).clicked()
                             {
                                 account::board(en);
@@ -1174,6 +1188,11 @@ impl Interface {
                                 .clicked()
                             {
                                 camera = true;
+                            }
+                            if mobile::label_button(ui, tr(en, "Sohbet", "Chat"), 52., CYAN)
+                                .clicked()
+                            {
+                                self.quick_chat.show();
                             }
                             if mobile::label_button(ui, tr(en, "Seyir", "Nav"), w, GOLD).clicked() {
                                 self.menu = true;
@@ -1272,6 +1291,9 @@ impl Interface {
                                             camera = true;
                                         }
                                     }
+                                    if button(ui, tr(en, "Sohbet", "Chat"), "C", CYAN).clicked() {
+                                        self.quick_chat.show();
+                                    }
                                     if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD)
                                         .clicked()
                                     {
@@ -1283,6 +1305,7 @@ impl Interface {
             }
         }
         let show_pad = !self.menu
+            && !self.quick_chat.open
             && !docked
             && pilot.autopilot.is_none()
             && (self.touch_ui || rect.width() < 860.);
@@ -1572,6 +1595,21 @@ impl Interface {
             } else {
                 Some(Orbit::default())
             };
+        }
+        if self.quick_chat.open {
+            if self.menu || self.net.auth || self.guide_open || self.entry.is_some() {
+                self.quick_chat.close(ctx);
+            } else {
+                self.mouse_blocked = true;
+                self.touch_fwd = 0.;
+                self.touch_strafe = 0.;
+                self.touch_roll = 0.;
+                self.touch_boost = false;
+                let toast = (self.until > s.time_sec).then_some(self.toast.as_str());
+                command = self.quick_chat.draw(
+                    ctx, en, mobile.compact, &mut self.net, &self.snapshot, toast,
+                );
+            }
         }
         if let Some(cmd) = command {
             self.command(s, cmd);
