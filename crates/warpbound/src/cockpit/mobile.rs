@@ -38,6 +38,79 @@ impl Layout {
     }
 }
 
+/// Flight buttons must follow the physical finger, not egui's synthetic mouse
+/// click, which becomes a context-menu gesture after a long press.
+#[derive(Default)]
+pub(super) struct PadTouches {
+    held: std::collections::BTreeMap<(egui::TouchDeviceId, egui::TouchId), Pos2>,
+    released: Vec<(Pos2, Pos2)>,
+    touch_frame: bool,
+}
+
+impl PadTouches {
+    pub fn read(&mut self, ctx: &Context) {
+        self.released.clear();
+        self.touch_frame = ctx.input(|input| {
+            let mut touch_frame = input.any_touches() || !self.held.is_empty();
+            for event in &input.events {
+                if let Event::Touch {
+                    device_id,
+                    id,
+                    phase,
+                    pos,
+                    ..
+                } = event
+                {
+                    touch_frame = true;
+                    let key = (*device_id, *id);
+                    match phase {
+                        egui::TouchPhase::Start => {
+                            self.held.insert(key, *pos);
+                        }
+                        egui::TouchPhase::End => {
+                            if let Some(start) = self.held.remove(&key) {
+                                self.released.push((start, *pos));
+                            }
+                        }
+                        egui::TouchPhase::Cancel => {
+                            self.held.remove(&key);
+                        }
+                        egui::TouchPhase::Move => {}
+                    }
+                }
+            }
+            touch_frame
+        });
+    }
+
+    pub fn button(
+        &self,
+        ui: &mut Ui,
+        icon: Icon,
+        label: &str,
+        tint: Color32,
+        active: bool,
+        toggle: bool,
+    ) -> bool {
+        let (rect, response) = icon_response(ui, label);
+        let held = if self.touch_frame {
+            self.held.values().any(|start| rect.contains(*start))
+        } else {
+            response.is_pointer_button_down_on()
+        };
+        let clicked = if self.touch_frame {
+            self.released
+                .iter()
+                .any(|(start, end)| rect.contains(*start) && rect.contains(*end))
+        } else {
+            response.clicked()
+        };
+        paint_icon(ui, rect, icon, tint, active ^ (toggle && clicked), held);
+        response.on_hover_text(label);
+        if toggle { clicked } else { held }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Icon {
     Camera,
@@ -68,9 +141,25 @@ pub(super) fn icon_button(
     tint: Color32,
     active: bool,
 ) -> Response {
+    let (rect, response) = icon_response(ui, label);
+    paint_icon(
+        ui,
+        rect,
+        icon,
+        tint,
+        active,
+        response.is_pointer_button_down_on(),
+    );
+    response.on_hover_text(label)
+}
+
+fn icon_response(ui: &mut Ui, label: &str) -> (Rect, Response) {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(TARGET), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
-    let down = response.is_pointer_button_down_on();
+    (rect, response)
+}
+
+fn paint_icon(ui: &Ui, rect: Rect, icon: Icon, tint: Color32, active: bool, down: bool) {
     let p = ui.painter();
     let accent = if active || down { GOLD } else { tint };
     let fill = if active || down {
@@ -158,7 +247,6 @@ pub(super) fn icon_button(
             ]);
         }
     }
-    response.on_hover_text(label)
 }
 
 #[cfg(test)]

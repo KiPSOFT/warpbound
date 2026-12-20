@@ -55,6 +55,10 @@ function notifyLeave() {
 window.addEventListener("pagehide", notifyLeave);
 window.addEventListener("beforeunload", notifyLeave);
 
+// Keep the browser's long-press menu from interrupting canvas flight controls.
+const canvas = document.getElementById("game");
+canvas?.addEventListener("contextmenu", (event) => event.preventDefault());
+
 (async () => {
   const hasWebGpu = Boolean(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
   const hasWebGl2 = (() => {
@@ -74,6 +78,5 @@ window.addEventListener("beforeunload", notifyLeave);
   // Revalidate the stable binary URL when a new game session starts.
   const binary = new Request(new URL("./warpbound_bg.wasm", import.meta.url), { cache: "no-cache" });
   await init({ module_or_path: binary });
-  const canvas = document.getElementById("game");
   if (canvas) canvas.focus({ preventScroll: true });
 })();

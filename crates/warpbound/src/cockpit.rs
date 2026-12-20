@@ -96,6 +96,8 @@ struct Interface {
     touch_roll: f64,
     touch_boost: bool,
     touch_cruise: bool,
+    touch_turbo: bool,
+    pad_touches: mobile::PadTouches,
     touch_bay_yaw: f64,
     touch_bay_pitch: f64,
     guide_open: bool,
@@ -179,6 +181,9 @@ impl Cockpit {
         self.ui.touch_ui = true;
     }
     pub fn touch_controls(&self) -> (f64, f64, f64, bool) {
+        if self.menu() {
+            return (0., 0., 0., false);
+        }
         (
             self.ui.touch_fwd,
             self.ui.touch_strafe,
@@ -232,6 +237,12 @@ impl Cockpit {
     }
     pub fn event(&mut self, w: &Window, e: &WindowEvent) -> bool {
         let response = self.state.on_window_event(w, e);
+        if matches!(
+            e,
+            WindowEvent::Focused(false) | WindowEvent::Occluded(true) | WindowEvent::Resized(_)
+        ) {
+            self.ui.reset_touch_flight();
+        }
         let touches_hud = if let WindowEvent::Touch(touch) = e {
             let pos = touch.location.to_logical::<f32>(w.scale_factor());
             self.ui
@@ -459,6 +470,8 @@ impl Interface {
             touch_roll: 0.,
             touch_boost: false,
             touch_cruise: false,
+            touch_turbo: false,
+            pad_touches: mobile::PadTouches::default(),
             touch_bay_yaw: 0.,
             touch_bay_pitch: 0.,
             guide_open: false,
@@ -527,6 +540,16 @@ impl Interface {
             }
         }
     }
+    fn reset_touch_flight(&mut self) {
+        self.pad_touches = mobile::PadTouches::default();
+        self.touch_cruise = false;
+        self.touch_turbo = false;
+        self.touch_boost = false;
+        self.touch_fwd = 0.;
+        self.touch_roll = 0.;
+        self.touch_strafe = 0.;
+    }
+
     fn show(
         &mut self,
         ctx: &Context,
@@ -542,6 +565,21 @@ impl Interface {
         let mobile = mobile::Layout::new(rect, self.touch_ui);
         self.flight_ui_regions.fill(None);
         let docked = s.pilot.docked_station_id.is_some();
+        let show_pad = ctx.input(|i| i.focused)
+            && !self.menu
+            && !self.net.auth
+            && !self.guide_open
+            && !self.net.session_replaced
+            && !self.quick_chat.open
+            && self.entry.is_none()
+            && !docked
+            && s.pilot.autopilot.is_none()
+            && (self.touch_ui || rect.width() < 860.);
+        if show_pad {
+            self.pad_touches.read(ctx);
+        } else {
+            self.reset_touch_flight();
+        }
         let pilot = &s.pilot;
         let loss = self.last_hull.replace(pilot.hull).unwrap_or(pilot.hull) - pilot.hull;
         if pilot.damage_flash > 0. && (loss > 0. || docked && !self.docked) {
@@ -1028,10 +1066,7 @@ impl Interface {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
         }
         let mut camera = false;
-        if self.menu || self.quick_chat.open || docked || pilot.autopilot.is_some() {
-            self.touch_cruise = false;
-        }
-        self.touch_fwd = if self.touch_cruise { 1.0 } else { 0. };
+        self.touch_fwd = 0.;
         self.touch_strafe = 0.;
         self.touch_roll = 0.;
         self.touch_boost = false;
@@ -1301,11 +1336,6 @@ impl Interface {
                     });
             }
         }
-        let show_pad = !self.menu
-            && !self.quick_chat.open
-            && !docked
-            && pilot.autopilot.is_none()
-            && (self.touch_ui || rect.width() < 860.);
         if show_pad {
             let pad = Area::new("touch-pad".into())
                 .order(Order::Foreground)
@@ -1327,8 +1357,7 @@ impl Interface {
                             use mobile::Icon::*;
                             ui.spacing_mut().item_spacing = vec2(4., 4.);
                             let pad_btn = |ui: &mut Ui, icon, label, col| {
-                                mobile::icon_button(ui, icon, label, col, false)
-                                    .is_pointer_button_down_on()
+                                self.pad_touches.button(ui, icon, label, col, false, false)
                             };
                             ui.horizontal(|ui| {
                                 if pad_btn(ui, RollLeft, tr(en, "Sola yat", "Roll left"), WHITE) {
@@ -1337,9 +1366,20 @@ impl Interface {
                                 if pad_btn(ui, Forward, tr(en, "İleri", "Forward"), CYAN) {
                                     self.touch_fwd = 1.;
                                 }
-                                if pad_btn(ui, Boost, tr(en, "Turbo", "Boost"), GOLD) {
-                                    self.touch_fwd = 1.;
-                                    self.touch_boost = true;
+                                let boost_label = if self.touch_turbo {
+                                    tr(en, "Turbo açık · Kapat", "Boost on · Turn off")
+                                } else {
+                                    tr(en, "Turbo kapalı · Aç", "Boost off · Turn on")
+                                };
+                                if self.pad_touches.button(
+                                    ui,
+                                    Boost,
+                                    boost_label,
+                                    CYAN,
+                                    self.touch_turbo,
+                                    true,
+                                ) {
+                                    self.touch_turbo = !self.touch_turbo;
                                 }
                                 if pad_btn(ui, RollRight, tr(en, "Sağa yat", "Roll right"), WHITE)
                                 {
@@ -1357,19 +1397,20 @@ impl Interface {
                                     WHITE,
                                 ) {
                                     self.touch_cruise = false;
+                                    self.touch_turbo = false;
                                     self.touch_fwd = -1.;
                                 }
                                 if pad_btn(ui, Right, tr(en, "Sağa kay", "Strafe right"), WHITE) {
                                     self.touch_strafe += 1.;
                                 }
-                                if mobile::icon_button(
+                                if self.pad_touches.button(
                                     ui,
                                     Cruise,
                                     tr(en, "Sabit ileri", "Cruise"),
                                     DIM,
                                     self.touch_cruise,
-                                )
-                                .clicked()
+                                    true,
+                                ) && self.touch_fwd >= 0.
                                 {
                                     self.touch_cruise = !self.touch_cruise;
                                 }
@@ -1377,6 +1418,10 @@ impl Interface {
                         });
                 });
             self.flight_ui_regions[1] = Some(pad.response.rect);
+            if self.touch_fwd >= 0. && (self.touch_cruise || self.touch_turbo) {
+                self.touch_fwd = 1.;
+            }
+            self.touch_boost = self.touch_turbo && self.touch_fwd > 0.;
         }
         if !self.menu {
             let mission_y = if mobile.compact {
@@ -1598,13 +1643,15 @@ impl Interface {
                 self.quick_chat.close(ctx);
             } else {
                 self.mouse_blocked = true;
-                self.touch_fwd = 0.;
-                self.touch_strafe = 0.;
-                self.touch_roll = 0.;
-                self.touch_boost = false;
+                self.reset_touch_flight();
                 let toast = (self.until > s.time_sec).then_some(self.toast.as_str());
                 command = self.quick_chat.draw(
-                    ctx, en, mobile.compact, &mut self.net, &self.snapshot, toast,
+                    ctx,
+                    en,
+                    mobile.compact,
+                    &mut self.net,
+                    &self.snapshot,
+                    toast,
                 );
             }
         }
@@ -1794,6 +1841,136 @@ pub fn render_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_hold_survives_long_press_and_turbo_tap_latches_until_toggled_or_cancelled() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(390., 844.));
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        ui.touch_ui = true;
+        let mut sim = Simulation::new();
+        let frame = |ui: &mut Interface, sim: &mut Simulation, time, focused, events| {
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    focused,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| ui.show(ctx, sim, &mut None, (0., 0.)),
+            );
+        };
+        let touch = |id, phase, pos| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        };
+        let pointer = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        use egui::TouchPhase::{Cancel, End, Move, Start};
+        for t in [0., 0.02, 0.04] {
+            frame(&mut ui, &mut sim, t, true, vec![]);
+        }
+        let pad = ui.flight_ui_regions[1].unwrap();
+        let forward = pad.min + vec2(76., 28.);
+        let turbo = pad.min + vec2(124., 28.);
+        let reverse = pad.min + vec2(76., 76.);
+        frame(
+            &mut ui,
+            &mut sim,
+            0.08,
+            true,
+            vec![
+                touch(1, Start, forward),
+                Event::PointerMoved(forward),
+                pointer(forward, true),
+            ],
+        );
+        assert_eq!(ui.touch_fwd, 1.);
+        for time in [0.4, 0.85, 1.4, 4.2] {
+            frame(&mut ui, &mut sim, time, true, vec![]);
+            assert_eq!(ui.touch_fwd, 1., "forward cut off after {time}s");
+        }
+        // A second finger can toggle Turbo without releasing the first.
+        frame(&mut ui, &mut sim, 4.3, true, vec![touch(2, Start, turbo)]);
+        frame(&mut ui, &mut sim, 4.4, true, vec![touch(2, End, turbo)]);
+        assert!(ui.touch_boost);
+        frame(
+            &mut ui,
+            &mut sim,
+            4.5,
+            true,
+            vec![
+                touch(1, End, forward),
+                pointer(forward, false),
+                Event::PointerGone,
+            ],
+        );
+        assert_eq!((ui.touch_fwd, ui.touch_boost), (1., true));
+
+        frame(
+            &mut ui,
+            &mut sim,
+            4.6,
+            true,
+            vec![touch(3, Start, turbo), touch(3, End, turbo)],
+        );
+        assert_eq!((ui.touch_fwd, ui.touch_boost), (0., false));
+        frame(
+            &mut ui,
+            &mut sim,
+            4.7,
+            true,
+            vec![
+                touch(4, Start, turbo),
+                touch(4, Move, forward),
+                touch(4, End, forward),
+            ],
+        );
+        assert!(!ui.touch_boost, "dragging away did not tap Turbo");
+        frame(&mut ui, &mut sim, 4.8, true, vec![touch(5, Start, forward)]);
+        assert_eq!(ui.touch_fwd, 1.);
+        frame(
+            &mut ui,
+            &mut sim,
+            4.9,
+            true,
+            vec![touch(5, Cancel, forward)],
+        );
+        assert_eq!(ui.touch_fwd, 0.);
+
+        frame(
+            &mut ui,
+            &mut sim,
+            5.0,
+            true,
+            vec![touch(6, Start, turbo), touch(6, End, turbo)],
+        );
+        assert!(ui.touch_boost);
+        frame(&mut ui, &mut sim, 5.1, true, vec![touch(7, Start, reverse)]);
+        assert_eq!((ui.touch_fwd, ui.touch_boost), (-1., false));
+        frame(&mut ui, &mut sim, 5.2, true, vec![touch(7, End, reverse)]);
+        assert_eq!(ui.touch_fwd, 0.);
+
+        frame(
+            &mut ui,
+            &mut sim,
+            5.3,
+            true,
+            vec![touch(8, Start, turbo), touch(8, End, turbo)],
+        );
+        assert!(ui.touch_boost);
+        frame(&mut ui, &mut sim, 5.4, false, vec![]);
+        frame(&mut ui, &mut sim, 5.5, true, vec![]);
+        assert_eq!((ui.touch_fwd, ui.touch_boost), (0., false));
+    }
 
     #[test]
     fn mobile_skip_button_ends_entry_and_keeps_pilot_docked() {
