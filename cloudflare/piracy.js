@@ -1,6 +1,5 @@
 export const RAID_RANGE = 1800;
 export const HAIL_RANGE = 3600;
-export const CONVOY_HITS = 3;
 export const CONVOY_SHOT_COOLDOWN = 2;
 export const WANTED_SECONDS = 20 * 60;
 export const RAID_MAX_TONS = 5;
@@ -17,9 +16,13 @@ export const PIRACY_SCHEMA = [
   )`,
   `CREATE TABLE IF NOT EXISTS convoy_encounters (
     raid_key TEXT NOT NULL, pilot_name TEXT NOT NULL, expires_unix INTEGER NOT NULL,
-    shots INTEGER NOT NULL DEFAULT 0, last_shot INTEGER NOT NULL DEFAULT 0,
+    last_shot INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (raid_key, pilot_name)
   )`,
+  `CREATE TABLE IF NOT EXISTS convoy_damage (
+    raid_key TEXT PRIMARY KEY, damage INTEGER NOT NULL, expires_unix INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_convoy_damage_expiry ON convoy_damage(expires_unix)",
   "CREATE INDEX IF NOT EXISTS idx_convoy_encounters_pilot ON convoy_encounters(pilot_name, expires_unix)",
   "CREATE INDEX IF NOT EXISTS idx_convoy_raids_pilot_seq ON convoy_raids(pilot_name, seq DESC)",
 ];

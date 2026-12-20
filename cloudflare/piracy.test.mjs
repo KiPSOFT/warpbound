@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import worker from "./worker.js";
 import { RAID_RANGE, HAIL_RANGE, WANTED_SECONDS, piracyConvoys, refusesDemand } from "./piracy.js";
 
+import { convoyHealth, weaponDamage } from "./combat-balance.js";
 import { BASE_WORLD } from "./world-data.js";
 
 test("NPC raid is consensual, local, atomic, persistent and restricted to NPC convoys", async () => {
@@ -112,7 +113,7 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
     // Second dispatch: refusal persists, shooting before a warning is rejected,
     // and two pilots trying the final hit never duplicate the cargo.
     seconds += 3600;
-    while (!refusesDemand(fallbackKey()) || seconds % 3600 > 3580) seconds += 3600 - (seconds % 3600);
+    while (!refusesDemand(fallbackKey()) || seconds % 3600 > 3560) seconds += 3600 - (seconds % 3600);
     const currentConvoy = async () => {
       const data = await post(one, "sync", {initial:true});
       return data.npc_convoys.find(c => c.raid_key);
@@ -123,6 +124,8 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
       for (const token of [one,two]) pose(token,"kusak",[contact.pos[0]+offset,...contact.pos.slice(1)]);
       return contact;
     };
+    sql.prepare("UPDATE pilots SET ship_id='kesif', weapon_level=4 WHERE token=?").run(one);
+    sql.prepare("UPDATE pilots SET ship_id='kesif', weapon_level=3 WHERE token=?").run(two);
     const refused = await approachBoth(2400);
     const fire = token => raid(token,{cmd:"fire_convoy",raid_key:refused.raid_key});
     const warn = token => raid(token,{raid_key:refused.raid_key});
@@ -134,18 +137,24 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
     await approachBoth(2400);
     const warning = await warn(one);
     assert.match(warning.message_en,/refused/);
-    assert.equal(warning.sync.npc_convoys.find(c=>c.id===refused.id).hits_remaining,3);
+    assert.equal(warning.sync.npc_convoys.find(c=>c.id===refused.id).hp,200);
     assert.equal((await post(two,"sync",{initial:true})).npc_convoys.find(c=>c.id===refused.id).refused,undefined);
     assert.match((await warn(two)).message_en,/refused/);
     assert.deepEqual([testCargo(one),testCargo(two)],beforeCargo);
     await approachBoth();
-    assert.match((await fire(one)).message_en,/2 hits remaining/);
+    const hp = result => result.sync?.npc_convoys.find(c=>c.id===refused.id).hp;
+    assert.equal(hp(await fire(one)),180);
     assert.match((await fire(one)).error_en,/recharging/);
+    const second = await fire(two);
+    assert.match(second.message_en,/-18/);
+    assert.equal(hp(second),162,"both pilots damage the same hull");
     assert.match((await warn(one)).message_en,/refused/);
-    assert.match((await fire(two)).message_en,/2 hits remaining/);
-    seconds += 2;
-    await approachBoth();
-    for (const token of [one,two]) assert.match((await fire(token)).message_en,/1 hits remaining/);
+    for (let i=0;i<8;i++) {
+      seconds += 2;
+      await approachBoth();
+      assert.equal(hp(await fire(one)),162-20*(i+1));
+    }
+    assert.deepEqual([testCargo(one),testCargo(two)],beforeCargo,"zero hull, not a shot count, awards cargo");
     seconds += 2;
     await approachBoth();
     const last = await Promise.all([fire(one),fire(two)]);
@@ -174,4 +183,17 @@ test("a server dispatch follows a stable forward-only level route across its orb
     assert.ok(Math.abs(Math.hypot(...a)-speed)<0.1);
     assert.ok(a.reduce((sum,v,j)=>sum+v*b[j],0)>0,"never turns back");
   }
+});
+
+test("Ufuk K-7 scales from 18 to 20 damage; target hull and shield determine lethal hits", () => {
+  assert.equal(weaponDamage("kesif",3),18);
+  assert.equal(weaponDamage("kesif",4),20);
+  const shots = (ship,level,target) => {
+    const spec=convoyHealth(target);
+    return Math.ceil((spec.hp+spec.shield)/weaponDamage(ship,level));
+  };
+  assert.equal(shots("kesif",4,"yuk_gemisi"),10);
+  assert.equal(shots("kesif",3,"yuk_gemisi"),12);
+  assert.deepEqual(convoyHealth("kesif",20),{hp:150,max_hp:150,shield:10,max_shield:30});
+  assert.deepEqual(convoyHealth("kesif",40),{hp:140,max_hp:150,shield:0,max_shield:30});
 });

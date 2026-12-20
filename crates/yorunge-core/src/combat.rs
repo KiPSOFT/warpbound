@@ -1,4 +1,30 @@
 use super::{Commodity, Simulation, Vec3};
+use crate::json::{parse_json, Json};
+use std::sync::OnceLock;
+
+fn stat(path: &[&str]) -> f64 {
+    static BALANCE: OnceLock<Json> = OnceLock::new();
+    let mut node = BALANCE.get_or_init(|| {
+        parse_json(include_str!("../../../cloudflare/combat-balance.json"))
+            .expect("valid combat balance JSON")
+    });
+    for key in path {
+        node = node.get(key).expect("combat balance key");
+    }
+    node.as_f64().expect("numeric combat stat")
+}
+
+pub fn weapon_damage(ship_id: &str, level: u32) -> f64 {
+    let level = f64::from(level).min(stat(&["weapon", "max_level"]));
+    stat(&["weapon", "base_by_ship", ship_id]) + level * stat(&["weapon", "level_step"])
+}
+
+// Both sides use the same rule: shields absorb first; any overflow hits hull.
+pub fn shield_overflow(shield: &mut f64, damage: f64) -> f64 {
+    let absorbed = shield.min(damage);
+    *shield -= absorbed;
+    damage - absorbed
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -14,12 +40,18 @@ impl Class {
             Self::Heavy => 0.72,
         }
     }
-    pub fn shield(self) -> f64 {
+    fn id(self) -> &'static str {
         match self {
-            Self::Scout => 12.,
-            Self::Raider => 25.,
-            Self::Heavy => 50.,
+            Self::Scout => "scout",
+            Self::Raider => "raider",
+            Self::Heavy => "heavy",
         }
+    }
+    pub fn shield(self) -> f64 {
+        stat(&["kragor", self.id(), "shield"])
+    }
+    pub fn damage(self) -> f64 {
+        stat(&["kragor", self.id(), "damage"])
     }
     pub fn label(self, en: bool) -> &'static str {
         match (self, en) {
@@ -106,10 +138,7 @@ mod tests {
         let hp = s.raiders[0].hp;
         assert_eq!(s.raiders[0].shield, 50.);
         s.fire_weapon().unwrap();
-        assert_eq!(
-            s.raiders[0].shield,
-            50. - 1.5 * s.pilot.ship.weapon_damage()
-        );
+        assert_eq!(s.raiders[0].shield, 50. - s.pilot.ship.weapon_damage());
         assert_eq!(s.raiders[0].hp, hp);
         s.pilot.weapon_cd = 0.;
         s.raiders[0].shield = 0.;
@@ -147,6 +176,34 @@ mod tests {
         s.step(0.1);
         assert!(s.drops.is_empty());
         assert_eq!(s.pickups.len(), 1);
+    }
+
+    #[test]
+    fn kragor_class_controls_shield_damage_and_exact_hull_overflow() {
+        for (class, expected_shield, expected_hull_damage) in [
+            (Class::Scout, 1., 0.),
+            (Class::Raider, 0., 1.),
+            (Class::Heavy, 0., 4.),
+        ] {
+            let mut s = fleet();
+            s.fleets.get_mut("merkez").unwrap().class = class;
+            s.shield = 7.;
+            s.shield_delay = 6.;
+            let hull = s.pilot.hull;
+            s.raiders[0].fire_cd = 0.;
+            s.step_raiders(0.01);
+            assert_eq!(s.combat_events[1], 1);
+            assert_eq!(s.shield, expected_shield);
+            assert_eq!(s.pilot.hull, hull - expected_hull_damage);
+        }
+    }
+
+    #[test]
+    fn ufuk_weapon_upgrades_match_the_shared_combat_table() {
+        assert_eq!(weapon_damage("kesif", 3), 18.);
+        assert_eq!(weapon_damage("kesif", 4), 20.);
+        assert_eq!(weapon_damage("kesif", 500), 20.);
+        assert!(weapon_damage("mekik", 4) < weapon_damage("kesif", 4));
     }
 
     #[test]

@@ -302,7 +302,7 @@ impl ShipConfig {
     }
 
     pub fn weapon_damage(&self) -> f64 {
-        18.0 + (self.upgrades.weapon_level as f64) * 10.0
+        crate::combat::weapon_damage(self.spec().id, self.upgrades.weapon_level)
     }
 
     pub fn weapon_range(&self) -> f64 {

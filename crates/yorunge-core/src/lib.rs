@@ -575,7 +575,6 @@ impl Simulation {
             Some(AutopilotStage::WarpCharging | AutopilotStage::WarpTransit | AutopilotStage::WarpArrival)
         );
         let player_pos = self.pilot.pos;
-        let player_speed = self.pilot.vel.len();
         let docked = self.pilot.docked_station_id.is_some();
         let weapon_range = self.pilot.ship.weapon_range();
 
@@ -640,13 +639,8 @@ impl Simulation {
                         r.fire_cd = 2.0 + (r.orbit_phase.sin().abs()) * 0.9;
                         r.beam_timer = 0.34;
                         self.combat_events[1] = self.combat_events[1].wrapping_add(1);
-                        let evade = (player_speed / 550.0).clamp(0.0, 0.38);
-                        let base_dmg = if r.max_hp >= 140.0 { 9.5 } else if r.max_hp >= 105.0 { 7.5 } else { 5.5 };
-                        let hit = (base_dmg * (1.0 - evade)).max(3.0);
-                        let absorbed = self.shield.min(hit);
-                        self.shield -= absorbed;
+                        let dmg = combat::shield_overflow(&mut self.shield, r.loadout.class.damage());
                         self.shield_delay = 6.;
-                        let dmg = hit - absorbed;
                         if dmg <= 0. { continue; }
                         incoming_hits.push((dmg, format!("⚔️ {} bozucu ateşi! (-{:.0} gövde)", r.name, dmg)));
                     } else {
@@ -767,14 +761,12 @@ impl Simulation {
 
         self.pilot.weapon_cd = cd;
         self.combat_events[0] = self.combat_events[0].wrapping_add(1);
-        let dmg = if self.centered(self.raiders[idx].pos) { dmg * 1.5 } else { dmg };
         self.pilot.player_beam_timer = 0.24;
         let r = &mut self.raiders[idx];
         self.pilot.locked_raider_id = Some(r.id.clone());
         self.pilot.player_beam_target = Some(r.pos);
-        let absorbed = r.shield.min(dmg);
-        r.shield -= absorbed;
-        r.hp = (r.hp - (dmg - absorbed)).max(0.0);
+        let hull_damage = combat::shield_overflow(&mut r.shield, dmg);
+        r.hp = (r.hp - hull_damage).max(0.0);
         r.hit_flash = 0.28;
         r.aggro = true;
 

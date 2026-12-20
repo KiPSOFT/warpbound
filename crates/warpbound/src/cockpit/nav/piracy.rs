@@ -71,6 +71,16 @@ pub(super) fn contacts(ui: &mut Ui, s: &Simulation, net: &network::Network, en: 
                     tr(en, "Koridor", "Corridor"),
                     dist = dist / 1000.
                 ));
+                if let (Some(hp), Some(max)) = (convoy["hp"].as_u64(), convoy["max_hp"].as_u64()) {
+                    ui.label(format!("{} {hp}/{max}", tr(en, "Gövde", "Hull")));
+                }
+                if let Some(max) = convoy["max_shield"].as_u64().filter(|&v| v > 0) {
+                    let shield = convoy["shield"].as_u64().unwrap_or(0);
+                    ui.colored_label(
+                        CYAN,
+                        format!("{} {shield}/{max}", tr(en, "Kalkan", "Shield")),
+                    );
+                }
                 if convoy["raided"] == true {
                     ui.label(tr(
                         en,

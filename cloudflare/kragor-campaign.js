@@ -1,4 +1,5 @@
 // Persistent in-game campaign. Mobile Kragor raids and their tactical tick are independent.
+import { BASE_HULL, weaponDamage } from "./combat-balance.js";
 import { chartedSystemGraph } from "./station-demand.js";
 const integer = (value, fallback, min, max) => {
   const n = Number.parseInt(value, 10);
@@ -8,7 +9,11 @@ const integer = (value, fallback, min, max) => {
 const SCAN_RANGE = 8000;
 const STRIKE_RANGE = 1800;
 const COOLDOWN = 3;
-const HULL = 120;
+// Legacy rows store a 0–120 hull scale. Preserve their existing health
+// percentage and record new actual damage separately, without rewriting D1.
+const LEGACY_HULL = 120;
+const maxHull = `(CASE WHEN b.active_unix IS NULL THEN ${BASE_HULL.construction_hull} ELSE ${BASE_HULL.active_hull} END)`;
+const currentHull = `MAX(0, b.hp * ${maxHull} / ${LEGACY_HULL} - COALESCE(d.damage,0))`;
 const safeSystem = "merkez";
 
 export function campaignConfig(env = {}) {
@@ -40,6 +45,9 @@ async function installKragorTables(db) {
       x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, hp INTEGER NOT NULL,
       created_unix INTEGER NOT NULL, ready_unix INTEGER NOT NULL, active_unix INTEGER,
       destroyed_unix INTEGER, CHECK (hp BETWEEN 0 AND 120)
+    )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS kragor_base_damage (
+      base_id TEXT PRIMARY KEY, damage INTEGER NOT NULL
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS kragor_base_defense (
       base_id TEXT PRIMARY KEY, priority INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 5),
@@ -178,14 +186,15 @@ function validDefense(entry) {
 }
 
 export async function kragorDefenseOptions(db) {
-  const rows = await db.prepare(`SELECT b.id AS base_id, b.system_id, b.hp,
+  const rows = await db.prepare(`SELECT b.id AS base_id, b.system_id, ${currentHull} AS hp, ${maxHull} AS max_hp,
       CASE WHEN b.active_unix IS NULL THEN 'constructing' ELSE 'active' END AS stage,
-      COALESCE(c.owner,'federation') AS owner, d.priority, d.guard_count
+      COALESCE(c.owner,'federation') AS owner, f.priority, f.guard_count
     FROM kragor_bases b
+    LEFT JOIN kragor_base_damage d ON d.base_id=b.id
     LEFT JOIN kragor_control c USING (system_id)
-    LEFT JOIN kragor_base_defense d ON d.base_id=b.id
+    LEFT JOIN kragor_base_defense f ON f.base_id=b.id
     WHERE b.destroyed_unix IS NULL AND b.system_id != 'merkez'
-    ORDER BY d.priority IS NOT NULL, COALESCE(d.decided_unix,0), b.created_unix, b.id LIMIT 48`).all();
+    ORDER BY f.priority IS NOT NULL, COALESCE(f.decided_unix,0), b.created_unix, b.id LIMIT 48`).all();
   return rows.results || [];
 }
 
@@ -231,7 +240,7 @@ export async function startChosenKragorConstruction(db, now, config, world, mode
     )
     AND NOT EXISTS (
       SELECT 1 FROM kragor_bases WHERE created_unix >= ?12
-    )`).bind(id,modelId,next.anchor,...next.point,HULL,now,now+config.constructionSeconds,
+    )`).bind(id,modelId,next.anchor,...next.point,LEGACY_HULL,now,now+config.constructionSeconds,
       now-config.spawnInterval,config.threshold,now-5*60);
   const [result] = await db.batch(validDefense(defense) ? [insert, defenseWrite(db,id,defense,now)] : [insert]);
   return result.meta.changes === 1 ? { id, system_id:modelId } : null;
@@ -240,15 +249,16 @@ export async function startChosenKragorConstruction(db, now, config, world, mode
 export async function campaignSnapshot(db, now, config, world, pilot = null) {
   await resolveKragorDeadlines(db, now, config);
   const [bases, owners] = await Promise.all([
-    db.prepare(`SELECT b.*, d.priority, d.guard_count,
+    db.prepare(`SELECT b.*, ${currentHull} AS current_hp, ${maxHull} AS max_hp, f.priority, f.guard_count,
       CASE WHEN b.system_id = ?2 AND EXISTS (
         SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?1
       ) THEN 1 ELSE 0 END AS surveyed,
       (SELECT COUNT(DISTINCT h.pilot_name) FROM kragor_strikes h WHERE h.base_id = b.id) AS contributors,
       (SELECT COALESCE(SUM(h.damage),0) FROM kragor_strikes h WHERE h.base_id = b.id AND h.pilot_name = ?1) AS your_damage
-      FROM kragor_bases b LEFT JOIN kragor_base_defense d ON d.base_id=b.id
+      FROM kragor_bases b LEFT JOIN kragor_base_defense f ON f.base_id=b.id
+      LEFT JOIN kragor_base_damage d ON d.base_id=b.id
       WHERE b.destroyed_unix IS NULL OR b.destroyed_unix > ?3
-      ORDER BY COALESCE(d.priority,1) DESC, b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", pilot?.system_id || "", now - 86400).all(),
+      ORDER BY COALESCE(f.priority,1) DESC, b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", pilot?.system_id || "", now - 86400).all(),
     db.prepare("SELECT system_id, owner, changed_unix FROM kragor_control").all(),
   ]);
   const control = new Map(owners.results?.map(s => [s.system_id, s]));
@@ -269,7 +279,7 @@ export async function campaignSnapshot(db, now, config, world, pilot = null) {
     if (state === "active") group.active_bases += 1;
     const body = anchor.get(row.anchor_id);
     group.bases.push({
-      id: row.id, state, hp: row.hp, max_hp: HULL, ready_unix: row.ready_unix,
+      id: row.id, state, hp: row.current_hp, max_hp: row.max_hp, ready_unix: row.ready_unix,
       remaining_seconds: Math.max(0, row.ready_unix - now),
       destroyed_unix: row.destroyed_unix, anchor_id: row.anchor_id,
       anchor_name: body?.name || row.anchor_id, anchor_name_en: body?.name_en || body?.name || row.anchor_id,
@@ -323,22 +333,24 @@ export async function kragorCampaignAction(db, body, pilot, now, config, world) 
   const placeEn = regionEn ? `${nameEn} / ${regionEn}` : nameEn;
   const noticeTr = `🌌 [UNIVERSEA] ${placeTr}: Kragor üssü yok edildi.`;
   const noticeEn = `🌌 [UNIVERSEA] ${placeEn}: A Kragor base has been destroyed.`;
-  // Station armor is separate from ship combat. A mature base is a
-  // sustained or cooperative fight, including for fully upgraded ships.
+  const hit = weaponDamage(pilot.ship_id,pilot.weapon_level);
   const writes = await db.batch([
     db.prepare(`INSERT INTO kragor_strikes (id, base_id, pilot_name, damage, ts_unix)
-      SELECT ?5, b.id, ?2, MIN(b.hp, (CASE WHEN b.active_unix IS NULL THEN 6 ELSE 3 END)
-        + MIN(5, MAX(0, COALESCE((SELECT weapon_level FROM pilots WHERE pilot_name = ?2), 0))) / 3), ?6
-      FROM kragor_bases b WHERE b.id = ?1 AND b.destroyed_unix IS NULL AND b.hp > 0
+      SELECT ?5, b.id, ?2, MIN(${currentHull}, ?8), ?6
+      FROM kragor_bases b LEFT JOIN kragor_base_damage d ON d.base_id=b.id
+      WHERE b.id = ?1 AND b.destroyed_unix IS NULL AND ${currentHull} > 0
       AND ${poseGuard("?3")}
+      AND EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?2 AND ship_id=?9 AND COALESCE(weapon_level,0)=?10)
       AND EXISTS (SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?2)
-      AND NOT EXISTS (SELECT 1 FROM kragor_strikes h WHERE h.pilot_name = ?2 AND h.ts_unix > ?6 - ?7)`
-    ).bind(id, pilot.pilot_name, STRIKE_RANGE ** 2, pilot.token, strike, now, COOLDOWN),
-    db.prepare(`UPDATE kragor_bases SET
-      hp = hp - (SELECT damage FROM kragor_strikes WHERE id = ?1),
-      destroyed_unix = CASE WHEN hp <= (SELECT damage FROM kragor_strikes WHERE id = ?1) THEN ?3 ELSE NULL END
-      WHERE id = ?2 AND destroyed_unix IS NULL AND hp > 0
-      AND EXISTS (SELECT 1 FROM kragor_strikes WHERE id = ?1)`).bind(strike, id, now),
+      AND NOT EXISTS (SELECT 1 FROM kragor_strikes h WHERE h.pilot_name = ?2 AND h.ts_unix > ?6 - ?7)
+    `).bind(id, pilot.pilot_name, STRIKE_RANGE ** 2, pilot.token, strike, now, COOLDOWN, hit, pilot.ship_id, pilot.weapon_level || 0),
+    db.prepare(`INSERT INTO kragor_base_damage(base_id,damage)
+      SELECT base_id,damage FROM kragor_strikes WHERE id=?1
+      ON CONFLICT(base_id) DO UPDATE SET damage=kragor_base_damage.damage+excluded.damage`).bind(strike),
+    db.prepare(`UPDATE kragor_bases AS b SET hp=0,destroyed_unix=?3
+      WHERE b.id=?2 AND b.destroyed_unix IS NULL AND EXISTS (SELECT 1 FROM kragor_strikes WHERE id=?1)
+      AND (SELECT d.damage FROM kragor_base_damage d WHERE d.base_id=b.id) >= b.hp * ${maxHull} / ${LEGACY_HULL}
+      `).bind(strike,id,now),
     // Publish only for the atomic update which actually took the last HP.
     // A retried or concurrent strike cannot re-announce a destroyed base.
     db.prepare(`INSERT INTO global_notices (kind, text, text_en, ts_unix)
@@ -348,11 +360,12 @@ export async function kragorCampaignAction(db, body, pilot, now, config, world) 
     ...updateControl(db, now, config.threshold, pilot.system_id),
   ]);
   if (!writes[0]?.meta?.changes) return failure("Önce hedefi tarayın; atışlar arasında üç saniye bekleyin.", "Scan the target first; wait three seconds between strikes.", 409);
-  const destroyed = writes[2]?.meta?.changes === 1;
-  const remaining = await db.prepare("SELECT hp FROM kragor_bases WHERE id = ?1").bind(id).first();
+  const destroyed = writes[3]?.meta?.changes === 1;
+  const remaining = await db.prepare(`SELECT ${currentHull} AS hp,${maxHull} AS max_hp FROM kragor_bases b
+    LEFT JOIN kragor_base_damage d ON d.base_id=b.id WHERE b.id=?1`).bind(id).first();
   return {
     ok: true,
-    message: destroyed ? "Kragor üssü yok edildi." : `Kragor üssü vuruldu · ${remaining.hp}/${HULL} gövde`,
-    message_en: destroyed ? "Kragor base destroyed." : `Kragor base hit · ${remaining.hp}/${HULL} hull`,
+    message: destroyed ? "Kragor üssü yok edildi." : `Kragor üssü vuruldu · ${remaining.hp}/${remaining.max_hp} gövde`,
+    message_en: destroyed ? "Kragor base destroyed." : `Kragor base hit · ${remaining.hp}/${remaining.max_hp} hull`,
   };
 }

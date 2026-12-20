@@ -85,8 +85,16 @@ pub(super) fn controls(
     en: bool,
 ) -> Option<&'static str> {
     if let Some((_, row)) = contact(s, net, true) {
-        let left = row["hits_remaining"].as_u64().unwrap_or(3);
-        let label = format!("{} · {left}", tr(en, "Konvoya ateş et", "Fire at convoy"));
+        let hp = row["hp"].as_u64().unwrap_or(0);
+        let max_hp = row["max_hp"].as_u64().unwrap_or(0);
+        let shield = row["shield"].as_u64().unwrap_or(0);
+        let label = format!(
+            "{} · {hp}/{max_hp}",
+            tr(en, "Konvoya ateş et", "Fire at convoy")
+        );
+        if row["max_shield"].as_u64().unwrap_or(0) > 0 {
+            ui.colored_label(CYAN, format!("{} {shield}", tr(en, "Kalkan", "Shield")));
+        }
         return button(ui, &label, "X", RED)
             .clicked()
             .then_some("fire_weapon");

@@ -1,0 +1,27 @@
+{
+  "weapon": {
+    "level_step": 2,
+    "max_level": 4,
+    "base_by_ship": {
+      "mekik": 8,
+      "yuk_gemisi": 8,
+      "madenci": 9,
+      "poyraz": 9,
+      "siper": 12,
+      "atlas": 10,
+      "kesif": 12
+    }
+  },
+  "convoy": {
+    "mekik": { "hull": 100, "shield": 0 },
+    "yuk_gemisi": { "hull": 200, "shield": 0 },
+    "madenci": { "hull": 170, "shield": 15 },
+    "kesif": { "hull": 150, "shield": 30 }
+  },
+  "base": { "active_hull": 600, "construction_hull": 360 },
+  "kragor": {
+    "scout": { "damage": 6, "shield": 12 },
+    "raider": { "damage": 8, "shield": 25 },
+    "heavy": { "damage": 11, "shield": 50 }
+  }
+}
