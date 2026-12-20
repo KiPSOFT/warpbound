@@ -39,10 +39,12 @@ impl Interface {
         let data = guide_data();
         let screen = ctx.screen_rect();
         let narrow = screen.width() < 640.;
-        let margin_vec = if narrow { vec2(12., 16.) } else { vec2(44., 52.) };
-        let size = (screen.size() - margin_vec)
+        let compact = narrow || screen.height() < 480.;
+        let margin_vec = if compact { vec2(12., 16.) } else { vec2(44., 52.) };
+        let inner = if compact { vec2(10., 10.) } else { vec2(22., 18.) };
+        let size = (screen.size() - margin_vec - 2. * inner)
             .min(vec2(980., 700.))
-            .max(vec2(280., 260.));
+            .max(vec2(180., 110.));
 
         ctx.layer_painter(LayerId::background()).rect_filled(
             screen,
@@ -51,6 +53,7 @@ impl Interface {
         );
 
         let mut close = false;
+        let mut open_chat = false;
         let window = egui::Window::new("Pilot Handbook")
             .id(Id::new("guide_modal"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -61,7 +64,7 @@ impl Interface {
                 Frame::window(&ctx.style())
                     .fill(Color32::from_rgba_unmultiplied(7, 12, 23, 252))
                     .corner_radius(14.)
-                    .inner_margin(if narrow {
+                    .inner_margin(if compact {
                         Margin::symmetric(10, 10)
                     } else {
                         Margin::symmetric(22, 18)
@@ -70,45 +73,41 @@ impl Interface {
             );
 
         window.show(ctx, |ui| {
-            ui.set_min_size(size);
+            ui.set_width(size.x);
             let top = ui.cursor().top();
 
-            // Header
+            // Keep the actions in their own row so translated headings cannot
+            // push them outside the viewport.
             ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.;
-                    let title = data[if en { "title_en" } else { "title_tr" }]
-                        .as_str()
-                        .unwrap_or("WARPBOUND");
-                    let sub = data[if en { "subtitle_en" } else { "subtitle_tr" }]
-                        .as_str()
-                        .unwrap_or("");
-                    ui.label(
-                        RichText::new(title)
-                            .size(18.)
-                            .extra_letter_spacing(1.8)
-                            .strong()
-                            .color(CYAN),
-                    );
-                    if !sub.is_empty() {
-                        ui.label(RichText::new(sub).size(12.5).color(DIM));
-                    }
-                });
-                let mut header_right = |ui: &mut Ui| {
-                    if button(ui, tr(en, "Kapat", "Close"), "Esc", WHITE).clicked() {
-                        close = true;
-                    }
-                    if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
-                        self.en = !self.en;
-                        self.refresh = 0.;
-                    }
-                };
-                if size.x > 560. {
-                    ui.with_layout(Layout::right_to_left(Align::Center), &mut header_right);
-                } else {
-                    header_right(ui);
+                if ui.add(Button::new(RichText::new(tr(
+                    en, "Galaksi Sohbeti [C]", "Galaxy Chat [C]",
+                )).color(CYAN)).min_size(vec2(0., if compact { mobile::TARGET } else { 32. })))
+                    .clicked()
+                {
+                    open_chat = true;
+                }
+                if button(ui, tr(en, "Kapat", "Close"), "Esc", WHITE).clicked() {
+                    close = true;
+                }
+                if button(ui, tr(en, "EN", "TR"), "", WHITE).clicked() {
+                    self.en = !self.en;
+                    self.refresh = 0.;
                 }
             });
+            let title = if compact {
+                tr(en, "Pilot Rehberi", "Pilot Handbook")
+            } else {
+                data[if en { "title_en" } else { "title_tr" }].as_str().unwrap_or("WARPBOUND")
+            };
+            ui.add(Label::new(RichText::new(title).size(18.)
+                .extra_letter_spacing(1.8).strong().color(CYAN)).wrap());
+            if !compact {
+                if let Some(sub) = data[if en { "subtitle_en" } else { "subtitle_tr" }]
+                    .as_str().filter(|text| !text.is_empty())
+                {
+                    ui.add(Label::new(RichText::new(sub).size(12.5).color(DIM)).wrap());
+                }
+            }
 
             ui.add_space(10.);
 
@@ -200,13 +199,14 @@ impl Interface {
 
             // Scrollable guide body (leaving space for footer)
             let footer_h = 54.;
-            let scroll_h = (size.y - (ui.cursor().top() - top) - footer_h).max(110.);
+            let scroll_h = (size.y - (ui.cursor().top() - top) - footer_h)
+                .max(if compact { 42. } else { 110. });
             ScrollArea::vertical()
                 .id_salt(("guide-scroll", self.guide_section))
                 .auto_shrink([false, false])
                 .max_height(scroll_h)
                 .show(ui, |ui| {
-                    ui.set_width((ui.available_width() - 12.).max(180.));
+                    ui.set_width((size.x - 12.).max(160.));
                     ui.spacing_mut().item_spacing.y = 12.;
                     for (idx, sec) in sections.iter().enumerate() {
                         if self.guide_section != 0 && self.guide_section != idx + 1 {
@@ -303,7 +303,11 @@ impl Interface {
             });
         });
 
-        if close {
+        if open_chat {
+            self.quick_chat.show();
+            self.menu = false;
+            self.guide_open = false;
+        } else if close {
             self.guide_open = false;
         }
     }

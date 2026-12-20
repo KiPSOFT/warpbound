@@ -1144,7 +1144,7 @@ impl Interface {
                     .show(ctx, |ui| {
                         ui.spacing_mut().item_spacing.x = 4.;
                         ui.horizontal(|ui| {
-                            let w = ((rect.width() - 36. - (2. * mobile::TARGET + 52.)) / 3.)
+                            let w = ((rect.width() - 32. - 2. * mobile::TARGET) / 3.)
                                 .clamp(44., 94.);
                             if mobile::label_button(ui, tr(en, "Pano", "Board"), w, WHITE).clicked()
                             {
@@ -1189,11 +1189,6 @@ impl Interface {
                             {
                                 camera = true;
                             }
-                            if mobile::label_button(ui, tr(en, "Sohbet", "Chat"), 52., CYAN)
-                                .clicked()
-                            {
-                                self.quick_chat.show();
-                            }
                             if mobile::label_button(ui, tr(en, "Seyir", "Nav"), w, GOLD).clicked() {
                                 self.menu = true;
                             }
@@ -1201,12 +1196,22 @@ impl Interface {
                     });
                 self.flight_ui_regions[0] = Some(top.response.rect);
             } else {
-                Area::new("controls".into())
+                // Keep Navigation outside the scrollable strip so it is
+                // visible even with a long account label or a narrow window.
+                let nav_width = 144.;
+                Area::new("pinned-navigation".into())
                     .anchor(Align2::RIGHT_TOP, [-8., 8.])
+                    .show(ctx, |ui| {
+                        if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
+                            self.menu = true;
+                        }
+                    });
+                Area::new("controls".into())
+                    .anchor(Align2::RIGHT_TOP, [-nav_width - 8., 8.])
                     .show(ctx, |ui| {
                         ScrollArea::horizontal()
                             .id_salt("top-controls-scroll")
-                            .max_width((rect.width() - 16.).max(120.))
+                            .max_width((rect.width() - nav_width - 16.).max(120.))
                             .auto_shrink([true, true])
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -1290,14 +1295,6 @@ impl Interface {
                                         {
                                             camera = true;
                                         }
-                                    }
-                                    if button(ui, tr(en, "Sohbet", "Chat"), "C", CYAN).clicked() {
-                                        self.quick_chat.show();
-                                    }
-                                    if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD)
-                                        .clicked()
-                                    {
-                                        self.menu = !self.menu;
                                     }
                                 });
                             });
@@ -1890,6 +1887,82 @@ mod tests {
             );
             assert!(!top.intersects(pad));
             assert!(top.height() >= 44. && pad.height() >= 88.);
+        }
+    }
+
+    #[test]
+    fn navigation_stays_clickable_and_chat_opens_only_from_help_or_shortcut() {
+        fn find_text(shape: &egui::epaint::Shape, label: &str) -> Option<Rect> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text.trim().starts_with(label) => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                egui::epaint::Shape::Vec(children) => {
+                    children.iter().find_map(|shape| find_text(shape, label))
+                }
+                _ => None,
+            }
+        }
+        fn text_center(out: &FullOutput, screen: Rect, label: &str) -> Option<Pos2> {
+            out.shapes.iter().find_map(|s| {
+                let text = find_text(&s.shape, label)?;
+                (screen.contains_rect(text) && s.clip_rect.expand(1.).contains_rect(text))
+                    .then(|| text.center())
+            })
+        }
+        for (width, height, touch, nav_label) in [
+            (320., 568., true, "Nav"),
+            (667., 270., true, "Nav"),
+            (835., 620., false, "Navigation"),
+        ] {
+            let ctx = Context::default();
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+            let mut sim = Simulation::new();
+            let mut ui = Interface::new(&ctx);
+            ui.en = true;
+            ui.touch_ui = touch;
+            let input = |time, events| RawInput {
+                time: Some(time),
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let frame = |ui: &mut Interface, sim: &mut Simulation, time, events| {
+                ctx.run(input(time, events), |c| ui.show(c, sim, &mut None, (0., 0.)))
+            };
+            let click = |ui: &mut Interface, sim: &mut Simulation, at, point| {
+                for (offset, pressed) in [(0., true), (0.03, false)] {
+                    let event = Event::PointerButton {
+                        pos: point,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    };
+                    let _ = frame(ui, sim, at + offset, vec![Event::PointerMoved(point), event]);
+                }
+            };
+            let _ = frame(&mut ui, &mut sim, 0.1, vec![]);
+            let out = frame(&mut ui, &mut sim, 0.2, vec![]);
+            assert!(text_center(&out, screen, "Chat").is_none(), "chat leaked into HUD");
+            let nav = text_center(&out, screen, nav_label).expect("navigation not visible");
+            click(&mut ui, &mut sim, 0.3, nav);
+            assert!(ui.menu, "{width} px navigation button not clickable");
+
+            ui.guide_open = true;
+            let _ = frame(&mut ui, &mut sim, 0.7, vec![]);
+            let out = frame(&mut ui, &mut sim, 0.8, vec![]);
+            let chat = text_center(&out, screen, "Galaxy Chat [C]")
+                .unwrap_or_else(|| {
+                    let shapes = out.shapes.iter().filter_map(|shape| {
+                        match &shape.shape {
+                            egui::epaint::Shape::Text(t) => Some((t.galley.job.text.as_str(), t.pos, shape.clip_rect)),
+                            _ => None,
+                        }
+                    }).take(25).collect::<Vec<_>>();
+                    panic!("chat missing from help at {width}x{height}: {shapes:?}");
+                });
+            click(&mut ui, &mut sim, 0.9, chat);
+            assert!(ui.quick_chat.open && !ui.menu && !ui.guide_open);
         }
     }
 
