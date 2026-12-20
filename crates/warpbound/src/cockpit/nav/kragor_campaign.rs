@@ -79,6 +79,11 @@ pub(super) fn show(
                         ));
                         return;
                     }
+                    let count = base["guard_count"].as_u64().unwrap_or(2).clamp(2,5);
+                    let priority = base["defense_priority"].as_u64()
+                        .map(|p| format!(" · {} {p}/5", tr(en, "Öncelik", "Priority")))
+                        .unwrap_or_default();
+                    ui.label(format!("{}: {count}{priority}", tr(en, "Muhafız", "Guards")));
                     if let Some(pos) = base_position(base) {
                         let distance = s.pilot.pos.dist(pos);
                         ui.label(format!(
@@ -87,13 +92,11 @@ pub(super) fn show(
                             base["contributors"], tr(en, "pilot", "pilots"), base["your_damage"],
                             tr(en, "hasarın", "your damage"),
                         ));
-                        let enabled = here && net.online() && s.pilot.docked_station_id.is_none()
-                            && s.pilot.autopilot.is_none()
-                            && distance <= data["strike_range"].as_f64().unwrap_or(1800.);
-                        if panel_button(
-                            ui, tr(en, "Üsse Ateş Et", "Strike Base"), "", RED, 137., enabled,
-                        ).on_disabled_hover_text(tr(en, "Manuel uçuşta 1,8 km yaklaş.", "Approach within 1.8 km in manual flight.")).clicked() {
-                            cmd = Some(json!({"cmd":"strike_kragor_base","base_id":id}));
+                        if here {
+                            ui.label(tr(en,
+                                "Kokpitte üssü nişangâha al. Manuel uçuşta 1,8 km içinde normal ateş tuşunu kullan (X).",
+                                "Aim at the base in the cockpit. In manual flight, use normal fire (X) within 1.8 km.",
+                            ));
                         }
                     } else if here {
                         let body = base["anchor_id"].as_str()

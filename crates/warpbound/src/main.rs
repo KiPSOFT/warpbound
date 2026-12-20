@@ -536,7 +536,7 @@ impl ApplicationHandler for App {
                 let roll = (held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64 + t_roll).clamp(-1., 1.);
                 self.sim.set_boost(held(ShiftLeft) || held(ShiftRight) || t_boost);
                 if !r.cockpit.menu() && held(KeyX) && self.sim.pilot.docked_station_id.is_none() {
-                    let _ = self.sim.fire_weapon();
+                    r.cockpit.repeat_fire(&mut self.sim);
                 }
                 let frame_dt = elapsed.clamp(0.001, 0.05);
                 let pause_sim = r.cockpit.guide_active();

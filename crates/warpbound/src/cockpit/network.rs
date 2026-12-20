@@ -437,6 +437,22 @@ impl Network {
             .is_some_and(|(path, _)| path.starts_with("chat/"))
             || !self.queue.is_empty()
     }
+    pub(super) fn queue_base_shot(&mut self, s: &Simulation, id: &str) -> bool {
+        if !self.online() || self.session_replaced || !self.queue.is_empty()
+            || self.pending.as_ref().is_some_and(|(path, _)| *path != "sync")
+        {
+            return false;
+        }
+        // The Worker validates the synchronized pilot position, not a position
+        // sent with the strike. Sync it first to avoid the normal poll lag.
+        let p = &s.pilot;
+        self.queue.push_back(("sync", json!({
+            "pos":[p.pos.x,p.pos.y,p.pos.z], "fuel":p.fuel, "hull":p.hull,
+        })));
+        self.queue.push_back(("action", json!({"cmd":"strike_kragor_base","base_id":id})));
+        true
+    }
+
     pub fn busy(&self) -> bool {
         self.pending
             .as_ref()
@@ -1040,4 +1056,36 @@ fn galaxy_chat_keeps_draft_on_failure_or_if_the_pilot_types_a_new_one() {
         assert_eq!(net.messages[2],expected);
         assert!(!net.sending());
     }
+}
+
+
+#[test]
+fn regular_cockpit_fire_queues_a_single_authoritative_base_strike() {
+    let mut sim = Simulation::new();
+    sim.pilot.system_id = "sinir".into();
+    sim.pilot.docked_station_id = None;
+    sim.pilot.pos = yorunge_core::math::Vec3::ZERO;
+    let position = sim.pilot.basis.forward.scale(1000.);
+    let system = sim.universe.systems.iter_mut().find(|s| s.id == "sinir").unwrap();
+    system.bodies.clear();
+    system.stations.clear();
+    sim.kragor_bases.push(yorunge_core::KragorBaseVisual {
+        id: "fixture".into(), system_id: "sinir".into(), pos: position,
+        hp: 120., max_hp: 120., guard_count: 2, constructing: false,
+    });
+    let mut ui = Interface::new(&Context::default());
+    ui.net.backup = Some(Box::new(Simulation::new()));
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert_eq!(ui.net.queue.len(), 2);
+    assert_eq!(ui.net.queue.pop_front().unwrap().0, "sync");
+    assert_eq!(ui.net.queue.pop_front().unwrap(), ("action", json!({"cmd":"strike_kragor_base","base_id":"fixture"})));
+    assert_eq!(sim.pilot.player_beam_target, Some(position));
+    assert_eq!(sim.kragor_bases[0].hp, 120., "only a server reply updates shared hull");
+    sim.pilot.weapon_cd = 0.;
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty(), "holding fire cannot flood the strike queue");
+    sim.time_sec = 3.2;
+    sim.pilot.basis.yaw(std::f64::consts::PI);
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty(), "cannot hit a base behind the player");
 }

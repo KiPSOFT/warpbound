@@ -168,6 +168,7 @@ impl PilotState {
 
 #[derive(Clone, Debug)]
 pub struct RaiderShip {
+    pub guard_base: Option<String>,
     pub loadout: Loadout,
     pub shield: f64,
     pub id: String,
@@ -204,6 +205,10 @@ pub struct RemotePlayer {
 }
 
 pub struct KragorBaseVisual {
+    pub id: String,
+    pub guard_count: usize,
+    pub hp: f64,
+    pub max_hp: f64,
     pub system_id: String,
     pub pos: Vec3,
     pub constructing: bool,
@@ -401,7 +406,7 @@ impl Simulation {
         };
 
         let Some((count, base_hp, base_bounty)) = zone_cfg else {
-            self.raiders.retain(|r| r.system_id != sys_id);
+            self.raiders.retain(|r| r.system_id != sys_id || r.guard_base.is_some());
             return;
         };
         let loadout = self.fleets.get(sys_id).copied().unwrap_or_default();
@@ -413,8 +418,8 @@ impl Simulation {
                 "Motorlarını kapat pilot, bu sektör artık Kragor toprağı!".into(),
                 "Cut your engines pilot, this sector belongs to the Kragor!".into(),
             ));
-        if self.raiders.iter().filter(|r| r.system_id == sys_id).count() == count {
-            for (i, r) in self.raiders.iter_mut().filter(|r| r.system_id == sys_id).enumerate() {
+        if self.raiders.iter().filter(|r| r.system_id == sys_id && r.guard_base.is_none()).count() == count {
+            for (i, r) in self.raiders.iter_mut().filter(|r| r.system_id == sys_id && r.guard_base.is_none()).enumerate() {
                 if r.loadout.class != loadout.class {
                     r.shield *= loadout.class.shield() / r.loadout.class.shield();
                 }
@@ -428,7 +433,7 @@ impl Simulation {
             }
             return;
         }
-        self.raiders.retain(|r| r.system_id != sys_id);
+        self.raiders.retain(|r| r.system_id != sys_id || r.guard_base.is_some());
         let Some(sys) = self.universe.system(sys_id) else {
             return;
         };
@@ -462,6 +467,7 @@ impl Simulation {
             let hp = base_hp + (i as f64) * 15.0;
             let bounty = base_bounty + (i as i64) * 50;
             self.raiders.push(RaiderShip {
+                guard_base: None,
                 loadout,
                 shield: loadout.class.shield(),
                 id: format!("kragor_{}_{}", sys_id, i + 1),
@@ -483,6 +489,74 @@ impl Simulation {
                 hail_en: default_hail_en.clone(),
             });
         }
+    }
+
+    // Each surveyed base has a local defensive encounter; its shared hull
+    // still belongs to the server. Guard kills are not patrol bounties.
+    fn sync_base_guards(&mut self) {
+        self.raiders.retain(|r| r.guard_base.as_ref().is_none_or(|id| {
+            self.kragor_bases.iter().any(|base| {
+                &base.id == id && base.system_id == r.system_id
+                    && r.id.rsplit('_').next().and_then(|i| i.parse::<usize>().ok())
+                        .is_some_and(|slot| slot < base.guard_count.min(5))
+            })
+        }));
+        for base in &self.kragor_bases {
+            if base.system_id != self.pilot.system_id { continue; }
+            let Some(sys) = self.universe.system(&base.system_id) else { continue };
+            for i in 0..base.guard_count.min(5) {
+                let id = format!("guard_{}_{i}", base.id);
+                if self.raiders.iter().any(|r| r.id == id) { continue; }
+                let angle = i as f64 * std::f64::consts::TAU / 5.;
+                let side = Vec3::new(angle.cos() * 680., 145. * (i as f64 - 2.), angle.sin() * 680.);
+                let home = [1., 0.7, 0.4].into_iter().map(|scale| base.pos.add(side.scale(scale)))
+                    .find(|home| segment_blocked(sys, base.pos, *home).is_none()).unwrap_or(base.pos);
+                let loadout = Loadout { class: Class::Scout, ..Loadout::default() };
+                self.raiders.push(RaiderShip {
+                    guard_base: Some(base.id.clone()),
+                    loadout,
+                    shield: loadout.class.shield(),
+                    id,
+                    name: format!("Kragor Muhafızı {}", i + 1),
+                    system_id: base.system_id.clone(),
+                    home_pos: home, pos: home, dir: Vec3::new(0., 0., -1.),
+                    hp: 55., max_hp: 55., bounty: 0,
+                    fire_cd: 1.2 + i as f64 * 0.75, beam_timer: 0., hit_flash: 0.,
+                    respawn_timer: 0., orbit_phase: i as f64 * 3.14, aggro: false,
+                    hail_tr: "Kragor üssüne yaklaşıyorsun. Geri dön!".into(),
+                    hail_en: "You're approaching a Kragor base. Turn back!".into(),
+                });
+            }
+        }
+    }
+
+    pub fn aimed_kragor_base(&self) -> Option<&KragorBaseVisual> {
+        let pilot = &self.pilot;
+        if pilot.docked_station_id.is_some() || pilot.autopilot.is_some() {
+            return None;
+        }
+        let system = self.universe.system(&pilot.system_id)?;
+        let aim_range = 1800.;
+        let distance = |pos: Vec3| pos.dist(pilot.pos);
+        let base = self.kragor_bases.iter()
+            .filter(|b| b.system_id == pilot.system_id && self.centered(b.pos)
+                && distance(b.pos) <= aim_range
+                && segment_blocked(system, pilot.pos, b.pos).is_none())
+            .min_by(|a, b| distance(a.pos).total_cmp(&distance(b.pos)))?;
+        // A ship in the beam takes precedence over the base behind it.
+        if self.raiders.iter().any(|r| r.guard_base.is_some() && r.system_id == pilot.system_id && r.respawn_timer <= 0.
+            && distance(r.pos) < distance(base.pos) && self.centered(r.pos)
+            && segment_blocked(system, pilot.pos, r.pos).is_none()) {
+            return None;
+        }
+        Some(base)
+    }
+
+    pub fn paint_kragor_base_shot(&mut self, pos: Vec3) {
+        self.pilot.weapon_cd = self.pilot.ship.weapon_cooldown();
+        self.combat_events[0] = self.combat_events[0].wrapping_add(1);
+        self.pilot.player_beam_timer = 0.24;
+        self.pilot.player_beam_target = Some(pos);
     }
 
     fn step_raiders(&mut self, dt: f64) {
@@ -522,9 +596,10 @@ impl Simulation {
 
             let to_player = player_pos.sub(r.pos);
             let dist = to_player.len();
-            if !docked && !in_warp && dist < 3100.0 {
+            let within_guard_zone = r.guard_base.is_none() || player_pos.dist(r.home_pos) <= 4200.;
+            if !docked && !in_warp && within_guard_zone && dist < 3100.0 {
                 r.aggro = true;
-            } else if docked || in_warp || dist > 4800.0 {
+            } else if docked || in_warp || !within_guard_zone || dist > 4800.0 {
                 r.aggro = false;
             }
 
@@ -642,11 +717,17 @@ impl Simulation {
                 .and_then(|sys| segment_blocked(sys, self.pilot.pos, rpos))
         };
 
-        let mut target_idx = self.pilot.locked_raider_id.as_deref().and_then(|lid| {
+        let aimed_ship = self.raiders.iter().enumerate()
+            .filter(|(_, r)| r.guard_base.is_some() && r.system_id == sys_id
+                && r.respawn_timer <= 0. && r.pos.dist(self.pilot.pos) <= weapon_range
+                && self.centered(r.pos) && los_blocker(r.pos).is_none())
+            .min_by(|(_, a), (_, b)| a.pos.dist(self.pilot.pos).total_cmp(&b.pos.dist(self.pilot.pos)))
+            .map(|(i, _)| i);
+        let mut target_idx = aimed_ship.or_else(|| self.pilot.locked_raider_id.as_deref().and_then(|lid| {
             self.raiders.iter().position(|r| {
                 r.id == lid && r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range
             })
-        });
+        }));
         if let Some(idx) = target_idx {
             if let Some(blocker) = los_blocker(self.raiders[idx].pos) {
                 return Err(format!("Atış hattı kapalı: {blocker} aradan geçiyor."));
@@ -695,15 +776,19 @@ impl Simulation {
             let r_name = r.name.clone();
             let bounty = r.bounty;
             let epos = r.pos;
-            r.respawn_timer = 45.0;
+            r.respawn_timer = if r.guard_base.is_some() { 22. + r.orbit_phase.sin().abs() * 6. } else { 45. };
             r.aggro = false;
             r.beam_timer = 0.0;
             self.pilot.explosion_pos = Some(epos);
             self.pilot.explosion_timer = 0.85;
-            self.pilot.credits += bounty;
-            self.pilot.kills_count += 1;
             self.pilot.locked_raider_id = None;
             self.combat_events[2] = self.combat_events[2].wrapping_add(1);
+            if r.guard_base.is_some() {
+                let msg = format!("💥 {} yok edildi!", r_name);
+                return Ok(msg);
+            }
+            self.pilot.credits += bounty;
+            self.pilot.kills_count += 1;
             let id = format!("{}:{}", r_id, (self.time_sec * 1000.) as u64);
             self.drops.push(combat::Drop {
                 id: id.clone(), system: sys_id, pos: epos, item: r.loadout.item,
@@ -1706,8 +1791,9 @@ impl Simulation {
     pub fn apply_server_sync(&mut self, data: &json::Json) {
         // Intelligence carries no coordinates until this pilot surveys a base.
         // Rebuild only visual targets: they are never docks, routes, or market stations.
-        self.kragor_bases.clear();
-        if let Some(groups) = data.get("kragor_campaign").and_then(|v| v.get("systems")).and_then(|v| v.as_arr()) {
+        let base_groups = data.get("kragor_campaign").and_then(|v| v.get("systems")).and_then(|v| v.as_arr());
+        if let Some(groups) = base_groups {
+            self.kragor_bases.clear();
             for group in groups.iter().take(8) {
                 let Some(system_id) = group.get("system_id").and_then(|v| v.as_str()) else { continue };
                 if system_id == "merkez" { continue; }
@@ -1718,7 +1804,13 @@ impl Simulation {
                     let Some(a) = base.get("pos").and_then(|v| v.as_arr()).filter(|a| a.len() == 3) else { continue };
                     let (Some(x), Some(y), Some(z)) = (a[0].as_f64(), a[1].as_f64(), a[2].as_f64()) else { continue };
                     if !x.is_finite() || !y.is_finite() || !z.is_finite() { continue; }
+                    let Some(id) = base.get("id").and_then(|v| v.as_str()).filter(|id| !id.is_empty()) else { continue; };
                     self.kragor_bases.push(KragorBaseVisual {
+                        id: id.into(),
+                        guard_count: base.get("guard_count").and_then(|v| v.as_f64())
+                            .unwrap_or(2.).clamp(2., 5.) as usize,
+                        hp: base.get("hp").and_then(|v| v.as_f64()).unwrap_or(120.),
+                        max_hp: base.get("max_hp").and_then(|v| v.as_f64()).unwrap_or(120.),
                         system_id: system_id.into(),
                         pos: Vec3::new(x, y, z),
                         constructing: state == "constructing",
@@ -2490,6 +2582,9 @@ impl Simulation {
                     }
                 }
             }
+        }
+        if base_groups.is_some() {
+            self.sync_base_guards();
         }
     }
 
@@ -3652,9 +3747,9 @@ mod tests {
     fn only_surveyed_live_kragor_bases_enter_the_renderer() {
         let mut sim = Simulation::new();
         sim.handle_command_json(r#"{"cmd":"sync_from_server","kragor_campaign":{"systems":[{"system_id":"sinir","bases":[
-          {"state":"constructing"},{"state":"active","pos":[10,15,1200]},
-          {"state":"destroyed","pos":[0,0,1300]},{"state":"constructing","pos":[15,0,2100]}
-        ]},{"system_id":"merkez","bases":[{"state":"active","pos":[10,0,1500]}]}]}}"#);
+          {"state":"constructing"},{"id":"active","state":"active","pos":[10,15,1200]},
+          {"id":"dead","state":"destroyed","pos":[0,0,1300]},{"id":"build","state":"constructing","pos":[15,0,2100]}
+        ]},{"system_id":"merkez","bases":[{"id":"safe","state":"active","pos":[10,0,1500]}]}]}}"#);
         assert_eq!(sim.kragor_bases.len(), 2);
         assert!(!sim.kragor_bases[0].constructing);
         assert!(sim.kragor_bases[1].constructing);
@@ -3662,6 +3757,51 @@ mod tests {
         assert!(sim.universe.systems.iter().all(|s| !s.stations.iter().any(|st| st.pos == Vec3::new(10., 15., 1200.))));
         sim.handle_command_json(r#"{"cmd":"sync_from_server","kragor_campaign":{"systems":[]}}"#);
         assert!(sim.kragor_bases.is_empty());
+    }
+
+    #[test]
+    fn surveyed_base_guards_fight_reinforce_and_leave_when_it_falls() {
+        let mut sim = Simulation::new();
+        sim.pilot.system_id = "sinir".into();
+        sim.pilot.docked_station_id = None;
+        sim.pilot.pos = Vec3::ZERO;
+        sim.kragor_zones_from_server = true;
+        let sys = sim.universe.systems.iter_mut().find(|sys| sys.id == "sinir").unwrap();
+        sys.bodies.clear();
+        sys.stations.clear();
+        let base_pos = sim.pilot.basis.forward.scale(1100.);
+        let update = |count| format!(
+            r#"{{"kragor_campaign":{{"systems":[{{"system_id":"sinir","bases":[{{"id":"fixture","state":"active","guard_count":{count},"pos":[{},{},{}]}}]}}]}}}}"#,
+            base_pos.x, base_pos.y, base_pos.z);
+        sim.apply_server_sync(&parse_json(&update(12)).unwrap());
+        assert_eq!(sim.aimed_kragor_base().unwrap().id, "fixture");
+        sim.step_raiders(0.01);
+        assert_eq!(sim.raiders.len(), 5, "no more than five guards");
+        sim.apply_server_sync(&parse_json("{}").unwrap());
+        let first = sim.raiders[0].id.clone();
+        sim.raiders[0].pos = sim.pilot.basis.forward.scale(400.);
+        sim.raiders[0].hp = 1.;
+        sim.raiders[0].shield = 0.;
+        sim.raiders[0].fire_cd = 0.;
+        sim.step_raiders(0.01);
+        assert!(sim.shield < combat::MAX_SHIELD, "guards defend the base");
+        assert!(sim.aimed_kragor_base().is_none(), "ship in front takes the shot");
+        sim.fire_weapon().unwrap();
+        assert_eq!(sim.raiders[0].hp, 0.);
+        assert!(sim.raiders[0].respawn_timer >= 22.);
+        assert!(sim.pilot.pending_bounties.is_empty() && sim.drops.is_empty());
+        sim.apply_server_sync(&parse_json(&update(5)).unwrap());
+        sim.step_raiders(0.1);
+        assert_eq!(sim.raiders[0].hp, 0., "server polling does not revive a downed guard");
+        sim.step_raiders(29.);
+        assert_eq!(sim.raiders[0].id, first);
+        assert!(sim.raiders[0].hp > 0.);
+        sim.apply_server_sync(&parse_json(&update(2)).unwrap());
+        sim.step_raiders(0.01);
+        assert_eq!(sim.raiders.len(), 2, "a changed defense limit removes excess patrols");
+        sim.apply_server_sync(&parse_json(r#"{"kragor_campaign":{"systems":[]}}"#).unwrap());
+        sim.step_raiders(0.01);
+        assert!(sim.raiders.is_empty());
     }
 
     #[test]
@@ -3973,6 +4113,7 @@ mod tests {
         // Place pilot on one side of station and a Kragor raider directly on the opposite side
         sim.pilot.pos = st.pos.add(Vec3::new(0.0, 0.0, -(st.radius + 450.0)));
         sim.raiders.push(RaiderShip {
+            guard_base: None,
             loadout: Loadout::default(),
             shield: 0.,
             id: "test_kragor".into(),

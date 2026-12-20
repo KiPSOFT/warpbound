@@ -41,6 +41,10 @@ async function installKragorTables(db) {
       created_unix INTEGER NOT NULL, ready_unix INTEGER NOT NULL, active_unix INTEGER,
       destroyed_unix INTEGER, CHECK (hp BETWEEN 0 AND 120)
     )`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS kragor_base_defense (
+      base_id TEXT PRIMARY KEY, priority INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 5),
+      guard_count INTEGER NOT NULL CHECK (guard_count BETWEEN 2 AND 5), decided_unix INTEGER NOT NULL
+    )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS kragor_control (
       system_id TEXT PRIMARY KEY, owner TEXT NOT NULL CHECK (owner IN ('federation','kragor')),
       changed_unix INTEGER NOT NULL
@@ -164,7 +168,51 @@ export async function kragorConstructionOptions(db, now, config, world) {
   return candidates;
 }
 
-export async function startChosenKragorConstruction(db, now, config, world, modelId, options) {
+// A higher strategic priority constrains the model to a larger garrison.
+const defenseRanges = [[2,2], [2,3], [3,4], [4,5], [5,5]];
+function validDefense(entry) {
+  const priority = entry?.priority;
+  const count = entry?.guard_count;
+  const range = Number.isInteger(priority) ? defenseRanges[priority - 1] : null;
+  return range && Number.isInteger(count) && count >= range[0] && count <= range[1];
+}
+
+export async function kragorDefenseOptions(db) {
+  const rows = await db.prepare(`SELECT b.id AS base_id, b.system_id, b.hp,
+      CASE WHEN b.active_unix IS NULL THEN 'constructing' ELSE 'active' END AS stage,
+      COALESCE(c.owner,'federation') AS owner, d.priority, d.guard_count
+    FROM kragor_bases b
+    LEFT JOIN kragor_control c USING (system_id)
+    LEFT JOIN kragor_base_defense d ON d.base_id=b.id
+    WHERE b.destroyed_unix IS NULL AND b.system_id != 'merkez'
+    ORDER BY d.priority IS NOT NULL, COALESCE(d.decided_unix,0), b.created_unix, b.id LIMIT 48`).all();
+  return rows.results || [];
+}
+
+function defenseWrite(db, id, entry, now) {
+  return db.prepare(`INSERT INTO kragor_base_defense(base_id, priority, guard_count, decided_unix)
+    SELECT id, ?2, ?3, ?4 FROM kragor_bases WHERE id=?1 AND destroyed_unix IS NULL AND system_id!='merkez'
+    ON CONFLICT(base_id) DO UPDATE SET priority=excluded.priority, guard_count=excluded.guard_count,
+      decided_unix=excluded.decided_unix WHERE excluded.decided_unix >= kragor_base_defense.decided_unix`)
+    .bind(id, entry.priority, entry.guard_count, now);
+}
+
+export async function applyKragorDefense(db, now, choices, options) {
+  if (!Array.isArray(choices)) return 0;
+  const allowed = new Set(options.map(b => b.base_id));
+  const seen = new Set();
+  const writes = [];
+  for (const entry of choices.slice(0,48)) {
+    const id = entry?.base_id;
+    if (!allowed.has(id) || seen.has(id) || !validDefense(entry)) continue;
+    seen.add(id);
+    writes.push(defenseWrite(db, id, entry, now));
+  }
+  if (!writes.length) return 0;
+  return (await db.batch(writes)).reduce((n,row) => n + (row.meta?.changes || 0), 0);
+}
+
+export async function startChosenKragorConstruction(db, now, config, world, modelId, options, defense = null) {
   if (typeof modelId !== "string" || modelId === safeSystem
       || !options.some(entry => entry.system_id === modelId) || !normalizedSystem(world, modelId)) return null;
   const recentlyUsed = await db.prepare(`SELECT anchor_id, x, y, z FROM kragor_bases
@@ -173,7 +221,7 @@ export async function startChosenKragorConstruction(db, now, config, world, mode
   const next = candidate(world, modelId, used);
   if (!next) return null;
   const id = `kb_${crypto.randomUUID()}`;
-  const result = await db.prepare(`INSERT INTO kragor_bases (id, system_id, anchor_id, x, y, z, hp, created_unix, ready_unix)
+  const insert = db.prepare(`INSERT INTO kragor_bases (id, system_id, anchor_id, x, y, z, hp, created_unix, ready_unix)
     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
     WHERE ?2 != 'merkez' AND NOT EXISTS (
       SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND created_unix > ?10
@@ -184,21 +232,23 @@ export async function startChosenKragorConstruction(db, now, config, world, mode
     AND NOT EXISTS (
       SELECT 1 FROM kragor_bases WHERE created_unix >= ?12
     )`).bind(id,modelId,next.anchor,...next.point,HULL,now,now+config.constructionSeconds,
-      now-config.spawnInterval,config.threshold,now-5*60).run();
+      now-config.spawnInterval,config.threshold,now-5*60);
+  const [result] = await db.batch(validDefense(defense) ? [insert, defenseWrite(db,id,defense,now)] : [insert]);
   return result.meta.changes === 1 ? { id, system_id:modelId } : null;
 }
 
 export async function campaignSnapshot(db, now, config, world, pilot = null) {
   await resolveKragorDeadlines(db, now, config);
   const [bases, owners] = await Promise.all([
-    db.prepare(`SELECT b.*,
+    db.prepare(`SELECT b.*, d.priority, d.guard_count,
       CASE WHEN b.system_id = ?2 AND EXISTS (
         SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?1
       ) THEN 1 ELSE 0 END AS surveyed,
       (SELECT COUNT(DISTINCT h.pilot_name) FROM kragor_strikes h WHERE h.base_id = b.id) AS contributors,
       (SELECT COALESCE(SUM(h.damage),0) FROM kragor_strikes h WHERE h.base_id = b.id AND h.pilot_name = ?1) AS your_damage
-      FROM kragor_bases b WHERE b.destroyed_unix IS NULL OR b.destroyed_unix > ?3
-      ORDER BY b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", pilot?.system_id || "", now - 86400).all(),
+      FROM kragor_bases b LEFT JOIN kragor_base_defense d ON d.base_id=b.id
+      WHERE b.destroyed_unix IS NULL OR b.destroyed_unix > ?3
+      ORDER BY COALESCE(d.priority,1) DESC, b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", pilot?.system_id || "", now - 86400).all(),
     db.prepare("SELECT system_id, owner, changed_unix FROM kragor_control").all(),
   ]);
   const control = new Map(owners.results?.map(s => [s.system_id, s]));
@@ -224,6 +274,8 @@ export async function campaignSnapshot(db, now, config, world, pilot = null) {
       destroyed_unix: row.destroyed_unix, anchor_id: row.anchor_id,
       anchor_name: body?.name || row.anchor_id, anchor_name_en: body?.name_en || body?.name || row.anchor_id,
       contributors: row.contributors, your_damage: row.your_damage,
+      defense_priority: row.priority,
+      guard_count: state === "destroyed" ? 0 : integer(row.guard_count, 2, 2, 5),
       ...(row.surveyed && state !== "destroyed" ? { pos: [row.x, row.y, row.z] } : {}),
     });
   }

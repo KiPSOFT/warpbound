@@ -476,8 +476,12 @@
           : base.state === "active" ? (en ? "Operational" : "Faal")
           : (en ? "Construction ends " : "İnşaat bitişi: ") + new Intl.DateTimeFormat(en ? "en" : "tr",
               {dateStyle:"medium",timeStyle:"short"}).format(new Date(base.ready_unix * 1000));
+        const priority = Number.isInteger(base.defense_priority) && base.defense_priority >= 1 && base.defense_priority <= 5
+          ? ` · ${en ? "Priority" : "Öncelik"} ${base.defense_priority}/5` : "";
+        const guards = Number.isInteger(base.guard_count) && base.guard_count >= 2 && base.guard_count <= 5
+          ? ` · ${base.guard_count} ${en ? "guards" : "muhafız"}` : "";
         return `<li>${esc(area)} · ${esc(state)}${base.state === "destroyed" ? "" :
-          ` · ${esc(base.hp)}/${esc(base.max_hp)} ${en ? "hull" : "gövde"}`}</li>`;
+          ` · ${esc(base.hp)}/${esc(base.max_hp)} ${en ? "hull" : "gövde"}${guards}${priority}`}</li>`;
       }).join("");
       return `<h3>${esc(name)} <span>· ${esc(owner)} · ${esc(system.active_bases)}/${esc(system.threshold)}
         ${en ? "active bases" : "faal üs"}</span></h3><ul>${bases}</ul>`;

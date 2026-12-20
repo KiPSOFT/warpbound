@@ -92,6 +92,7 @@ struct Interface {
     touch_ui: bool,
     flight_ui_regions: [Option<Rect>; 3],
     touch_fwd: f64,
+    next_base_shot: f64,
     touch_strafe: f64,
     touch_roll: f64,
     touch_boost: bool,
@@ -255,6 +256,12 @@ impl Cockpit {
         };
         self.menu() || response.consumed || self.ui.mouse_blocked || touches_hud
     }
+    pub fn repeat_fire(&mut self, s: &mut Simulation) {
+        if !self.ui.try_fire_base(s) {
+            let _ = s.fire_weapon();
+        }
+    }
+
     pub fn key(&mut self, k: KeyCode, s: &mut Simulation, shift: bool) {
         use KeyCode::*;
         let ui = &mut self.ui;
@@ -312,7 +319,8 @@ impl Cockpit {
             KeyF if s.pilot.docked_station_id.is_none() => "dock",
             KeyT => "start_scan",
             Space if ui.snapshot["can_mine"] == true || s.pilot.mining_active => "toggle_mining",
-            Space if ui.snapshot["combat"]["locked"]["in_range"] == true => "fire_weapon",
+            Space if s.aimed_kragor_base().is_some()
+                || ui.snapshot["combat"]["locked"]["in_range"] == true => "fire_weapon",
             ShiftLeft | ShiftRight
                 if s.pilot.autopilot.as_ref().is_some_and(|ap| {
                     matches!(
@@ -466,6 +474,7 @@ impl Interface {
             touch_ui: false,
             flight_ui_regions: [None; 3],
             touch_fwd: 0.,
+            next_base_shot: 0.,
             touch_strafe: 0.,
             touch_roll: 0.,
             touch_boost: false,
@@ -481,7 +490,26 @@ impl Interface {
         }
     }
 
+    fn try_fire_base(&mut self, s: &mut Simulation) -> bool {
+        let Some(base) = s.aimed_kragor_base() else { return false; };
+        if !self.net.online() {
+            return false;
+        }
+        if s.time_sec < self.next_base_shot || s.pilot.weapon_cd > 0. {
+            return true;
+        }
+        let pos = base.pos;
+        if self.net.queue_base_shot(s, &base.id) {
+            self.next_base_shot = s.time_sec + 3.1;
+            s.paint_kragor_base_shot(pos);
+        }
+        true
+    }
+
     fn command(&mut self, s: &mut Simulation, cmd: Value) {
+        if cmd["cmd"] == "fire_weapon" && self.try_fire_base(s) {
+            return;
+        }
         let close_nav = matches!(
             cmd["cmd"].as_str(),
             Some("start_autopilot" | "undock" | "select_target")
@@ -649,6 +677,7 @@ impl Interface {
             self.bay_pitch *= 0.88;
         }
         if was_online != self.net.online() {
+            self.next_base_shot = 0.;
             self.docked = docked;
             self.entry = None;
         }

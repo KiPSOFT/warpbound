@@ -551,6 +551,10 @@ pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool, top_offset: f32) {
 
 pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool) -> Option<&'static str> {
     let a = &s.pilot;
+    if let Some(base) = s.aimed_kragor_base() {
+        let label = format!("{} · {:.0}%", tr(en, "Üsse ateş et", "Fire at base"), 100. * base.hp / base.max_hp.max(1.));
+        return button(ui, &label, "X", RED).clicked().then_some("fire_weapon");
+    }
     let mut enemies = s
         .raiders
         .iter()

@@ -1736,6 +1736,7 @@ mod tests {
         preview.universe.systems[0].stations.clear();
         let empty = render(&preview, "kragor_unseen");
         preview.kragor_bases.push(yorunge_core::KragorBaseVisual {
+            id: "preview".into(), guard_count: 2, hp: 120., max_hp: 120.,
             system_id: preview.pilot.system_id.clone(),
             pos: Vec3::new(0., 0., 1100.),
             constructing: true,

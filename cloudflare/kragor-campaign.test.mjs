@@ -179,6 +179,12 @@ test("the real strategic director starts only the selected eligible system; inva
     if (user.startsWith("WARPBOUND Evren Durumu Özeti:")) recordedPrompt = user;
     return Response.json({choices:[{message:{content:JSON.stringify({
       proposals:[],kragor_construction_system_id:chosen,
+      kragor_new_defense: {priority:3, guard_count:4},
+      kragor_base_defense: [
+        {base_id:id(21),priority:5,guard_count:6},
+        {base_id:id(21),priority:4,guard_count:5},
+        {base_id:id(999),priority:5,guard_count:5},
+      ],
     })}}]});
   };
   try {
@@ -191,6 +197,11 @@ test("the real strategic director starts only the selected eligible system; inva
     chosen = "kusak";
     const good = await runUniverseaDirectorCycle(env,db,BASE_WORLD,"fixture_explicit_choice");
     assert.equal(good.kragor_construction?.system_id,"kusak");
+    assert.equal(good.kragor_defense_changes,1);
+    const defense = sql.prepare("SELECT base_id,priority,guard_count FROM kragor_base_defense ORDER BY priority DESC").all();
+    assert.deepEqual(defense.map(x=>[x.base_id,x.priority,x.guard_count]), [
+      [id(21),4,5], [good.kragor_construction.id,3,4],
+    ]);
     assert.equal((await runUniverseaDirectorCycle(env,db,BASE_WORLD,"fixture_repeat")).kragor_construction,null);
     const badProvider = await runUniverseaDirectorCycle({DB:db},db,BASE_WORLD,"fixture_no_provider");
     assert.equal(badProvider.kragor_construction,null);
@@ -202,6 +213,8 @@ test("the real strategic director starts only the selected eligible system; inva
     const pano = await (await worker.fetch(new Request("https://fixture.test/api/pano"),env,{})).json();
     const publicBase = pano.kragor_campaign.systems.find(s=>s.system_id==="kusak").bases[0];
     assert.equal(publicBase.state,"constructing");
+    assert.equal(publicBase.defense_priority,3);
+    assert.equal(publicBase.guard_count,4);
     assert.equal(publicBase.pos,undefined,"public Pano gets no exact coordinates");
   } finally {
     globalThis.fetch = originalFetch;
