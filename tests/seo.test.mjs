@@ -60,7 +60,8 @@ test("cockpit initialization uses the page language without resetting a saved ro
     let value = stored;
     let captured;
     let focusPreventedScroll = false;
-    const canvas = { focus: (options) => { focusPreventedScroll = options.preventScroll === true; } };
+    const canvas = new EventTarget();
+    canvas.focus = (options) => { focusPreventedScroll = options.preventScroll === true; };
     const promise = runInNewContext(boot, {
       document: {
         documentElement: { lang },
@@ -80,6 +81,9 @@ test("cockpit initialization uses the page language without resetting a saved ro
     await promise;
     assert.equal(captured, expected);
     assert.equal(focusPreventedScroll, true);
+    const contextMenu = new Event("contextmenu", { cancelable: true });
+    assert.equal(canvas.dispatchEvent(contextMenu), false, "the game canvas suppresses the long-press menu");
+    assert.equal(contextMenu.defaultPrevented, true);
   }
 });
 
