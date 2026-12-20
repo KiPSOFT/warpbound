@@ -323,10 +323,12 @@ export async function kragorCampaignAction(db, body, pilot, now, config, world) 
   const placeEn = regionEn ? `${nameEn} / ${regionEn}` : nameEn;
   const noticeTr = `🌌 [UNIVERSEA] ${placeTr}: Kragor üssü yok edildi.`;
   const noticeEn = `🌌 [UNIVERSEA] ${placeEn}: A Kragor base has been destroyed.`;
+  // Station armor is separate from ship combat. A mature base is a
+  // sustained or cooperative fight, including for fully upgraded ships.
   const writes = await db.batch([
     db.prepare(`INSERT INTO kragor_strikes (id, base_id, pilot_name, damage, ts_unix)
-      SELECT ?5, b.id, ?2, MIN(b.hp, 18 + MIN(5, MAX(0, COALESCE(
-        (SELECT weapon_level FROM pilots WHERE pilot_name = ?2),0)))*4), ?6
+      SELECT ?5, b.id, ?2, MIN(b.hp, (CASE WHEN b.active_unix IS NULL THEN 6 ELSE 3 END)
+        + MIN(5, MAX(0, COALESCE((SELECT weapon_level FROM pilots WHERE pilot_name = ?2), 0))) / 3), ?6
       FROM kragor_bases b WHERE b.id = ?1 AND b.destroyed_unix IS NULL AND b.hp > 0
       AND ${poseGuard("?3")}
       AND EXISTS (SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?2)

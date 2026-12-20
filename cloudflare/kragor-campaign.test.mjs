@@ -91,9 +91,9 @@ test("shared strikes require per-pilot detection and enforce ownership hysteresi
   const a = await seedPilot(db, "Ada", "a".repeat(64));
   const b = await seedPilot(db, "Bora", "b".repeat(64));
   const far = await seedPilot(db, "Cem", "c".repeat(64), 9000);
-  for (const n of [1,2]) await seedBase(db, n, { hp: 18, active: START - 1 });
-  await seedBase(db, 3, { hp: 36 });
-  await seedBase(db, 4, { hp: 18, ready: START + 3600 });
+  for (const n of [1,2]) await seedBase(db, n, { hp: 3, active: START - 1 });
+  await seedBase(db, 3, { hp: 6 });
+  await seedBase(db, 4, { hp: 6, ready: START + 3600 });
   const get = async (now, pilot) => system(await campaignSnapshot(db, now, cfg, BASE_WORLD, pilot));
   const action = (cmd, n, pilot, now) => kragorCampaignAction(db, { cmd, base_id: id(n) }, pilot, now, cfg, BASE_WORLD);
   const scan = (n,p,now) => action("scan_kragor_base", n, p, now);
@@ -116,7 +116,7 @@ test("shared strikes require per-pilot detection and enforce ownership hysteresi
   assert.equal((await get(START)).active_bases, 3);
   assert.equal((await get(START)).owner, "kragor");
   assert.equal((await hit(3, b, START)).ok, false);
-  assert.equal((await get(START)).bases.find(x => x.id === id(3)).hp, 18);
+  assert.equal((await get(START)).bases.find(x => x.id === id(3)).hp, 3);
   assert.equal((await hit(3, a, START + 1)).ok, true);
   const fallen = (await get(START + 1)).bases.find(x => x.id === id(3));
   assert.equal(fallen.contributors, 2);
@@ -134,12 +134,47 @@ test("shared strikes require per-pilot detection and enforce ownership hysteresi
   assert.equal((await get(START + 4)).changed_unix, START + 4);
 });
 
+test("fully upgraded Ufuk K-7 needs sustained fire against an operational base", async () => {
+  const { db } = fixture();
+  await ensureKragorCampaign(db);
+  const pilots = [];
+  for (const [i, name] of ["Solo", "Wing", "Wingmate"].entries()) {
+    const pilot = await seedPilot(db, name, String(i + 1).repeat(64));
+    await db.prepare("UPDATE pilots SET ship_id='kesif', weapon_level=5 WHERE pilot_name=?1").bind(name).run();
+    pilots.push(pilot);
+  }
+  await seedBase(db, 1, { active: START - 1 });
+  await seedBase(db, 2, { active: START - 1 });
+  await seedBase(db, 3, { ready: START + 3600 });
+  const action = (cmd, n, pilot, time) => kragorCampaignAction(db,
+    {cmd, base_id:id(n)}, pilot, time, cfg, BASE_WORLD);
+  const progress = async (n, time) => system(await campaignSnapshot(db, time, cfg, BASE_WORLD))
+    .bases.find(base => base.id === id(n));
+  for (const [n, attackers, hits, lethalAt] of [
+    [1, pilots.slice(0, 1), 30, START + 87],
+    [2, pilots.slice(1), 30, START + 42],
+    [3, pilots.slice(0, 1), 18, START + 141],
+  ]) {
+    const start = n === 3 ? START + 90 : START;
+    for (const pilot of attackers) assert.equal((await action("scan_kragor_base", n, pilot, start)).ok, true);
+    for (let i = 0; i < hits; i++) {
+      const time = start + 3 * Math.floor(i / attackers.length);
+      assert.equal((await action("strike_kragor_base", n, attackers[i % attackers.length], time)).ok, true);
+      if (i === 0) assert.equal((await progress(n, time)).hp, 120 - (n === 3 ? 7 : 4));
+      if (i === hits - 2) assert.ok((await progress(n, time)).hp > 0);
+    }
+    const fallen = await progress(n, lethalAt);
+    assert.equal(fallen.destroyed_unix, lethalAt);
+    assert.equal(fallen.contributors, attackers.length);
+  }
+});
+
 test("a killing strike publishes one bilingual Universea bulletin atomically", async () => {
   const { db, sql } = fixture();
   await ensureKragorCampaign(db);
   const a = await seedPilot(db, "Ada", "a".repeat(64));
   const b = await seedPilot(db, "Bora", "b".repeat(64));
-  await seedBase(db, 8, { hp:36, active:START-1 });
+  await seedBase(db, 8, { hp:6, active:START-1 });
   const action = (cmd, pilot, time) => kragorCampaignAction(db, {cmd,base_id:id(8)},pilot,time,cfg,BASE_WORLD);
   const news = () => sql.prepare("SELECT kind,text,text_en FROM global_notices").all();
   for (const pilot of [a,b]) assert.equal((await action("scan_kragor_base",pilot,START)).ok,true);
@@ -147,7 +182,7 @@ test("a killing strike publishes one bilingual Universea bulletin atomically", a
   assert.equal(news().length,0,"ordinary hit is not news");
   sql.exec(`CREATE TRIGGER fail_bulletin BEFORE INSERT ON global_notices BEGIN SELECT RAISE(ABORT,'notice failed'); END`);
   await assert.rejects(action("strike_kragor_base",b,START+3),/notice failed/);
-  assert.equal(sql.prepare("SELECT hp FROM kragor_bases WHERE id=?").get(id(8)).hp,18);
+  assert.equal(sql.prepare("SELECT hp FROM kragor_bases WHERE id=?").get(id(8)).hp,3);
   assert.equal(news().length,0);
   sql.exec("DROP TRIGGER fail_bulletin");
   const hits = await Promise.all([a,b].map(p=>action("strike_kragor_base",p,START+3)));
@@ -184,8 +219,8 @@ test("public Pano and the authenticated action entry point agree without leaking
   assert.equal((await pano()).bases[0].pos, undefined);
   assert.equal((await pano()).threshold, 2);
   assert.equal((await action("strike_kragor_base")).status, 200);
-  assert.equal((await pano()).bases[0].hp, 82);
-  await db.prepare("UPDATE kragor_bases SET hp=18 WHERE id=?1").bind(id(1)).run();
+  assert.equal((await pano()).bases[0].hp, 94);
+  await db.prepare("UPDATE kragor_bases SET hp=6 WHERE id=?1").bind(id(1)).run();
   await db.prepare("UPDATE kragor_strikes SET ts_unix=0 WHERE base_id=?1").bind(id(1)).run();
   const lastHit = await (await action("strike_kragor_base")).json();
   assert.equal(lastHit.ok,true);
