@@ -1696,6 +1696,10 @@ mod tests {
         sys.stations.truncate(1);
         sys.stations[0].pos = Vec3::new(0., 0., 1100.);
         sys.stations[0].radius = 260.;
+        let station_fixture = sys.stations.pop().unwrap();
+        let empty_approach = render(&preview, "station_empty");
+        preview.universe.systems[0].stations.push(station_fixture);
+        let mut seen = Vec::new();
         use StationKind::*;
         for (kind, name) in [
             (TradeHub, "station_hub"),
@@ -1706,7 +1710,20 @@ mod tests {
             (Shipyard, "station_shipyard"),
         ] {
             preview.universe.systems[0].stations[0].kind = kind;
-            render(&preview, name);
+            let pixels = render(&preview, name);
+            let changed = pixels
+                .chunks_exact(3)
+                .zip(empty_approach.chunks_exact(3))
+                .filter(|(a, b)| a.iter().zip(*b).any(|(x, y)| x.abs_diff(*y) > 10))
+                .count();
+            assert!(changed > 1200, "{name}: exterior covers only {changed} pixels");
+            assert!(!seen.contains(&pixels), "{name}: duplicate exterior render");
+            seen.push(pixels);
+            preview.pilot.pos = Vec3::new(540., 230., 140.);
+            preview.pilot.basis = Basis::from_forward(Vec3::new(0., 0., 1100.).sub(preview.pilot.pos));
+            render(&preview, &format!("{name}_angle"));
+            preview.pilot.pos = Vec3::ZERO;
+            preview.pilot.basis = Basis::identity();
         }
         preview.universe.systems[0].stations[0].kind = TradeHub;
         let station = render(&preview, "station_hub");
