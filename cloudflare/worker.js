@@ -26,7 +26,7 @@ import { relocateFrontierStations } from "./frontier-station-layout.js";
 import { ensurePilotEmailSchema, emailPreferences, handlePilotEmailLink, registerPilotEmail,
   runPilotEmailTick, setEmailPreferences, resendVerification } from "./pilot-email.js";
 
-const APP_VERSION = "0.2.1";
+const APP_VERSION = "0.2.2";
 const PRESENCE_TTL_SEC = 180;
 
 const CORS_HEADERS = {
