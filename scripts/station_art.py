@@ -120,11 +120,16 @@ def hub():
         at = t+pi/12
         box("Perimeter traffic light",(cos(at)*1.043,-.178,sin(at)*1.043),
             (.030,.020,.030),"nav" if i%3==0 else "warm",0)
-    for i in range(4):
-        t = i*pi/2 + pi/4
+    for i in range(8):
+        t = i*pi/4
         for y in [-.213,-.132]:
             beam("Load-bearing pressure spoke",(.27*cos(t),y,.27*sin(t)),
-                 (.807*cos(t),y,.807*sin(t)),.145,"bulkhead",.056)
+                 (.807*cos(t),y,.807*sin(t)),.096,"bulkhead",.046)
+        # Compact wheel-rim maintenance pods at the spoke junctions.
+        radial_box("Rim service enclosure",(1.025,-.155,0),(.159,.147,.182),
+                   t,"bulkhead",.019)
+        radial_box("Rim service armor",(1.035,-.071,0),(.136,.037,.171),
+                   t,"alloy",.008)
         for k,q in enumerate([.50,.66]):
             end=q+.12
             beam("Spoke service line",(q*cos(t),-.103,q*sin(t)),
@@ -132,96 +137,132 @@ def hub():
 
 
 def research():
-    dock(-.69,.47,.32)
-    cylinder("Ribbed research tunnel", (0,-.045,-.53),(0,-.045,.57),.232,"panel",12)
-    for z in [-.40,-.18,.09,.38]:
-        cylinder("Sealed laboratory collar",(0,-.045,z-.022),(0,-.045,z+.022),.251,"bulkhead",12)
-    for x in [-.16,.16]:
-        beam("Underdeck equipment rail",(x,-.22,-.46),(x,-.22,.57),.052,"alloy")
+    # Original orbital observatory: a deep dish, paired large solar wings,
+    # and a compact round laboratory between them.
+    dock(-.54,.39,.27)
+    cylinder("Vertical laboratory",(0,-.57,0),(0,.30,0),.324,"habitat",16)
+    for y in [-.44,-.20,.11]:
+        cylinder("Laboratory pressure seam",(0,y-.024,0),(0,y+.024,0),.354,"bulkhead",16)
     for s in [-1,1]:
-        beam("Array boom", (s*.23,.01,.18),(s*1.03,.01,.18),.048,"alloy")
-        solar(.015,s*.42,s*1.10,.20,.34)
-    cylinder("Laboratory spine", (0,.10,.18),(0,.10,.85),.23,"habitat",12)
-    # Nested segmented reflector profile and a feed mast, not a luminous disk.
-    for i in range(12):
-        a,b=i*pi/6,(i+1)*pi/6
-        p=(.34*cos(a),.53,.34*sin(a)+.24)
-        q=(.34*cos(b),.53,.34*sin(b)+.24)
-        surface = [p,q,(.112*cos(b),.34,.112*sin(b)+.24),
-                       (.112*cos(a),.34,.112*sin(a)+.24)]
+        beam("Solar wing thrust spar",(s*.21,-.07,0),(s*1.13,-.07,0),.055,"alloy")
+        solar(-.082,s*.45,s*1.15,0,1.16)
+        for z in [-.49,.49]:
+            beam("Array outer edge support",(s*.47,-.052,z),(s*1.15,-.052,z),.023,"bulkhead")
+    for i in range(20):
+        a,b=i*pi/10,(i+1)*pi/10
+        p=(.58*cos(a),.60,.58*sin(a))
+        q=(.58*cos(b),.60,.58*sin(b))
+        surface=[p,q,(.15*cos(b),.34,.15*sin(b)),(.15*cos(a),.34,.15*sin(a))]
         create("Survey reflector segment", surface + [(x,y-.018,z) for x,y,z in surface],
                [(0,1,2,3),(7,6,5,4),(1,0,4,5),(2,1,5,6),(3,2,6,7),(0,3,7,4)],
-               "panel", 0)
-        beam("Reflector edge",p,q,.026,"alloy")
-    cylinder("Reflector feed", (0,.27,.24),(0,.68,.24),.035,"copper")
-    box("Survey sensor", (0,.68,.24),(.104,.093,.094),"bulkhead",.016)
+               "panel" if i%4 else "alloy",0)
+        beam("Reflector structural edge",p,q,.019,"alloy")
+    cylinder("Reflector feed",(0,.29,0),(0,.90,0),.026,"copper")
+    box("Survey pickup",(0,.87,0),(.091,.116,.082),"bulkhead",.013)
+
+
+def radial_xy(x, y, z, theta):
+    """Rotate local X/Y/Z around the shared vertical axis."""
+    return (x*cos(theta)-z*sin(theta), y, x*sin(theta)+z*cos(theta))
+
+
+def radial_box(label, position, size, theta, tone, bevel=None):
+    obj=box(label,radial_xy(*position,theta),size,tone,bevel)
+    obj.rotation_euler.y=-theta
+    return obj
 
 
 def outpost():
-    dock(-.64,.44,.28)
-    cylinder("Outpost pressure tube",(0,-.04,-.46),(0,-.04,.59),.22,"panel",10)
-    for z in [-.34,-.06,.25,.51]:
-        cylinder("Field replacement brace",(0,-.04,z-.024),(0,-.04,z+.024),.249,"bulkhead",10)
-    box("Air intake service bank",(0,.16,.03),(.29,.094,.33),"alloy",.028)
-    cylinder("Habitation drum", (-.25,.04,.22),(-.62,.04,.22),.26,"habitat",10)
-    deck(.37,-.12,.11,.46,.31,.25,"bulkhead")
-    for q in [-.30,.18]:
-        beam("Outpost lower chassis",(-.58,-.22,q),(.61,-.22,q),.055,"bulkhead")
-    for x,y in [(-.35,.52),(.32,.31)]:
-        beam("Search-and-rescue antennas",(x,.08,.28),(x,y,.28),.029,"alloy")
-        box("Position light",(x,y,.28),(.032,.032,.032),"warm",0)
+    # Keep the original cross with its dark round observation dome.
+    dock(-.83,.39,.27)
+    cylinder("Octagonal core ring",(0,-.25,0),(0,.13,0),.465,"alloy",12)
+    cylinder("Window gasket",(0,.10,0),(0,.19,0),.375,"bulkhead",16)
+    # Stepped curved pressure glazing, with a broad base and compact crown.
+    for bottom,top,r0,r1 in [(.17,.29,.35,.30),(.29,.40,.30,.19),(.40,.44,.19,.058)]:
+        n=20
+        vertices=[(r*cos(i*2*pi/n),y,r*sin(i*2*pi/n))
+                  for y,r in [(bottom,r0),(top,r1)] for i in range(n)]
+        faces=[tuple(range(n)),tuple(reversed(range(n,2*n)))]
+        faces.extend((i,i+n,(i+1)%n+n,(i+1)%n) for i in range(n))
+        create("Observation dome glazing",vertices,faces,"window",0)
+    for i in range(4):
+        t=i*pi/2
+        radial_box("Four-way transfer arm",(.58,-.055,0),(.45,.20,.24),t,"bulkhead",.033)
+        radial_box("Terminal access module",(.835,-.04,0),(.27,.24,.28),t,"panel",.039)
+        for x in [.55,.70]:
+            radial_box("Air pressure frame",(x,-.055,0),(.035,.23,.28),t,"alloy",.007)
+        radial_box("Access status lamp",(.947,.020,0),(.026,.022,.075),t,"nav",0)
+    for x,z in [(-.23,.18),(.31,.16)]:
+        beam("Survey mast",(x,.18,z),(x,.63,z),.024,"alloy")
+        box("Mast warning light",(x,.63,z),(.026,.029,.026),"warm",0)
 
 
 def mining():
-    dock(-.71,.49,.31)
-    deck(0,.01,.09,1.02,.56,.36,"bulkhead")
-    for s in [-1,1]:
-        x=s*.62
-        beam("Ore conveyor support",(0,-.12,.25),(x,-.12,.25),.092,"bulkhead")
-        deck(x,-.10,.28,.70,.39,.29,"panel")
-        for z in [.06,.28,.50]:
-            box("Replaceable ore hopper", (x,.12,z),(.31,.24,.18),"copper",.039)
-            box("Warning strip", (x,.151,z-.092),(.21,.024,.010),"caution",0)
-    beam("High unloading boom",(0,.14,.43),(0,.70,.43),.082,"bulkhead")
-    beam("Bucket crane I-beam",(0,.70,.46),(0,.70,-.34),.072,"alloy")
-    beam("Crane diagonal",(0,.42,.43),(0,.70,-.02),.045,"copper")
-    beam("Handling cable",(0,.69,-.27),(0,.30,-.27),.017,"shadow")
+    # Three open radial conveyor gantries distinguish the mining station.
+    dock(-.50,.40,.28)
+    cylinder("Ore sorting hub",(0,-.30,0),(0,.24,0),.386,"bulkhead",12)
+    cylinder("Sorting vessel upper shield",(0,.23,0),(0,.31,0),.34,"panel",12)
+    for k in range(3):
+        t=k*2*pi/3
+        radial_box("Conveyor deck",(.66,-.05,0),(.76,.105,.27),t,"panel",.016)
+        radial_box("Raised ore loading terminal",(1.005,.34,0),(.247,.25,.29),t,"copper",.030)
+        for s in [-1,1]:
+            beam("Rising conveyor brace",radial_xy(.26,.035,s*.13,t),
+                 radial_xy(1.02,.40,s*.13,t),.058,"bulkhead")
+            beam("Conveyor overhead flange",radial_xy(.36,.20,s*.13,t),
+                 radial_xy(1.02,.49,s*.13,t),.046,"alloy")
+            beam("Hopper return support",radial_xy(.76,-.24,s*.135,t),
+                 radial_xy(1.02,.31,s*.135,t),.038,"copper")
+        for s in [-1,1]:
+            for lo,hi,ylo,yhi in [(.34,.97,.10,.10),(.33,.97,-.16,-.16),(.41,.68,-.15,.18),
+                                  (.68,.96,.18,-.16)]:
+                beam("Open conveyor truss",radial_xy(lo,ylo,s*.148,t),
+                     radial_xy(hi,yhi,s*.148,t),.039,"alloy" if ylo==yhi else "copper")
+        radial_box("Hopper warning ribbon",(1.029,.469,0),(.10,.014,.22),t,"caution",0)
+        radial_box("Ore transfer lamp",(1.13,.40,0),(.016,.026,.065),t,"nav",0)
+    beam("Crane mast",(0,.29,.19),(0,.78,.19),.049,"bulkhead")
+    beam("Crane articulated head",(0,.78,.19),(0,.70,-.26),.044,"copper")
 
 
 def refinery():
-    dock(-.73,.45,.31)
-    deck(0,-.02,.10,1.09,.52,.40,"bulkhead")
-    for s in [-1,1]:
-        x=s*.44
-        cylinder("Process vessel",(x,-.11,-.33),(x,-.11,.68),.195,"panel",10)
-        for z in [-.28,.08,.54]:
-            cylinder("Vessel weld collar",(x,-.11,z-.02),(x,-.11,z+.02),.207,"bulkhead",10)
-        cylinder("Thermal return line",(x,.14,-.26),(x,.14,.59),.036,"copper",8)
-        for z in [0,.40]:
-            beam("Fuel manifold",(s*.15,.12,z),(x,.12,z),.046,"copper")
-    for z in [-.17,.17,.52]:
-        cylinder("Heat-exchange stack",(0,.18,z),(0,.59,z),.095,"bulkhead",8)
-        box("Stack status lamp",(0,.57,z-.09),(.055,.042,.013),"warm",0)
+    # Six tall pressure towers arranged around the central refining drum.
+    dock(-.74,.41,.29)
+    cylinder("Refinery process drum",(0,-.33,0),(0,.48,0),.43,"habitat",16)
+    cylinder("Central roof collar",(0,.36,0),(0,.54,0),.34,"bulkhead",12)
+    for i in range(6):
+        a=i*pi/3
+        x,z=.56*cos(a),.56*sin(a)
+        ceiling=.78 if i%2 else .70
+        cylinder("Pressure tower",(x,-.30,z),(x,ceiling,z),.183,"panel",12)
+        for y in [-.26,-.025,.31,ceiling-.103]:
+            cylinder("Pressure-vessel seam",(x,y-.026,z),(x,y+.026,z),.197,"bulkhead",12)
+        cylinder("Insulated exchange stack",(x,ceiling-.035,z),(x,ceiling+.096,z),.102,"copper",10)
+        cylinder("Warm status cap",(x,ceiling+.092,z),(x,ceiling+.107,z),.060,"warm",10,0)
+        beam("Low fluid transfer manifold",(x*.60,-.12,z*.60),(x,-.12,z),.062,"copper")
 
 
 def shipyard():
-    dock(-.78,.43,.30)
-    box("Service airlock housing",(0,-.09,-.42),(.53,.28,.39),"panel",.047)
+    # Rectangular open slip under tall side walls; no roof across the span.
+    dock(-.80,.36,.25)
     for s in [-1,1]:
-        beam("Separated keel track",(s*.28,-.23,-.40),(s*.28,-.23,.77),.086,"bulkhead")
-    for z in [-.18,.46,.73]:
-        beam("Open slipway floor bridge",(-.60,-.22,z),(.60,-.22,z),.061,"panel")
-    for s in [-1,1]:
-        x=s*.62
-        deck(x,-.11,.26,.97,.27,.32,"bulkhead")
-        for z in [-.53,-.02,.54]:
-            beam("Slipway tower",(x,-.18,z),(x,.38,z),.063,"alloy")
-            beam("Maintenance bridge",(s*.25,.36,z),(x,.36,z),.054,"bulkhead")
-        for a,b in [(-.53,-.02),(-.02,.54)]:
-            beam("Open slip frame diagonal",(x,.32,a),(x,-.12,b),.042,"panel")
-        beam("Crane runway",(x,.38,-.53),(x,.38,.61),.060,"alloy")
-    beam("Travelling lift",( -.62,.39,.54),(.62,.39,.54),.073,"alloy")
-    box("Lift trolley",(.16,.35,.54),(.18,.122,.14),"copper",.013)
+        x=s*.412
+        box("Full-length shipyard side wall",(x,.25,0),(.098,.96,1.46),"alloy",.016)
+        box("Internal gantry rail",(s*.35,.48,-.01),(.098,.036,1.46),"bulkhead",.006)
+        for z in [-.58,-.29,0,.29,.58]:
+            box("Side wall pressure panel",(s*.468,.27,z),(.028,.72,.232),"panel",.010)
+            box("Side rail guide shoe",(s*.35,.44,z),(.112,.081,.083),"alloy",.011)
+            box("Long-slip stiffener",(s*.356,.29,z),(.059,.85,.044),"bulkhead",.008)
+        beam("Lower slip beam",(s*.36,-.23,-.70),(s*.36,-.23,.70),.078,"bulkhead")
+        for z in [-.58, .52]:
+            box("Clearance strip",(s*.354,.55,z),(.015,.088,.052),"caution",0)
+    for z in [-.54,-.27,0,.27,.54]:
+        beam("Open slipway floor bridge",(-.401,-.20,z),(.401,-.20,z),.055,"panel")
+    beam("Travelling overhead crane",(-.36,.53,.43),(.36,.53,.43),.046,"alloy")
+    box("Lift trolley",(.17,.49,.43),(.124,.092,.098),"copper",.010)
+    box("Tall aft slip bulkhead",(0,.31,.70),(.81,.80,.100),"bulkhead",.019)
+    box("Aft bulkhead counterweight",(0,.734,.70),(.79,.11,.141),"alloy",.021)
+    box("Aft transfer stripe",(0,.70,.64),(.62,.020,.018),"caution",0)
+    box("Berthing approach head",(0,-.08,-.68),(.49,.29,.22),"bulkhead",.031)
 
 
 def fit_radius(limit):
