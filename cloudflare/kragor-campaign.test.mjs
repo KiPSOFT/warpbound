@@ -95,7 +95,7 @@ test("shared strikes require per-pilot detection and enforce ownership hysteresi
   await seedBase(db, 3, { hp: 36 });
   await seedBase(db, 4, { hp: 18, ready: START + 3600 });
   const get = async (now, pilot) => system(await campaignSnapshot(db, now, cfg, BASE_WORLD, pilot));
-  const action = (cmd, n, pilot, now) => kragorCampaignAction(db, { cmd, base_id: id(n) }, pilot, now, cfg);
+  const action = (cmd, n, pilot, now) => kragorCampaignAction(db, { cmd, base_id: id(n) }, pilot, now, cfg, BASE_WORLD);
   const scan = (n,p,now) => action("scan_kragor_base", n, p, now);
   const hit = (n,p,now) => action("strike_kragor_base", n, p, now);
 
@@ -134,6 +134,32 @@ test("shared strikes require per-pilot detection and enforce ownership hysteresi
   assert.equal((await get(START + 4)).changed_unix, START + 4);
 });
 
+test("a killing strike publishes one bilingual Universea bulletin atomically", async () => {
+  const { db, sql } = fixture();
+  await ensureKragorCampaign(db);
+  const a = await seedPilot(db, "Ada", "a".repeat(64));
+  const b = await seedPilot(db, "Bora", "b".repeat(64));
+  await seedBase(db, 8, { hp:36, active:START-1 });
+  const action = (cmd, pilot, time) => kragorCampaignAction(db, {cmd,base_id:id(8)},pilot,time,cfg,BASE_WORLD);
+  const news = () => sql.prepare("SELECT kind,text,text_en FROM global_notices").all();
+  for (const pilot of [a,b]) assert.equal((await action("scan_kragor_base",pilot,START)).ok,true);
+  assert.equal((await action("strike_kragor_base",a,START)).ok,true);
+  assert.equal(news().length,0,"ordinary hit is not news");
+  sql.exec(`CREATE TRIGGER fail_bulletin BEFORE INSERT ON global_notices BEGIN SELECT RAISE(ABORT,'notice failed'); END`);
+  await assert.rejects(action("strike_kragor_base",b,START+3),/notice failed/);
+  assert.equal(sql.prepare("SELECT hp FROM kragor_bases WHERE id=?").get(id(8)).hp,18);
+  assert.equal(news().length,0);
+  sql.exec("DROP TRIGGER fail_bulletin");
+  const hits = await Promise.all([a,b].map(p=>action("strike_kragor_base",p,START+3)));
+  assert.equal(hits.filter(r=>r.ok).length,1);
+  assert.equal((await action("strike_kragor_base",b,START+6)).ok,false);
+  assert.equal(news().length,1,"concurrent and replayed hits cannot duplicate the bulletin");
+  assert.equal(news()[0].kind,"universea_news");
+  assert.match(news()[0].text,/UNIVERSEA.*Sınır Sistemi.*Kragor üssü yok edildi/);
+  assert.match(news()[0].text_en,/UNIVERSEA.*Kragor base has been destroyed/);
+  assert.doesNotMatch(news()[0].text,/Ada|Bora|kb_/);
+});
+
 test("public Pano and the authenticated action entry point agree without leaking coordinates", async () => {
   const { db } = fixture();
   await ensureKragorCampaign(db);
@@ -159,6 +185,13 @@ test("public Pano and the authenticated action entry point agree without leaking
   assert.equal((await pano()).threshold, 2);
   assert.equal((await action("strike_kragor_base")).status, 200);
   assert.equal((await pano()).bases[0].hp, 82);
+  await db.prepare("UPDATE kragor_bases SET hp=18 WHERE id=?1").bind(id(1)).run();
+  await db.prepare("UPDATE kragor_strikes SET ts_unix=0 WHERE base_id=?1").bind(id(1)).run();
+  const lastHit = await (await action("strike_kragor_base")).json();
+  assert.equal(lastHit.ok,true);
+  assert.equal(lastHit.sync.global_notices.filter(n=>n.kind==="universea_news").length,1);
+  const publicEntry = await (await worker.fetch(new Request("https://fixture.test/api/pano"), env, {})).json();
+  assert.equal(publicEntry.announcements.filter(n=>n.kind==="universea_news").length,1);
 });
 
 test("the real strategic director starts only the selected eligible system; invalid output or no model never falls back", async () => {

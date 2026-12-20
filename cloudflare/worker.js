@@ -898,7 +898,7 @@ function enrichGalaxyChat(rows, dynWorld) {
   });
 }
 
-async function buildSyncPayload(db, p, forcePose = false) {
+async function buildSyncPayload(db, p, forcePose = false, world = null) {
   const now = nowUnix();
   const caps = shipCaps(p);
   const cargo = parseJsonSafe(p.cargo_json, []);
@@ -927,7 +927,7 @@ async function buildSyncPayload(db, p, forcePose = false) {
     db.prepare("SELECT id, from_pilot as 'from', to_pilot as 'to', text, ts_unix as ts FROM direct_messages WHERE from_pilot = ?1 OR to_pilot = ?1 ORDER BY id DESC LIMIT 50").bind(p.pilot_name).all(),
     db.prepare("SELECT discovery_id as id, name, kind, first_discoverer FROM shared_discoveries").all(),
     db.prepare("SELECT lane_id as id, discovered, discovered_by FROM warp_lanes").all(),
-    loadDynamicUniverse(db, BASE_WORLD),
+    world || loadDynamicUniverse(db, BASE_WORLD),
     getUniverseaConfig(db),
     db.prepare(`SELECT p.pilot_name, p.ship_id, p.system_id, p.last_seen_unix, ${rankColumns} FROM pilots p ORDER BY p.credits DESC LIMIT 15`).all().catch(() => ({ results: [] })),
     db.prepare("SELECT id, title, summary, created_unix FROM universea_proposals WHERE kind = 'new_system' AND status = 'pending' ORDER BY created_unix DESC LIMIT 5").all().catch(() => ({ results: [] })),
@@ -1683,9 +1683,10 @@ export default {
         return jsonResp({...result,sync:await buildSyncPayload(db,p)});
       }
       if (cmd === "scan_kragor_base" || cmd === "strike_kragor_base") {
-        const result = await kragorCampaignAction(db, body, p, now, configForCampaign(db));
+        const world = await loadDynamicUniverse(db, BASE_WORLD);
+        const result = await kragorCampaignAction(db, body, p, now, configForCampaign(db), world);
         if (!result.ok) return jsonResp({ ok: false, error: result.error, error_en: result.error_en }, result.status);
-        return jsonResp({ ok: true, message: result.message, message_en: result.message_en, sync: await buildSyncPayload(db, p) });
+        return jsonResp({ ok: true, message: result.message, message_en: result.message_en, sync: await buildSyncPayload(db, p, false, world) });
       }
       const caps = shipCaps(p);
       const dynWorld = await loadDynamicUniverse(db, BASE_WORLD);

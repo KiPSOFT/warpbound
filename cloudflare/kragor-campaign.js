@@ -285,7 +285,7 @@ export async function campaignSnapshot(db, now, config, world, pilot = null) {
 // Geometry is checked against the authenticated pilot's stored pose. The client
 // never gets to submit positions or damage, and discovery belongs to each pilot.
 const failure = (error, error_en, status = 400) => ({ ok: false, error, error_en, status });
-export async function kragorCampaignAction(db, body, pilot, now, config) {
+export async function kragorCampaignAction(db, body, pilot, now, config, world) {
   if (pilot.system_id === safeSystem || pilot.docked_station_id || pilot.autopilot_json) {
     return failure("Önce hedef yıldız sistemine uçun ve manuel uçuşa geçin.", "Fly to the target star system and switch to manual flight.");
   }
@@ -313,6 +313,16 @@ export async function kragorCampaignAction(db, body, pilot, now, config) {
   }
   if (!(distance <= STRIKE_RANGE)) return failure("Ateş menziline girmek için Kragor üssüne yaklaşın.", "Approach the Kragor base to reach firing range.");
   const strike = crypto.randomUUID();
+  const star = normalizedSystem(world, base.system_id);
+  const anchor = (world.allBodies || world.BODIES)[base.anchor_id];
+  const nameTr = star?.name || base.system_id;
+  const nameEn = star?.name_en || nameTr;
+  const regionTr = anchor?.name || null;
+  const regionEn = anchor?.name_en || regionTr;
+  const placeTr = regionTr ? `${nameTr} / ${regionTr}` : nameTr;
+  const placeEn = regionEn ? `${nameEn} / ${regionEn}` : nameEn;
+  const noticeTr = `🌌 [UNIVERSEA] ${placeTr}: Kragor üssü yok edildi.`;
+  const noticeEn = `🌌 [UNIVERSEA] ${placeEn}: A Kragor base has been destroyed.`;
   const writes = await db.batch([
     db.prepare(`INSERT INTO kragor_strikes (id, base_id, pilot_name, damage, ts_unix)
       SELECT ?5, b.id, ?2, MIN(b.hp, 18 + MIN(5, MAX(0, COALESCE(
@@ -325,14 +335,22 @@ export async function kragorCampaignAction(db, body, pilot, now, config) {
     db.prepare(`UPDATE kragor_bases SET
       hp = hp - (SELECT damage FROM kragor_strikes WHERE id = ?1),
       destroyed_unix = CASE WHEN hp <= (SELECT damage FROM kragor_strikes WHERE id = ?1) THEN ?3 ELSE NULL END
-      WHERE id = ?2 AND EXISTS (SELECT 1 FROM kragor_strikes WHERE id = ?1)`).bind(strike, id, now),
+      WHERE id = ?2 AND destroyed_unix IS NULL AND hp > 0
+      AND EXISTS (SELECT 1 FROM kragor_strikes WHERE id = ?1)`).bind(strike, id, now),
+    // Publish only for the atomic update which actually took the last HP.
+    // A retried or concurrent strike cannot re-announce a destroyed base.
+    db.prepare(`INSERT INTO global_notices (kind, text, text_en, ts_unix)
+      SELECT 'universea_news', ?1, ?2, ?3 WHERE changes() = 1 AND EXISTS (
+        SELECT 1 FROM kragor_bases WHERE id = ?4 AND hp = 0 AND destroyed_unix = ?3
+      )`).bind(noticeTr, noticeEn, now, id),
     ...updateControl(db, now, config.threshold, pilot.system_id),
   ]);
   if (!writes[0]?.meta?.changes) return failure("Önce hedefi tarayın; atışlar arasında üç saniye bekleyin.", "Scan the target first; wait three seconds between strikes.", 409);
+  const destroyed = writes[2]?.meta?.changes === 1;
   const remaining = await db.prepare("SELECT hp FROM kragor_bases WHERE id = ?1").bind(id).first();
   return {
     ok: true,
-    message: remaining.hp === 0 ? "Ortak saldırı Kragor üssünü yok etti." : `Kragor üssü vuruldu · ${remaining.hp}/${HULL} gövde`,
-    message_en: remaining.hp === 0 ? "The joint assault destroyed the Kragor base." : `Kragor base hit · ${remaining.hp}/${HULL} hull`,
+    message: destroyed ? "Kragor üssü yok edildi." : `Kragor üssü vuruldu · ${remaining.hp}/${HULL} gövde`,
+    message_en: destroyed ? "Kragor base destroyed." : `Kragor base hit · ${remaining.hp}/${HULL} hull`,
   };
 }
