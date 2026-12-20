@@ -81,27 +81,54 @@ def solar(y, start, end, z, depth):
         beam("Cell bus", (x-span*.10,y+.043,z), (x+span*.10,y+.043,z), .009, "alloy")
 
 
+def annular_segment(label, start, end, profile, tone, steps):
+    # Closed chamfered ring segment. The profile uses (radius, height);
+    # the seam between sectors is real geometry rather than paint.
+    vertices = []
+    for i in range(steps + 1):
+        angle = start + (end - start) * i / steps
+        vertices.extend((r*cos(angle), y, r*sin(angle)) for r, y in profile)
+    n = len(profile)
+    faces = [tuple(reversed(range(n))), tuple(range(steps*n, (steps+1)*n))]
+    for i in range(steps):
+        for j in range(n):
+            k = (j + 1) % n
+            faces.append((i*n+j, i*n+k, (i+1)*n+k, (i+1)*n+j))
+    create(label, vertices, faces, tone, 0)
+
+
 def hub():
-    dock()
-    deck(0,-.055,.05,1.27,.79,.46)
-    for side in [-1,1]:
-        cylinder("Transfer throat", (side*.16,.02,.14), (side*.85,.02,.14), .116, "bulkhead", 8)
-        deck(side*.68,-.035,.11,.77,.34,.32,"habitat")
-        for z in [-.23,.12,.44]:
-            box("Freight bay seal", (side*.68,-.04,z), (.38,.37,.050), "bulkhead", .014)
-        box("Traffic guidance", (side*.67,.15,-.28), (.19,.016,.041), "caution", 0)
-    box("Raised loading spine", (0,.204,-.24), (.61,.074,.42), "panel", .022)
-    for s in [-1,1]:
-        for z in [-.39,-.23,-.06]:
-            beam("Cargo sill stiffener",(s*.17,.265,z),(s*.38,.16,z),.045,"bulkhead")
-        for j in range(6):
-            box("Freight machinery ventilation", (s*.818,.077,.27+j*.033),
-                (.035,.118,.013), "bulkhead", 0)
-        beam("Underslung freight rail",(s*.43,-.246,-.47),(s*.43,-.246,.60),.069,"bulkhead")
-    box("Traffic control bridge", (0,.31,.25), (.49,.22,.46), "bulkhead", .048)
-    box("Dark control glazing", (0,.35,.012), (.39,.081,.035), "window", .010)
-    beam("Signal mast", (.17,.41,.25), (.17,.60,.25), .034, "bulkhead")
-    box("Restricted airspace beacon", (.17,.60,.25), (.025,.026,.025), "warm", 0)
+    # Signature trade-hub wheel: the outer ring and four spokes are retained,
+    # with a dark pressure spine and thin running lights in place of neon rims.
+    dock(-.57,.49,.30)
+    cylinder("Central cargo transfer drum",(0,-.35,0),(0,.29,0),.355,"habitat",16)
+    cylinder("Lower gravity bearing",(0,-.40,0),(0,-.29,0),.240,"bulkhead",12)
+    cylinder("Upper transport collar",(0,.24,0),(0,.38,0),.253,"panel",16)
+    box("Raised port access spine",(0,-.065,-.32),(.49,.30,.36),"bulkhead",.051)
+    box("Traffic control bridge",(0,.355,-.06),(.39,.16,.31),"alloy",.035)
+    box("Traffic control glazing",(0,.38,-.223),(.29,.055,.026),"window",.009)
+    beam("Port comms mast",(.11,.40,-.02),(.11,.54,-.02),.024,"alloy")
+    box("High clearance light",(.11,.54,-.02),(.026,.024,.025),"warm",0)
+    profile = [(.739,-.233),(.770,-.276),(.997,-.276),(1.039,-.228),
+               (1.039,-.133),(1.003,-.095),(.776,-.095),(.739,-.131)]
+    for i in range(12):
+        t = 2*pi*i/12
+        annular_segment("Welded pressure-ring section",t+.010,t+pi/6-.010,
+                        profile,"habitat" if i%3==1 else "alloy", 4)
+        annular_segment("Raised perimeter service plate",t+.051,t+pi/6-.051,
+                        [(.848,-.096),(.978,-.096),(.978,-.076),(.848,-.076)],"panel",3)
+        at = t+pi/12
+        box("Perimeter traffic light",(cos(at)*1.043,-.178,sin(at)*1.043),
+            (.030,.020,.030),"nav" if i%3==0 else "warm",0)
+    for i in range(4):
+        t = i*pi/2 + pi/4
+        for y in [-.213,-.132]:
+            beam("Load-bearing pressure spoke",(.27*cos(t),y,.27*sin(t)),
+                 (.807*cos(t),y,.807*sin(t)),.145,"bulkhead",.056)
+        for k,q in enumerate([.50,.66]):
+            end=q+.12
+            beam("Spoke service line",(q*cos(t),-.103,q*sin(t)),
+                 (end*cos(t),-.103,end*sin(t)),.034,"copper" if k==0 else "alloy")
 
 
 def research():
