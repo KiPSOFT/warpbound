@@ -1,4 +1,7 @@
 export const RAID_RANGE = 1800;
+export const HAIL_RANGE = 3600;
+export const CONVOY_HITS = 3;
+export const CONVOY_SHOT_COOLDOWN = 2;
 export const WANTED_SECONDS = 20 * 60;
 export const RAID_MAX_TONS = 5;
 
@@ -12,6 +15,12 @@ export const PIRACY_SCHEMA = [
     pilot_name TEXT NOT NULL,
     wanted_until INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS convoy_encounters (
+    raid_key TEXT NOT NULL, pilot_name TEXT NOT NULL, expires_unix INTEGER NOT NULL,
+    shots INTEGER NOT NULL DEFAULT 0, last_shot INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (raid_key, pilot_name)
+  )`,
+  "CREATE INDEX IF NOT EXISTS idx_convoy_encounters_pilot ON convoy_encounters(pilot_name, expires_unix)",
   "CREATE INDEX IF NOT EXISTS idx_convoy_raids_pilot_seq ON convoy_raids(pilot_name, seq DESC)",
 ];
 
@@ -26,32 +35,40 @@ function distanceToLeg(point, from, to) {
   return Math.hypot(...point.map((v, i) => v - from[i] - delta[i] * scale));
 }
 
+const hash = text => [...text].reduce((h, ch) => (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0, 17);
+
+// Dispatch temperament is stable and server-owned: retrying the radio call
+// or switching pilots does not reroll a refusal.
+export const refusesDemand = raidKey => hash(raidKey) % 100 < 45;
+
 function patrol(convoy, world, now) {
   const system = convoy.system_id;
   const stations = Object.values(world.allStations).filter(s => s.system_id === system);
   const ports = stations.filter(s => !s.under_construction).sort((a, b) => a.id.localeCompare(b.id));
   if (!ports.length) return null;
-  const nearbyBodies = Object.values(world.allBodies).filter(b => b.system_id === system);
   const obstacles = [
-    ...stations.map(s => ({ pos: s.pos, radius: (s.dock_r || 620) + RAID_RANGE + 600 })),
-    ...nearbyBodies.map(b => ({ pos: b.pos, radius: (b.radius || 0) + 500 })),
+    ...stations.map(s => ({ pos: s.pos, radius: (s.dock_r || 620) + RAID_RANGE + 650 })),
+    ...Object.values(world.allBodies).filter(b => b.system_id === system)
+      .map(b => ({ pos: b.pos, radius: (b.radius || 0) + 550 })),
   ];
-  const seed = [...convoy.id].reduce((h, ch) => (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0, 17);
-  const anchor = ports[seed % ports.length];
-  const speed = speeds[convoy.ship_id] || speeds.yuk_gemisi;
-  for (let index = 0; index < 8; index++) {
-    const theta = ((seed % 8) + index) * Math.PI / 4;
-    const offset = (length, y, angle) => [anchor.pos[0] + Math.cos(angle) * length,
-      anchor.pos[1] + y, anchor.pos[2] + Math.sin(angle) * length];
-    const a = offset(4600, 900, theta);
-    const b = offset(7800, 1100, theta + 0.55);
-    if (obstacles.some(o => o.pos?.length === 3 && distanceToLeg(o.pos, a, b) < o.radius)) continue;
-    const leg = Math.hypot(...a.map((v, i) => v - b[i])) / speed;
-    const phase = (now + seed % 60) % (2 * leg);
-    const [from, to, fraction] = phase < leg
-      ? [a, b, phase / leg] : [b, a, (phase - leg) / leg];
-    return { pos: from.map((v, i) => v + (to[i] - v) * fraction),
-      origin_pos: from, target_pos: to, target_station_id: anchor.id };
+  const seed = hash(convoy.id);
+  const speed = (speeds[convoy.ship_id] || speeds.yuk_gemisi) * 0.72;
+  const tau = 2 * Math.PI;
+  for (let index = 0; index < 12; index++) {
+    const anchor = ports[(seed + index) % ports.length];
+    const radius = [5200, 7000, 8800][index % 3];
+    const center = [anchor.pos[0], anchor.pos[1] + [850, -1100, 1750, -1950][Math.floor(index / 3)], anchor.pos[2]];
+    const point = theta => [center[0] + radius * Math.cos(theta), center[1], center[2] + radius * Math.sin(theta)];
+    // Validate the complete flight corridor, not just the current position.
+    const steps = 36;
+    if (Array.from({length:steps}, (_,i) => [point(i*tau/steps), point((i+1)*tau/steps)])
+        .some(([a,b]) => obstacles.some(o => o.pos?.length === 3 && distanceToLeg(o.pos,a,b) < o.radius))) continue;
+    const angular_speed = speed / radius;
+    const phase = (now % (tau / angular_speed)) * angular_speed + (seed % 360) * Math.PI / 180;
+    const pos = point(phase);
+    return { pos, origin_pos: point(phase - 0.02), target_pos: point(phase + 0.02), target_station_id: anchor.id,
+      route_port_name: anchor.name, route_port_name_en: anchor.name_en || anchor.name,
+      orbit: { center, radius, phase, angular_speed } };
   }
   return null;
 }
@@ -70,16 +87,16 @@ export function piracyConvoys(configured, world, now) {
       expires_unix: (Math.floor(now / 3600) + 1) * 3600,
     });
   }
-  return convoys.map(c => {
-    if (c.system_id === "merkez") return c;
+  return convoys.flatMap(c => {
     const motion = patrol(c, world, now);
-    if (!motion) return c;
+    if (!motion) return [];
+    if (c.system_id === "merkez") return [{ ...c, ...motion }];
     // Identity is stable within this dispatch; one pilot can seize its cargo.
     return { ...c, ...motion, raid_key: `${c.id}:${c.expires_unix}` };
   });
 }
 
-export function eligibleRaid(convoys, raidKey, pilot, now) {
+export function eligibleRaid(convoys, raidKey, pilot, now, range = RAID_RANGE) {
   if (!pilot.system_id || pilot.system_id === "merkez" || pilot.docked_station_id || pilot.autopilot_json) {
     return { error: "Korsanlık yalnızca güvenli bölge dışında, serbest uçuşta yapılabilir.",
       error_en: "Piracy is available only in free flight outside the safe system." };
@@ -91,9 +108,9 @@ export function eligibleRaid(convoys, raidKey, pilot, now) {
   const convoy = convoys.find(c => c.system_id === pilot.system_id && c.raid_key && c.raid_key === raidKey);
   const pos = [pilot.pos_x, pilot.pos_y, pilot.pos_z];
   if (!convoy || !pos.every(Number.isFinite)
-      || Math.hypot(...convoy.pos.map((v, i) => v - pos[i])) > RAID_RANGE) {
-    return { error: "Konvoy artık bu sistemde değil veya 1,8 km baskın menzili dışında.",
-      error_en: "The convoy has left the system or is outside the 1.8 km raid range." };
+      || Math.hypot(...convoy.pos.map((v, i) => v - pos[i])) > range) {
+    return { error: range === HAIL_RANGE ? "Konvoy artık bu sistemde değil veya 3,6 km telsiz menzili dışında." : "Konvoy artık bu sistemde değil veya 1,8 km baskın menzili dışında.",
+      error_en: range === HAIL_RANGE ? "The convoy has left the system or is outside the 3.6 km radio range." : "The convoy has left the system or is outside the 1.8 km raid range." };
   }
   return { convoy };
 }

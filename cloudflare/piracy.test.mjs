@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "./worker.js";
-import { RAID_RANGE, WANTED_SECONDS } from "./piracy.js";
+import { RAID_RANGE, HAIL_RANGE, WANTED_SECONDS, piracyConvoys, refusesDemand } from "./piracy.js";
+
+import { BASE_WORLD } from "./world-data.js";
 
 test("NPC raid is consensual, local, atomic, persistent and restricted to NPC convoys", async () => {
   const sql = new DatabaseSync(":memory:");
@@ -39,6 +41,8 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
   };
   const savedClock = Date.now;
   let seconds = 1_828_001_000;
+  const fallbackKey = () => `uni_npc_kusak_patrol:${(Math.floor(seconds / 3600) + 1) * 3600}`;
+  while (refusesDemand(fallbackKey())) seconds += 3600;
   Date.now = () => seconds * 1000;
   try {
     const [one,two] = ["a".repeat(64), "b".repeat(64)];
@@ -64,12 +68,12 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
     assert.equal((await raid("guest")).status, 401);
     pose(one, "merkez", convoy.pos);
     assert.match((await raid(one)).error_en, /outside the safe system/);
-    pose(one, "kusak", [convoy.pos[0] + RAID_RANGE + 1, ...convoy.pos.slice(1)]);
-    assert.match((await raid(one)).error_en, /outside the 1.8 km raid range/);
+    pose(one, "kusak", [convoy.pos[0] + HAIL_RANGE + 1, ...convoy.pos.slice(1)]);
+    assert.match((await raid(one)).error_en, /outside the 3.6 km radio range/);
     pose(one, "kusak", convoy.pos);
-    pose(two, "kusak", convoy.pos);
+    pose(two, "kusak", [convoy.pos[0] + 2500, ...convoy.pos.slice(1)]);
     assert.match((await raid(one, {confirm:false})).error_en, /Confirm/);
-    assert.match((await raid(one, {raid_key:"PilotTwo"})).error_en, /outside the 1.8 km raid range/);
+    assert.match((await raid(one, {raid_key:"PilotTwo"})).error_en, /outside the 3.6 km radio range/);
     sql.prepare("UPDATE pilots SET cargo_json=? WHERE token=?").run('[{"id":"gida","amount":12}]', one);
     assert.match((await raid(one)).error_en, /cargo hold/);
     sql.prepare("UPDATE pilots SET cargo_json='[]' WHERE token=?").run(one);
@@ -104,8 +108,70 @@ test("NPC raid is consensual, local, atomic, persistent and restricted to NPC co
     pose(winner, "merkez", nearSafePort);
     assert.equal((await dock(winner)).ok, true, "wanted status expires even with no pilot Online");
     assert.deepEqual(JSON.parse(pilot(winner).cargo_json), [{id:"metal",amount:5}]);
+
+    // Second dispatch: refusal persists, shooting before a warning is rejected,
+    // and two pilots trying the final hit never duplicate the cargo.
+    seconds += 3600;
+    while (!refusesDemand(fallbackKey()) || seconds % 3600 > 3580) seconds += 3600 - (seconds % 3600);
+    const currentConvoy = async () => {
+      const data = await post(one, "sync", {initial:true});
+      return data.npc_convoys.find(c => c.raid_key);
+    };
+    const approachBoth = async (offset = 0) => {
+      pose(one,"kusak",[0,0,0]);
+      const contact = await currentConvoy();
+      for (const token of [one,two]) pose(token,"kusak",[contact.pos[0]+offset,...contact.pos.slice(1)]);
+      return contact;
+    };
+    const refused = await approachBoth(2400);
+    const fire = token => raid(token,{cmd:"fire_convoy",raid_key:refused.raid_key});
+    const warn = token => raid(token,{raid_key:refused.raid_key});
+    const testCargo = token => pilot(token).cargo_json;
+    const beforeCargo = [testCargo(one),testCargo(two)];
+    assert.match((await fire(one)).error_en,/outside the 1.8 km/);
+    await approachBoth();
+    assert.match((await fire(one)).error_en,/Hail the convoy first/);
+    await approachBoth(2400);
+    const warning = await warn(one);
+    assert.match(warning.message_en,/refused/);
+    assert.equal(warning.sync.npc_convoys.find(c=>c.id===refused.id).hits_remaining,3);
+    assert.equal((await post(two,"sync",{initial:true})).npc_convoys.find(c=>c.id===refused.id).refused,undefined);
+    assert.match((await warn(two)).message_en,/refused/);
+    assert.deepEqual([testCargo(one),testCargo(two)],beforeCargo);
+    await approachBoth();
+    assert.match((await fire(one)).message_en,/2 hits remaining/);
+    assert.match((await fire(one)).error_en,/recharging/);
+    assert.match((await warn(one)).message_en,/refused/);
+    assert.match((await fire(two)).message_en,/2 hits remaining/);
+    seconds += 2;
+    await approachBoth();
+    for (const token of [one,two]) assert.match((await fire(token)).message_en,/1 hits remaining/);
+    seconds += 2;
+    await approachBoth();
+    const last = await Promise.all([fire(one),fire(two)]);
+    assert.deepEqual(last.map(r=>r.status).sort(),[200,409]);
+    const completion = last.find(r=>r.ok);
+    assert.match(completion.message_en,/disabled/);
+    assert.equal(completion.sync.npc_convoys.find(c=>c.id===refused.id).disabled,true);
+    assert.equal(completion.sync.piracy.wanted_seconds,WANTED_SECONDS);
+    assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM convoy_raids WHERE raid_key=?").get(refused.raid_key).n,1);
   } finally {
     Date.now = savedClock;
     sql.close();
+  }
+});
+
+test("a server dispatch follows a stable forward-only level route across its orbit seam", () => {
+  const world = { allSystems:BASE_WORLD.SYSTEMS, allStations:BASE_WORLD.STATIONS, allBodies:BASE_WORLD.BODIES };
+  const start = 1_828_001_000;
+  const samples = Array.from({length:180}, (_,i) => piracyConvoys([],world,start+i)[0]);
+  const speed = 215*0.72;
+  assert.ok(samples.every(s=>s?.orbit && s.target_station_id===samples[0].target_station_id));
+  assert.ok(samples.every(s=>s.pos[1]===samples[0].pos[1]));
+  for (let i=1;i<samples.length-1;i++) {
+    const a = samples[i].pos.map((v,j)=>v-samples[i-1].pos[j]);
+    const b = samples[i+1].pos.map((v,j)=>v-samples[i].pos[j]);
+    assert.ok(Math.abs(Math.hypot(...a)-speed)<0.1);
+    assert.ok(a.reduce((sum,v,j)=>sum+v*b[j],0)>0,"never turns back");
   }
 });

@@ -2,7 +2,7 @@
 // Zero external dependencies. 100% API-compatible with web/app.js.
 import { COMMODITIES, STATIONS, SYSTEMS, BODIES, BASE_WORLD } from "./world-data.js";
 import { PIRACY_SCHEMA, RAID_RANGE, RAID_MAX_TONS, WANTED_SECONDS,
-  deniesSafeDock, eligibleRaid, piracyConvoys } from "./piracy.js";
+  deniesSafeDock, eligibleRaid, piracyConvoys, refusesDemand, HAIL_RANGE, CONVOY_HITS, CONVOY_SHOT_COOLDOWN } from "./piracy.js";
 import {
   getUniverseaConfig,
   loadDynamicUniverse,
@@ -476,25 +476,70 @@ async function contributeToStation(db, env, ctx, p, delivery, dynWorld, now) {
 }
 
 async function raidNpcConvoy(db, p, body, world, cargo, capacity, now) {
-  if (body.confirm !== true || typeof body.raid_key !== "string" || body.raid_key.length > 116) {
+  const fire = body.cmd === "fire_convoy";
+  if ((!fire && body.confirm !== true) || typeof body.raid_key !== "string" || body.raid_key.length > 116) {
     return jsonResp({ ok: false, error: "Konvoy baskınını onaylayın.", error_en: "Confirm the convoy raid." }, 400);
   }
   const cfg = await getUniverseaConfig(db);
-  const { convoy, ...failure } = eligibleRaid(piracyConvoys(cfg.npc_convoys, world, now), body.raid_key, p, now);
+  const { convoy, ...failure } = eligibleRaid(piracyConvoys(cfg.npc_convoys, world, now), body.raid_key, p, now,
+    fire ? RAID_RANGE : HAIL_RANGE);
   if (!convoy) return jsonResp({ok:false, ...failure}, 400);
+  const cargoTaken = () => jsonResp({ok:false, error:"Konvoy daha önce basılmış.", error_en:"This convoy was already raided."}, 409);
+  if (await db.prepare("SELECT 1 FROM convoy_raids WHERE raid_key=?1").bind(convoy.raid_key).first()) return cargoTaken();
   const commodity = Object.hasOwn(COMMODITIES, convoy.commodity) ? COMMODITIES[convoy.commodity] : null;
   const tons = Math.floor(Math.min(Number(convoy.amount) || 0, RAID_MAX_TONS, capacity - cargoUsed(cargo)));
   if (!commodity || tons <= 0) {
     return jsonResp({ ok: false, error: "Baskın için boş ambar gerekli.",
       error_en: "The raid requires space in your cargo hold." }, 400);
   }
+  const pilotGuard = `EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?2 AND token=?3 AND system_id=?4
+    AND docked_station_id IS NULL AND autopilot_json IS NULL AND pos_x=?5 AND pos_y=?6 AND pos_z=?7)`;
+  const guardArgs = [convoy.raid_key, p.pilot_name, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z];
+  const respond = async (message, message_en) => {
+    const current = await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE pilot_name = ?1`).bind(p.pilot_name).first();
+    return jsonResp({ok:true, message, message_en, sync: await buildSyncPayload(db, current, false)});
+  };
+  if (!fire && refusesDemand(convoy.raid_key)) {
+    await db.batch([
+      db.prepare("DELETE FROM convoy_encounters WHERE pilot_name=?1 AND expires_unix<=?2").bind(p.pilot_name,now),
+      db.prepare(`INSERT INTO convoy_encounters(raid_key,pilot_name,expires_unix) SELECT ?1,?2,?8
+        WHERE ${pilotGuard} AND NOT EXISTS (SELECT 1 FROM convoy_raids WHERE raid_key=?1)
+        ON CONFLICT(raid_key,pilot_name) DO NOTHING`).bind(...guardArgs,convoy.expires_unix),
+    ]);
+    if (!await db.prepare("SELECT 1 FROM convoy_encounters WHERE raid_key=?1 AND pilot_name=?2")
+      .bind(convoy.raid_key,p.pilot_name).first()) return conflictResponse();
+    return respond("Konvoy kargo talebini reddetti. 1,8 km içinde ateş edebilirsin.",
+      "The convoy refused your demand. You can fire within 1.8 km.");
+  }
+  if (fire) {
+    const fight = await db.prepare("SELECT shots,last_shot FROM convoy_encounters WHERE raid_key=?1 AND pilot_name=?2 AND expires_unix>?3")
+      .bind(convoy.raid_key,p.pilot_name,now).first();
+    if (!fight) return jsonResp({ok:false,error:"Önce konvoyu uyar; yalnızca reddederse ateş edebilirsin.",
+      error_en:"Hail the convoy first. You can fire only if it refuses."},409);
+    if (fight.last_shot > now - CONVOY_SHOT_COOLDOWN) return jsonResp({ok:false,error:"Fazer yeniden doluyor.",
+      error_en:"Phaser recharging."},409);
+    if (fight.shots < CONVOY_HITS - 1) {
+      const result = await db.prepare(`UPDATE convoy_encounters SET shots=shots+1,last_shot=?8
+        WHERE raid_key=?1 AND pilot_name=?2 AND shots=?9 AND last_shot<=?10 AND ${pilotGuard}
+        AND NOT EXISTS (SELECT 1 FROM convoy_raids WHERE raid_key=?1)`)
+        .bind(...guardArgs,now,fight.shots,now-CONVOY_SHOT_COOLDOWN).run();
+      if (!result.meta.changes) return conflictResponse();
+      return respond(`Konvoy isabet aldı · ${CONVOY_HITS - fight.shots - 1} isabet kaldı.`,
+        `Convoy hit · ${CONVOY_HITS - fight.shots - 1} hits remaining.`);
+    }
+  }
 
-  // One dispatch can be robbed once globally. A stale action cannot override
-  // the awarded cargo; full pilot saves also check the raid ledger version.
-  const attemptId = randomHex(16);
+  // One dispatch can be robbed once globally, whether it yields immediately
+  // or is disabled. Keep the final shot and cargo credit in the same batch.
+  const attemptId = (fire ? "force_" : "") + randomHex(16);
   const wantedUntil = now + WANTED_SECONDS;
-  const message = `Konvoy kargoyu bıraktı: +${tons} t ${commodity.name}. Merkez limanlarında 20 dakika aranıyorsunuz.`;
+  const message = `${fire ? "Konvoy etkisiz hale getirildi" : "Konvoy kargoyu bıraktı"}: +${tons} t ${commodity.name}. Merkez limanlarında 20 dakika aranıyorsunuz.`;
   const nextCargo = JSON.stringify(addCargo(cargo, convoy.commodity, tons));
+  const finalShot = fire ? `AND EXISTS (SELECT 1 FROM convoy_encounters WHERE raid_key=?1 AND pilot_name=?3
+    AND shots=?15 AND last_shot<=?16 AND expires_unix>?17)` : "";
+  const raidArgs = [convoy.raid_key, attemptId, p.pilot_name, wantedUntil, p.token, p.system_id,
+    p.pos_x, p.pos_y, p.pos_z, p.cargo_json, p.delivery_seq, p.piracy_seq, p.ship_id, p.cargo_level || 0];
+  if (fire) raidArgs.push(CONVOY_HITS-1,now-CONVOY_SHOT_COOLDOWN,now);
   const results = await db.batch([
     db.prepare(`INSERT INTO convoy_raids (raid_key, attempt_id, pilot_name, wanted_until)
       SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (
@@ -504,33 +549,32 @@ async function raidNpcConvoy(db, p, body, world, cargo, capacity, now) {
           AND ship_id = ?13 AND cargo_level = ?14
           AND COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?3), 0) = ?11
           AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?3), 0) = ?12
-      ) ON CONFLICT (raid_key) DO NOTHING`)
-      .bind(convoy.raid_key, attemptId, p.pilot_name, wantedUntil, p.token, p.system_id,
-        p.pos_x, p.pos_y, p.pos_z, p.cargo_json, p.delivery_seq, p.piracy_seq, p.ship_id, p.cargo_level || 0),
+      ) ${finalShot} ON CONFLICT (raid_key) DO NOTHING`).bind(...raidArgs),
     db.prepare(`UPDATE pilots SET cargo_json = ?1, last_notice = ?2, last_seen_unix = MAX(last_seen_unix, ?3)
       WHERE pilot_name = ?4 AND EXISTS (
         SELECT 1 FROM convoy_raids WHERE raid_key = ?5 AND attempt_id = ?6 AND pilot_name = ?4
       )`).bind(nextCargo, message, now, p.pilot_name, convoy.raid_key, attemptId),
   ]);
   if (results[0].meta.changes !== 1) {
-    if (await db.prepare("SELECT 1 AS raided FROM convoy_raids WHERE raid_key = ?1").bind(convoy.raid_key).first()) {
-      return jsonResp({ok:false, error:"Konvoy daha önce basılmış.", error_en:"This convoy was already raided."}, 409);
-    }
+    if (await db.prepare("SELECT 1 FROM convoy_raids WHERE raid_key=?1").bind(convoy.raid_key).first()) return cargoTaken();
     return conflictResponse();
   }
-  const current = await db.prepare(`${PILOT_WITH_DELIVERY_SEQ} WHERE pilot_name = ?1`).bind(p.pilot_name).first();
-  const response = await buildSyncPayload(db, current, false);
-  return jsonResp({ok:true, message, message_en:`The convoy surrendered: +${tons} t of cargo. Merkez ports will refuse landing for 20 minutes.`, sync:response});
+  return respond(message, `${fire ? "Convoy disabled" : "The convoy surrendered"}: +${tons} t of cargo. Merkez ports will refuse landing for 20 minutes.`);
 }
 
-async function convoyContacts(db, cfg, world, now, systemId) {
+async function convoyContacts(db, cfg, world, now, systemId, pilotName = null) {
   const convoys = piracyConvoys(cfg.npc_convoys, world, now).filter(c => c.system_id === systemId);
   const keys = convoys.map(c => c.raid_key).filter(Boolean);
   if (!keys.length) return convoys;
-  const rows = await db.prepare(`SELECT raid_key FROM convoy_raids WHERE raid_key IN (${keys.map((_, index) => "?" + (index + 1)).join(",")})`)
+  const rows = await db.prepare(`SELECT raid_key, attempt_id FROM convoy_raids WHERE raid_key IN (${keys.map((_, index) => "?" + (index + 1)).join(",")})`)
     .bind(...keys).all();
-  const raided = new Set((rows.results || []).map(row => row.raid_key));
-  return convoys.map(c => ({...c, raided: raided.has(c.raid_key)}));
+  const fought = pilotName ? await db.prepare(`SELECT raid_key,shots FROM convoy_encounters
+    WHERE pilot_name=?1 AND expires_unix>?2`).bind(pilotName,now).all() : {results:[]};
+  const encounters = new Map((fought.results || []).map(row => [row.raid_key,row.shots]));
+  const raided = new Map((rows.results || []).map(row => [row.raid_key,row.attempt_id]));
+  return convoys.map(c => ({...c, raided: raided.has(c.raid_key),
+    disabled: raided.get(c.raid_key)?.startsWith("force_") || false,
+    ...(encounters.has(c.raid_key) && !raided.has(c.raid_key) ? { refused:true, hits_remaining:CONVOY_HITS-encounters.get(c.raid_key) } : {})}));
 }
 
 async function ensureSeedData(db) {
@@ -1081,9 +1125,9 @@ async function buildSyncPayload(db, p, forcePose = false, world = null) {
     kragor_zones: uniCfg.kragor_zones || [],
     kragor_drops: (Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [])
       .filter(d => d.until > now).map(d => ({...d, ttl: d.until - now})),
-    npc_convoys: await convoyContacts(db, uniCfg, dynWorld, now, p.system_id),
+    npc_convoys: await convoyContacts(db, uniCfg, dynWorld, now, p.system_id, p.pilot_name),
     piracy: { wanted_seconds: Math.max(0, (Number(p.wanted_until) || 0) - now),
-      raid_range: RAID_RANGE, max_tons: RAID_MAX_TONS },
+      raid_range: RAID_RANGE, hail_range: HAIL_RANGE, max_tons: RAID_MAX_TONS },
     economy_multipliers: {
       price: uniCfg.price_multiplier || 1.0,
       reward: uniCfg.reward_multiplier || 1.0,
@@ -1699,7 +1743,7 @@ export default {
       let msg = "";
       let emergencyShortfall = 0;
 
-      if (cmd === "raid_convoy") {
+      if (cmd === "raid_convoy" || cmd === "fire_convoy") {
         return raidNpcConvoy(db, p, body, dynWorld, cargo, caps.cargoCap, now);
       } else if (cmd === "dock") {
         // Use client's latest flight position if within reasonable sync drift (prevents 1.5s sync lag rejecting valid dock!)

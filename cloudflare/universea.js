@@ -2059,7 +2059,10 @@ Kurallar:
     }
   }
 
-  let nextConvoys = [];
+  // Do not replace a dispatch (or reset its piracy state) on each tactical
+  // tick. Let existing convoys finish their published hour-long circuit.
+  const nextConvoys = cfg.npc_convoys.filter(c => Number(c.expires_unix) > now).slice(0,6);
+  const hasDispatch = id => nextConvoys.some(convoy => convoy.id === id);
   const validShips = new Set(["yuk_gemisi", "madenci", "kesif", "mekik"]);
   const validComms = new Set(["cevher", "metal", "gida", "teknoloji", "yakit_hucresi", "tibbi"]);
   if (ai.ok && Array.isArray(ai.data?.npc_convoys)) {
@@ -2067,10 +2070,12 @@ Kurallar:
       const c = ai.data.npc_convoys[i];
       const sid = String(c?.system_id || "");
       if (!sid || !world.allSystems[sid]) continue;
+      const dispatchId = `uni_npc_${sid}_${i + 1}`;
+      if (hasDispatch(dispatchId)) continue;
       const shipId = validShips.has(String(c?.ship_id || "")) ? String(c.ship_id) : "yuk_gemisi";
       const comm = validComms.has(String(c?.commodity || "")) ? String(c.commodity) : "yakit_hucresi";
       nextConvoys.push({
-        id: `uni_npc_${sid}_${i + 1}`,
+        id: dispatchId,
         name: String(c?.name || "Universea Ticaret Konvoyu").slice(0, 48),
         ship_id: shipId,
         system_id: sid,

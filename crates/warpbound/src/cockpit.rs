@@ -3,6 +3,7 @@ mod approach;
 mod controls;
 mod deck;
 mod quick_chat;
+mod convoy;
 mod effects;
 mod mobile;
 mod network;
@@ -93,6 +94,7 @@ struct Interface {
     flight_ui_regions: [Option<Rect>; 3],
     touch_fwd: f64,
     next_base_shot: f64,
+    next_convoy_shot: f64,
     touch_strafe: f64,
     touch_roll: f64,
     touch_boost: bool,
@@ -257,7 +259,7 @@ impl Cockpit {
         self.menu() || response.consumed || self.ui.mouse_blocked || touches_hud
     }
     pub fn repeat_fire(&mut self, s: &mut Simulation) {
-        if !self.ui.try_fire_base(s) {
+        if !self.ui.try_fire_convoy(s) && !self.ui.try_fire_base(s) {
             let _ = s.fire_weapon();
         }
     }
@@ -335,6 +337,7 @@ impl Cockpit {
             KeyR if shift => "toggle_auto_lock",
             KeyR => "cycle_raider_target",
             KeyX => "fire_weapon",
+            KeyH => "hail_convoy",
             _ => return,
         };
         ui.command(s, json!({"cmd":cmd}));
@@ -475,6 +478,7 @@ impl Interface {
             flight_ui_regions: [None; 3],
             touch_fwd: 0.,
             next_base_shot: 0.,
+            next_convoy_shot: 0.,
             touch_strafe: 0.,
             touch_roll: 0.,
             touch_boost: false,
@@ -507,7 +511,11 @@ impl Interface {
     }
 
     fn command(&mut self, s: &mut Simulation, cmd: Value) {
-        if cmd["cmd"] == "fire_weapon" && self.try_fire_base(s) {
+        if cmd["cmd"] == "hail_convoy" {
+            self.hail_convoy(s);
+            return;
+        }
+        if cmd["cmd"] == "fire_weapon" && (self.try_fire_convoy(s) || self.try_fire_base(s)) {
             return;
         }
         let close_nav = matches!(
@@ -1587,7 +1595,8 @@ impl Interface {
                             && pilot.flight_status()
                                 != yorunge_core::flight::FlightStatus::WarpTransit
                         {
-                            if let Some(cmd) = effects::target_controls(ui, s, en) {
+                            if let Some(cmd) = convoy::controls(ui, s, &self.net, en)
+                                .or_else(|| effects::target_controls(ui, s, en)) {
                                 command = Some(json!({"cmd":cmd}));
                             }
                         }

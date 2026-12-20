@@ -438,6 +438,9 @@ impl Network {
             || !self.queue.is_empty()
     }
     pub(super) fn queue_base_shot(&mut self, s: &Simulation, id: &str) -> bool {
+        self.queue_flight_action(s, json!({"cmd":"strike_kragor_base","base_id":id}))
+    }
+    pub(super) fn queue_flight_action(&mut self, s: &Simulation, action: Value) -> bool {
         if !self.online() || self.session_replaced || !self.queue.is_empty()
             || self.pending.as_ref().is_some_and(|(path, _)| *path != "sync")
         {
@@ -449,7 +452,7 @@ impl Network {
         self.queue.push_back(("sync", json!({
             "pos":[p.pos.x,p.pos.y,p.pos.z], "fuel":p.fuel, "hull":p.hull,
         })));
-        self.queue.push_back(("action", json!({"cmd":"strike_kragor_base","base_id":id})));
+        self.queue.push_back(("action", action));
         true
     }
 
@@ -1088,4 +1091,40 @@ fn regular_cockpit_fire_queues_a_single_authoritative_base_strike() {
     sim.pilot.basis.yaw(std::f64::consts::PI);
     ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
     assert!(ui.net.queue.is_empty(), "cannot hit a base behind the player");
+}
+
+#[test]
+fn cockpit_hail_and_followup_fire_use_the_same_authoritative_contact() {
+    let mut sim = Simulation::new();
+    sim.pilot.system_id = "sinir".into();
+    sim.pilot.docked_station_id = None;
+    sim.pilot.pos = yorunge_core::math::Vec3::ZERO;
+    let system = sim.universe.systems.iter_mut().find(|s| s.id == "sinir").unwrap();
+    system.bodies.clear();
+    system.stations.truncate(1);
+    let at = sim.pilot.basis.forward.scale(1000.);
+    let point = [at.x, at.y, at.z];
+    let mut row = json!({
+        "id":"uni_npc_sinir_fixture","system_id":"sinir","raid_key":"fixture",
+        "pos":point,"origin_pos":point,"target_pos":point,
+    });
+    sim.handle_command_json(&json!({"cmd":"sync_from_server","npc_convoys":[row.clone()]}).to_string());
+    let mut ui = Interface::new(&Context::default());
+    ui.net.backup = Some(Box::new(Simulation::new()));
+    ui.net.data = json!({"piracy":{"raid_range":1800,"hail_range":3600},"npc_convoys":[row.clone()]});
+    ui.command(&mut sim, json!({"cmd":"hail_convoy"}));
+    assert_eq!(ui.net.queue.pop_front().unwrap().0, "sync");
+    assert_eq!(ui.net.queue.pop_front().unwrap(), ("action",json!({"cmd":"raid_convoy","raid_key":"fixture","confirm":true})));
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty(), "a convoy must first refuse");
+    sim.pilot.weapon_cd = 0.;
+    row["refused"] = json!(true);
+    ui.net.data["npc_convoys"] = json!([row]);
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert_eq!(ui.net.queue.pop_front().unwrap().0, "sync");
+    assert_eq!(ui.net.queue.pop_front().unwrap(), ("action",json!({"cmd":"fire_convoy","raid_key":"fixture"})));
+    assert_eq!(sim.pilot.player_beam_target, Some(at));
+    sim.pilot.weapon_cd = 0.;
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty(), "cannot rapid-fire a convoy");
 }

@@ -1,22 +1,15 @@
 use super::*;
 
-pub(super) fn contacts(
-    ui: &mut Ui,
-    s: &Simulation,
-    net: &network::Network,
-    en: bool,
-) -> Option<Value> {
+pub(super) fn contacts(ui: &mut Ui, s: &Simulation, net: &network::Network, en: bool) {
     let status = &net.data["piracy"];
     if !net.online() || !status.is_object() {
-        return None;
+        return;
     }
     let seconds = status["wanted_seconds"].as_u64().unwrap_or(0);
     if s.pilot.system_id == "merkez" && seconds == 0 {
-        return None;
+        return;
     }
-    let range = status["raid_range"].as_f64().unwrap_or(1800.);
     let max_tons = status["max_tons"].as_u64().unwrap_or(5);
-    let mut command = None;
     services::card(ui, |ui| {
         services::title(ui, tr(en, "NPC KONVOYLARI", "NPC CONVOYS"));
         if seconds > 0 {
@@ -56,88 +49,47 @@ pub(super) fn contacts(
                 continue;
             }
             nearby = true;
-            let taken = convoy["raided"] == true;
-            let can_raid = !taken
-                && seconds == 0
-                && dist <= range
-                && s.pilot.docked_station_id.is_none()
-                && s.pilot.autopilot.is_none()
-                && s.pilot.cargo_free() > 0;
             let label = if en {
                 convoy["name_en"].as_str().unwrap_or(&npc.name)
             } else {
                 &npc.name
             };
-            let confirm_id = ui.make_persistent_id(("raid-confirm", key));
+            let port = convoy[if en {
+                "route_port_name_en"
+            } else {
+                "route_port_name"
+            }]
+            .as_str()
+            .unwrap_or("");
+            let tons = max_tons
+                .min(u64::from(npc.amount))
+                .min(u64::from(s.pilot.cargo_free()));
             ui.push_id(key, |ui| {
-                let confirm = ui
-                    .data(|data| data.get_temp::<bool>(confirm_id))
-                    .unwrap_or(false);
-                services::row(
-                    ui,
-                    166.,
-                    |ui| {
-                        ui.strong(label);
-                        let tons = max_tons
-                            .min(u64::from(npc.amount))
-                            .min(u64::from(s.pilot.cargo_free()));
-                        ui.label(format!(
-                            "{:.1} km · {} {} t",
-                            dist / 1000.,
-                            tr(en, "Ele geçirilebilir:", "Seizable:"),
-                            tons
-                        ));
-                        if taken {
-                            ui.label(tr(
-                                en,
-                                "Başka bir baskında kargosunu bıraktı.",
-                                "Already surrendered cargo in another raid.",
-                            ));
-                        }
-                    },
-                    |ui| {
-                        if confirm && can_raid {
-                            if panel_button(
-                                ui,
-                                tr(en, "Baskını Onayla", "Confirm Raid"),
-                                "",
-                                GOLD,
-                                160.,
-                                !net.busy(),
-                            )
-                            .clicked()
-                            {
-                                command = Some(
-                                    json!({"cmd":"raid_convoy","raid_key":key,"confirm":true}),
-                                );
-                                ui.data_mut(|data| data.remove::<bool>(confirm_id));
-                            }
-                        } else if panel_button(
-                            ui,
-                            tr(en, "Kargo Talep Et", "Demand Cargo"),
-                            "",
-                            GOLD,
-                            160.,
-                            can_raid,
-                        )
-                        .clicked()
-                        {
-                            ui.data_mut(|data| data.insert_temp(confirm_id, true));
-                        }
-                    },
-                );
-                if confirm && can_raid {
+                ui.strong(label);
+                ui.label(format!(
+                    "{dist:.1} km · {}: {port}",
+                    tr(en, "Koridor", "Corridor"),
+                    dist = dist / 1000.
+                ));
+                if convoy["raided"] == true {
                     ui.label(tr(
                         en,
-                        "Bu bir korsanlık eylemi. Merkez limanları 20 dakika yanaşmanı reddeder.",
-                        "This is an act of piracy. Merkez ports will deny docking for 20 minutes.",
+                        "Başka bir baskında kargosunu bıraktı.",
+                        "Already surrendered cargo in another raid.",
                     ));
-                    if ui.small_button(tr(en, "Vazgeç", "Cancel")).clicked() {
-                        ui.data_mut(|data| data.remove::<bool>(confirm_id));
-                    }
-                } else if confirm {
-                    ui.data_mut(|data| data.remove::<bool>(confirm_id));
+                } else if convoy["refused"] == true {
+                    ui.label(tr(
+                        en,
+                        "Kargo talebini reddetti.",
+                        "Refused your cargo demand.",
+                    ));
+                } else {
+                    ui.label(format!(
+                        "{} {tons} t",
+                        tr(en, "Ele geçirilebilir:", "Seizable:")
+                    ));
                 }
+                ui.add_space(4.);
             });
         }
         if !nearby {
@@ -148,10 +100,9 @@ pub(super) fn contacts(
             ));
         }
         ui.label(tr(en,
-            "Baskın için serbest uçuşta 1,8 km yaklaş ve ambarında yer aç. Oyuncu gemileri hedef alınamaz.",
-            "In free flight, approach within 1.8 km and leave room in your cargo hold. Player ships cannot be targeted."));
+            "Kokpitten 3,6 km içinde H ile uyar. Reddederse 1,8 km içinde nişan al ve X ile ateş et. Oyuncu gemileri hedef alınamaz.",
+            "Hail from the cockpit with H within 3.6 km. If refused, aim and fire with X within 1.8 km. Player ships cannot be targeted."));
     });
-    command
 }
 
 #[cfg(test)]

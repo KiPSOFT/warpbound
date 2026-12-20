@@ -133,6 +133,39 @@ pub struct Mission {
 }
 
 #[derive(Clone, Debug)]
+pub struct ConvoyOrbit {
+    pub center: Vec3,
+    pub radius: f64,
+    pub phase: f64,
+    pub angular_speed: f64,
+    pub correction: f64,
+}
+impl ConvoyOrbit {
+    fn point(&self, angle: f64) -> Vec3 {
+        self.center.add(Vec3::new(angle.cos() * self.radius, 0., angle.sin() * self.radius))
+    }
+    pub fn pose(&self) -> (Vec3, Vec3, Vec3) {
+        (self.point(self.phase), self.point(self.phase - 0.02), self.point(self.phase + 0.02))
+    }
+    pub fn reconcile(&mut self, previous: &Self) {
+        let tau = std::f64::consts::TAU;
+        let offset = (self.phase - previous.phase + tau / 2.).rem_euclid(tau) - tau / 2.;
+        if self.center.dist(previous.center) < 0.1 && (self.radius - previous.radius).abs() < 0.1
+            && offset.abs() * self.radius < 1000.
+        {
+            self.phase = previous.phase;
+            self.correction = offset;
+        }
+    }
+    fn advance(&mut self, dt: f64) {
+        // Catch up gradually without ever reversing velocity.
+        let fix = self.correction.clamp(-self.angular_speed * 0.45, self.angular_speed * 0.45) * dt.min(1.);
+        self.correction -= fix;
+        self.phase = (self.phase + self.angular_speed * dt + fix).rem_euclid(std::f64::consts::TAU);
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct NpcShip {
     pub id: String,
     pub name: String,
@@ -146,6 +179,7 @@ pub struct NpcShip {
     pub commodity: Commodity,
     pub amount: u32,
     pub speed: f64,
+    pub orbit: Option<ConvoyOrbit>,
     pub hail_tr: String,
     pub hail_en: String,
 }
@@ -424,6 +458,11 @@ impl EconomyState {
         // 3. Move NPC freighters and deliver cargo when they arrive
         let mut delivered_indices = Vec::new();
         for (idx, npc) in self.npcs.iter_mut().enumerate() {
+            if let Some(orbit) = &mut npc.orbit {
+                orbit.advance(dt);
+                (npc.pos, npc.origin_pos, npc.target_pos) = orbit.pose();
+                continue;
+            }
             let delta = npc.target_pos.sub(npc.pos);
             let dist = delta.len();
             if dist <= 340.0 {
@@ -554,6 +593,7 @@ impl EconomyState {
                         commodity: m.commodity,
                         amount: partial_amt,
                         speed: 240.0,
+                        orbit: None,
                         hail_tr: "Lonca teslimatına gidiyoruz kaptan, iyi uçuşlar!".into(),
                         hail_en: "Heading out on a guild delivery captain, fly safe!".into(),
                     });
@@ -608,6 +648,7 @@ impl EconomyState {
                 commodity: t.3,
                 amount: 14,
                 speed: t.4,
+                orbit: None,
                 hail_tr: match i % 3 {
                     0 => "İkmal konvoyundan selam kaptan, rotamız açık!".into(),
                     1 => "Asteroit kuşağında cevher damarları bereketli, dikkatli uç.".into(),
@@ -620,5 +661,22 @@ impl EconomyState {
                 },
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod convoy_tests {
+    use super::*;
+    #[test]
+    fn correcting_a_delayed_convoy_snapshot_does_not_turn_it_around() {
+        let orbit = ConvoyOrbit {center:Vec3::ZERO,radius:5200.,phase:0.01,angular_speed:0.03,correction:0.};
+        let mut next = ConvoyOrbit {phase:std::f64::consts::TAU - 0.01,..orbit.clone()};
+        next.reconcile(&orbit);
+        let before = next.pose().0;
+        assert_eq!(before.z,orbit.pose().0.z);
+        next.advance(0.1);
+        let after = next.pose().0;
+        assert!(after.z > before.z);
+        assert_eq!(after.y,before.y);
     }
 }

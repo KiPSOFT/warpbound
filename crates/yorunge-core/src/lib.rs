@@ -530,6 +530,13 @@ impl Simulation {
         }
     }
 
+    pub fn can_aim_at_convoy(&self, pos: Vec3) -> bool {
+        let pilot = &self.pilot;
+        pos.sub(pilot.pos).norm().dot(pilot.basis.forward) >= 0.985
+            && self.universe.system(&pilot.system_id)
+                .is_some_and(|system| segment_blocked(system, pilot.pos, pos).is_none())
+    }
+
     pub fn aimed_kragor_base(&self) -> Option<&KragorBaseVisual> {
         let pilot = &self.pilot;
         if pilot.docked_station_id.is_some() || pilot.autopilot.is_some() {
@@ -2271,18 +2278,18 @@ impl Simulation {
 
         if let Some(nc_arr) = data.get("npc_convoys").and_then(|v| v.as_arr()) {
             {
-                let prev_npcs: std::collections::HashMap<String, (Vec3, Vec3, Vec3)> = self
+                let prev_npcs: std::collections::HashMap<String, (Vec3, Vec3, Vec3, Option<economy::ConvoyOrbit>)> = self
                     .economy
                     .npcs
                     .iter()
-                    .map(|n| (n.id.clone(), (n.pos, n.origin_pos, n.target_pos)))
+                    .map(|n| (n.id.clone(), (n.pos, n.origin_pos, n.target_pos, n.orbit.clone())))
                     .collect();
                 // Keep non-Universea NPCs in other systems, refresh Universea convoys cleanly without teleporting!
                 self.economy.npcs.retain(|n| !n.id.starts_with("uni_npc_"));
                 for (i, c) in nc_arr.iter().enumerate() {
                     let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     let sid = c.get("system_id").and_then(|v| v.as_str()).unwrap_or("");
-                    if cid.is_empty() || sid.is_empty() {
+                    if cid.is_empty() || sid.is_empty() || c.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
                         continue;
                     }
                     let Some(sys) = self.universe.system(sid) else {
@@ -2314,14 +2321,30 @@ impl Simulation {
                     };
                     let target_st_id = c.get("target_station_id").and_then(|v| v.as_str())
                         .map(str::to_owned).unwrap_or(target_st_id);
-                    let (pos, origin_pos, target_pos) = if let (Some(p), Some(o), Some(t)) =
+                    let orbit = (|| {
+                        let route = c.get("orbit")?;
+                        let center = route.get("center")?.as_arr()?;
+                        let center = Vec3::new(center.first()?.as_f64()?, center.get(1)?.as_f64()?, center.get(2)?.as_f64()?);
+                        let radius = route.get("radius")?.as_f64()?;
+                        let phase = route.get("phase")?.as_f64()?;
+                        let angular_speed = route.get("angular_speed")?.as_f64()?;
+                        if !(radius > 0. && angular_speed > 0.) { return None; }
+                        let mut orbit = economy::ConvoyOrbit {center,radius,phase,angular_speed,correction:0.};
+                        if let Some((_, _, _, Some(previous))) = prev_npcs.get(cid) {
+                            orbit.reconcile(previous);
+                        }
+                        Some(orbit)
+                    })();
+                    let (pos, origin_pos, target_pos) = if let Some(orbit) = &orbit {
+                        orbit.pose()
+                    } else if let (Some(p), Some(o), Some(t)) =
                         (vector("pos"), vector("origin_pos"), vector("target_pos"))
                     {
                         // Actionable convoys follow the server path so raid distance
                         // matches the vessel the pilot actually sees.
                         (p, o, t)
-                    } else if let Some(&(p, o, t)) = prev_npcs.get(cid) {
-                        (p, o, t)
+                    } else if let Some((p, o, t, _)) = prev_npcs.get(cid) {
+                        (*p, *o, *t)
                     } else {
                         let frac = 0.25 + ((i % 3) as f64) * 0.25;
                         (def_origin.add(def_target.sub(def_origin).scale(frac)), def_origin, def_target)
@@ -2347,6 +2370,7 @@ impl Simulation {
                         commodity: comm,
                         amount,
                         speed,
+                        orbit,
                         hail_tr: hail_tr.to_string(),
                         hail_en: hail_en.to_string(),
                     });

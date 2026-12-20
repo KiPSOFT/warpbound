@@ -193,7 +193,10 @@ impl Interface {
                 }) {
                     continue;
                 }
-                let ncol = Color32::from_rgb(245, 198, 96);
+                let refused = self.net.data["npc_convoys"].as_array().is_some_and(|rows|
+                    rows.iter().any(|row| row["id"].as_str() == Some(npc.id.as_str())
+                        && row["refused"] == true && row["raided"] != true));
+                let ncol = if refused { RED } else { Color32::from_rgb(245, 198, 96) };
                 let sz = 8.5;
                 line(p, at + vec2(-sz, -sz), at + vec2(-sz + 4.5, -sz), 1.4, ncol);
                 line(p, at + vec2(-sz, -sz), at + vec2(-sz, -sz + 4.5), 1.4, ncol);
