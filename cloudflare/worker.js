@@ -1,5 +1,6 @@
 // WARPBOUND — Cloudflare Worker + D1 (SQLite) + Static Assets Backend
 // Zero external dependencies. 100% API-compatible with web/app.js.
+import { recordPilotPresence, PILOT_ONLINE_SECONDS, GUEST_ONLINE_SECONDS } from "./pilot-presence.js";
 import { convoyHealth, weaponDamage } from "./combat-balance.js";
 import { COMMODITIES, STATIONS, SYSTEMS, BODIES, BASE_WORLD } from "./world-data.js";
 import { PIRACY_SCHEMA, RAID_RANGE, RAID_MAX_TONS, WANTED_SECONDS,
@@ -28,7 +29,7 @@ import { ensurePilotEmailSchema, emailPreferences, handlePilotEmailLink, registe
   runPilotEmailTick, setEmailPreferences, resendVerification } from "./pilot-email.js";
 
 const APP_VERSION = "0.2.2";
-const PRESENCE_TTL_SEC = 180;
+const PRESENCE_TTL_SEC = GUEST_ONLINE_SECONDS;
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -1171,8 +1172,13 @@ async function buildSyncPayload(db, p, forcePose = false, world = null) {
 export default {
   async scheduled(event, env, ctx) {
     try {
-      await ensureSeedData(env.DB);
       const now = nowUnix();
+      try {
+        await recordPilotPresence(env.DB, now);
+      } catch {
+        console.error("Pilot presence sample failed");
+      }
+      await ensureSeedData(env.DB);
       const emailTick = runPilotEmailTick(env.DB,env,now).catch(() => console.error("Pilot mail tick failed"));
       if (ctx?.waitUntil) ctx.waitUntil(emailTick);
       else await emailTick;
@@ -1237,7 +1243,7 @@ export default {
         loadDynamicUniverse(db, BASE_WORLD),
         getUniverseaConfig(db),
         db.prepare("SELECT COUNT(*) as c FROM pilots").first().catch(() => ({ c: 0 })),
-        db.prepare("SELECT COUNT(*) as c FROM pilots WHERE last_seen_unix >= ?1").bind(now - 90).first().catch(() => ({ c: 0 })),
+        db.prepare("SELECT COUNT(*) as c FROM pilots WHERE last_seen_unix >= ?1").bind(now - PILOT_ONLINE_SECONDS).first().catch(() => ({ c: 0 })),
         db.prepare("SELECT COUNT(*) as c FROM completed_missions").first().catch(() => ({ c: 0 })),
         db.prepare("SELECT COUNT(*) as c FROM shared_discoveries").first().catch(() => ({ c: 0 })),
       ]);

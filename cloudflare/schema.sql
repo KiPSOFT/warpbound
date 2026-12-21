@@ -260,3 +260,9 @@ CREATE TABLE IF NOT EXISTS convoy_damage (
   raid_key TEXT PRIMARY KEY, damage INTEGER NOT NULL, expires_unix INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_convoy_damage_expiry ON convoy_damage(expires_unix);
+
+-- Five-minute aggregate online presence snapshots, retained for 31 days.
+CREATE TABLE IF NOT EXISTS pilot_presence_samples (
+  bucket_unix INTEGER PRIMARY KEY, sampled_unix INTEGER NOT NULL,
+  pilots INTEGER NOT NULL CHECK(pilots>=0), guests INTEGER NOT NULL CHECK(guests>=0)
+);

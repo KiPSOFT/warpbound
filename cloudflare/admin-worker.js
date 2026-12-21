@@ -3,6 +3,7 @@
 // completely separated from the public game domain, sharing warpbound-db (D1).
 // Serves HTML + external /admin.js (zero inline scripts — strict CSP safe!).
 
+import { readPilotPresence, PRESENCE_PERIODS } from "./pilot-presence.js";
 import { BASE_WORLD } from "./world-data.js";
 import { previewPilotAction, previewPilotEmail, queuePilotAction, queuePilotEmailTest, readPilotEmailAdmin } from "./pilot-email.js";
 import {
@@ -77,7 +78,7 @@ function publicMailStatus(result) {
   };
 }
 
-function mailResponse(body, status = 200) {
+function privateResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store", ...SEC_HEADERS },
@@ -148,6 +149,14 @@ const ADMIN_HTML = `<!DOCTYPE html>
     .stat-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
     .stat-card .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
     .stat-card .val { font-size: 24px; font-weight: 700; margin-top: 4px; color: var(--cyan); }
+    .presence-controls { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:12px; }
+    .presence-controls select { width:auto; }
+    .presence-chart[hidden] { display:none; }
+    .presence-chart { display:block; width:100%; height:auto; min-height:160px; margin:10px 0; }
+    .presence-readings { display:grid; gap:4px; margin:6px 0; }
+    .presence-table { max-height:260px; overflow:auto; }
+    .presence-table table { width:100%; border-collapse:collapse; }
+    .presence-table td, .presence-table th { padding:6px 8px; text-align:left; border-bottom:1px solid var(--border); }
     .toolbar { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 22px; }
     .section { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; margin-bottom: 20px; }
     .section h2 { margin: 0 0 14px; font-size: 16px; color: var(--amber); display: flex; align-items: center; justify-content: space-between; }
@@ -248,6 +257,31 @@ const ADMIN_HTML = `<!DOCTYPE html>
       <div class="stat-card"><div class="lbl">Pano Görevleri</div><div class="val" id="st-missions">0</div></div>
       <div class="stat-card"><div class="lbl">Bekleyen Onay</div><div class="val" id="st-pending" style="color:var(--amber);">0</div></div>
     </div>
+
+    <section class="section" aria-labelledby="presence-title">
+      <h2 id="presence-title">Çevrimiçi pilotlar</h2>
+      <div class="presence-controls">
+        <label for="presence-period">Zaman aralığı</label>
+        <select id="presence-period">
+          <option value="24h">Son 24 saat</option>
+          <option value="7d">Son 7 gün</option>
+          <option value="30d">Son 30 gün</option>
+        </select>
+        <button type="button" id="btn-presence-refresh">↻ Yenile</button>
+      </div>
+      <div class="presence-readings">
+        <strong id="presence-current">Anlık sayı: —</strong>
+        <span id="presence-peak" class="muted"></span>
+        <span id="presence-status" class="muted" role="status"></span>
+      </div>
+      <svg id="presence-chart" hidden class="presence-chart" viewBox="0 0 640 230" role="img"
+        aria-label="Zaman içinde çevrimiçi kayıtlı pilot ve misafir sayıları"></svg>
+      <p class="muted">Ölçüm 5 dakikada bir alınır. Daha geniş aralıklarda her dilimin ölçülen en yüksek sayısı gösterilir. Boşluk veri olmadığını, sıfır ise o anda kimsenin çevrimiçi olmadığını gösterir.</p>
+      <details id="presence-data" hidden><summary>Ölçüm tablosu (Türkiye saati)</summary>
+        <div class="presence-table"><table><thead><tr><th>Zaman</th><th>Kayıtlı</th><th>Misafir</th><th>Ölçüm</th></tr></thead>
+        <tbody id="presence-table"></tbody></table></div>
+      </details>
+    </section>
 
     <div class="toolbar">
       <button class="btn-primary" id="btn-run-director">🌌 Evreni Analiz Et &amp; Öneri Üret</button>
@@ -596,6 +630,91 @@ const ADMIN_JS = `(() => {
     }
   }
 
+  let presenceRequest = 0;
+  const presenceDate = new Intl.DateTimeFormat("tr-TR", {
+    timeZone:"Europe/Istanbul", day:"2-digit", month:"2-digit", hour:"2-digit", minute:"2-digit",
+  });
+  function renderPresence(data) {
+    const chart = $("presence-chart");
+    const rows = $("presence-table");
+    chart.replaceChildren();
+    rows.replaceChildren();
+    const points = data.points;
+    const measured = points.filter(p => p.samples > 0);
+    const maxPilot = measured.length ? Math.max(...measured.map(p => p.pilots)) : 0;
+    const maxGuest = measured.length ? Math.max(...measured.map(p => p.guests)) : 0;
+    $("presence-current").textContent = "Şimdi: " + data.current.pilots + " kayıtlı · " + data.current.guests + " misafir";
+    $("presence-peak").textContent = measured.length ? "Ölçülen zirve: " + maxPilot + " kayıtlı · " + maxGuest + " misafir" : "";
+    $("presence-status").textContent = measured.length
+      ? "Son ölçüm: " + presenceDate.format(data.latest_sample_unix * 1000) + " (TSİ)"
+      : "Henüz geçmiş ölçüm yok. Grafik ilk 5 dakikalık ölçümden sonra dolmaya başlar.";
+    if (measured.length) chart.removeAttribute("hidden");
+    else chart.setAttribute("hidden", "");
+    $("presence-data").hidden = !measured.length;
+    if (!measured.length) return;
+
+    const left=44, right=596, top=18, bottom=169;
+    const step = Math.max(1, Math.ceil(Math.max(maxPilot,maxGuest) / 4));
+    const limit = 4*step;
+    const x = i => left+(right-left)*i/(points.length-1);
+    const y = n => bottom-(bottom-top)*n/limit;
+    function svg(name,attrs,label) {
+      const el = document.createElementNS("http://www.w3.org/2000/svg",name);
+      for (const [key,value] of Object.entries(attrs)) el.setAttribute(key,String(value));
+      if (label !== undefined) el.textContent = label;
+      chart.append(el);
+      return el;
+    }
+    for (let n=0;n<=limit;n+=step) {
+      svg("line",{x1:left,x2:right,y1:y(n),y2:y(n),stroke:"#243656"});
+      svg("text",{x:left-7,y:y(n)+4,"text-anchor":"end",fill:"#8ea3c2","font-size":12},n);
+    }
+    for (const i of [0,Math.floor(points.length/2),points.length-1]) {
+      svg("text",{x:x(i),y:192,"text-anchor":i===0?"start":i===points.length-1?"end":"middle",
+        fill:"#8ea3c2","font-size":12},presenceDate.format(points[i].t * 1000));
+    }
+    for (const [field,color,label,dash,offset] of [
+      ["pilots","#4fd1c5","Kayıtlı pilotlar","",left],
+      ["guests","#b794f4","Misafirler","5 4",left+170],
+    ]) {
+      let path = "";
+      let drawing = false;
+      points.forEach((p,i) => {
+        if (p[field] === null) { drawing=false; return; }
+        path += (drawing ? " L " : " M ") + x(i) + " " + y(p[field]);
+        if (!drawing) svg("circle",{cx:x(i),cy:y(p[field]),r:2.6,fill:color});
+        drawing = true;
+      });
+      svg("path",{d:path,fill:"none",stroke:color,"stroke-width":2,"stroke-dasharray":dash});
+      svg("line",{x1:offset,x2:offset+20,y1:217,y2:217,stroke:color,"stroke-width":2,"stroke-dasharray":dash});
+      svg("text",{x:offset+26,y:221,fill:color,"font-size":13},label);
+    }
+    for (const p of measured.slice().reverse()) {
+      const tr = document.createElement("tr");
+      for (const value of [presenceDate.format(p.t*1000),p.pilots,p.guests,p.samples]) {
+        const td = document.createElement("td");
+        td.textContent = value;
+        tr.append(td);
+      }
+      rows.append(tr);
+    }
+  }
+  async function loadPresence() {
+    const request = ++presenceRequest;
+    const period = $("presence-period").value || "24h";
+    $("presence-status").textContent = "Çevrimiçi veriler yükleniyor…";
+    $("presence-current").textContent = "Anlık sayı: —";
+    $("presence-peak").textContent = "";
+    $("presence-chart").setAttribute("hidden", "");
+    $("presence-data").hidden = true;
+    try {
+      const data = await api("/api/pilot-presence?period=" + period, {cache:"no-store"});
+      if (request === presenceRequest) renderPresence(data);
+    } catch {
+      if (request === presenceRequest) $("presence-status").textContent = "Çevrimiçi veriler alınamadı. Yeniden deneyebilirsin.";
+    }
+  }
+
   async function loadOverview() {
     const d = await api("/api/overview");
     $("login-view").classList.add("hidden");
@@ -611,6 +730,7 @@ const ADMIN_JS = `(() => {
       pill.className = "pill warn";
     }
 
+    if (!$("panel-overview").hidden) void loadPresence();
     $("st-pilots").textContent = d.stats.pilots;
     $("st-credits").textContent = d.stats.avg_credits.toLocaleString("tr-TR");
     $("st-systems").textContent = d.stats.total_systems;
@@ -786,6 +906,7 @@ const ADMIN_JS = `(() => {
       $(other.getAttribute("aria-controls")).hidden = !active;
     }
     if (focus) tab.focus();
+    if (tab.id === "tab-overview") void loadPresence();
     if (tab.id === "tab-email") void loadPilotEmail();
     else {
       closePilotAction();
@@ -815,6 +936,12 @@ const ADMIN_JS = `(() => {
   $("pilot-email-action-locale").onchange = previewSelectedPilotAction;
   $("btn-pilot-action-send").onclick = queueSelectedPilotAction;
   $("btn-pilot-action-cancel").onclick = () => closePilotAction(true);
+  $("presence-period").onchange = loadPresence;
+  $("btn-presence-refresh").onclick = loadPresence;
+  if (typeof setInterval === "function") setInterval(() => {
+    if (adminKey && !document.hidden && !$("panel-overview").hidden &&
+        !$("main-view").classList.contains("hidden")) void loadPresence();
+  }, 60000);
   $("btn-refresh-email").onclick = () => loadPilotEmail();
   $("btn-refresh").onclick = () => loadOverview().then(() => toast("Güncellendi."));
 
@@ -944,31 +1071,42 @@ export default {
 
     const db = env.DB;
 
+    if (path === "/api/pilot-presence") {
+      if (request.method !== "GET") return privateResponse({ok:false,error:"Yalnızca görüntüleme."},405);
+      const period = url.searchParams.get("period") || "24h";
+      if (!Object.hasOwn(PRESENCE_PERIODS,period)) return privateResponse({ok:false,error:"Geçersiz zaman aralığı."},400);
+      try {
+        return privateResponse({ok:true,...await readPilotPresence(db,nowUnix(),period)});
+      } catch {
+        return privateResponse({ok:false,error:"Çevrimiçi veriler alınamadı."},503);
+      }
+    }
+
     if (path === "/api/pilot-email") {
-      if (request.method !== "GET") return mailResponse({ ok: false, error: "Yalnızca görüntüleme." }, 405);
+      if (request.method !== "GET") return privateResponse({ ok: false, error: "Yalnızca görüntüleme." }, 405);
       try {
         const result = await readPilotEmailAdmin(db, env);
-        return mailResponse({ ok: true, ...publicMailStatus(result) });
+        return privateResponse({ ok: true, ...publicMailStatus(result) });
       } catch {
-        return mailResponse({ ok: false, error: "E-posta kayıtları alınamadı." }, 503);
+        return privateResponse({ ok: false, error: "E-posta kayıtları alınamadı." }, 503);
       }
     }
 
     if (path === "/api/pilot-email/action" || path === "/api/pilot-email/action/preview") {
       const preview = path.endsWith("/preview");
       if (request.method !== "POST") {
-        return mailResponse({ ok: false, error: "Bu HTTP yöntemi desteklenmiyor." }, 405);
+        return privateResponse({ ok: false, error: "Bu HTTP yöntemi desteklenmiyor." }, 405);
       }
       const origin = request.headers.get("Origin");
-      if (origin && origin !== url.origin) return mailResponse({ ok: false, error: "Geçersiz istek kaynağı." }, 403);
+      if (origin && origin !== url.origin) return privateResponse({ ok: false, error: "Geçersiz istek kaynağı." }, 403);
       if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
-        return mailResponse({ ok: false, error: "JSON içerik bekleniyor." }, 415);
+        return privateResponse({ ok: false, error: "JSON içerik bekleniyor." }, 415);
       }
       let args;
       try {
         args = await request.json();
       } catch {
-        return mailResponse({ ok: false, error: "Geçersiz e-posta isteği." }, 400);
+        return privateResponse({ ok: false, error: "Geçersiz e-posta isteği." }, 400);
       }
       if (!args || typeof args !== "object" || Array.isArray(args) ||
           Object.keys(args).some(key => !["pilot_name", "kind", "locale", "test"].includes(key)) ||
@@ -977,14 +1115,14 @@ export default {
           !["welcome", "reset", "newsletter"].includes(args.kind) ||
           !["tr", "en"].includes(args.locale) || typeof args.test !== "boolean" ||
           (args.test && args.pilot_name !== "KiPSOFT")) {
-        return mailResponse({ ok: false, error: "Geçerli bir pilot, şablon ve dil seçin. Hesap testi yalnızca KiPSOFT için yapılabilir." }, 400);
+        return privateResponse({ ok: false, error: "Geçerli bir pilot, şablon ve dil seçin. Hesap testi yalnızca KiPSOFT için yapılabilir." }, 400);
       }
       try {
         const result = await (preview ? previewPilotAction(db, args) : queuePilotAction(db, args));
         if (preview && result.status === "ok") {
-          return mailResponse({ ok: true, subject: result.subject, text: result.text });
+          return privateResponse({ ok: true, subject: result.subject, text: result.text });
         }
-        if (!preview && result.status === "queued") return mailResponse({ ok: true, status: "queued" }, 202);
+        if (!preview && result.status === "queued") return privateResponse({ ok: true, status: "queued" }, 202);
         const known = {
           not_configured: [503, "Bu e-posta gönderimi sunucuda açık değil."],
           not_found: [404, "Pilot veya kayıtlı e-posta adresi bulunamadı."],
@@ -995,57 +1133,57 @@ export default {
           invalid: [400, "Bu pilot ve e-posta işlemi geçerli değil."],
         };
         const error = Object.hasOwn(known, result.status) ? known[result.status] : null;
-        if (error) return mailResponse({ ok: false, error: error[1] }, error[0]);
+        if (error) return privateResponse({ ok: false, error: error[1] }, error[0]);
       } catch {
         // Keep provider errors, links, and internal configuration private.
       }
-      return mailResponse({ ok: false, error: "E-posta işlemi tamamlanamadı." }, 503);
+      return privateResponse({ ok: false, error: "E-posta işlemi tamamlanamadı." }, 503);
     }
 
     if (path === "/api/pilot-email/preview" || path === "/api/pilot-email/test") {
       const preview = path.endsWith("/preview");
       if (request.method !== (preview ? "GET" : "POST")) {
-        return mailResponse({ ok: false, error: "Bu HTTP yöntemi desteklenmiyor." }, 405);
+        return privateResponse({ ok: false, error: "Bu HTTP yöntemi desteklenmiyor." }, 405);
       }
       let choice;
       if (preview) {
         choice = Object.fromEntries(url.searchParams);
       } else {
         const origin = request.headers.get("Origin");
-        if (origin && origin !== url.origin) return mailResponse({ ok: false, error: "Geçersiz istek kaynağı." }, 403);
+        if (origin && origin !== url.origin) return privateResponse({ ok: false, error: "Geçersiz istek kaynağı." }, 403);
         if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
-          return mailResponse({ ok: false, error: "JSON içerik bekleniyor." }, 415);
+          return privateResponse({ ok: false, error: "JSON içerik bekleniyor." }, 415);
         }
         try {
           choice = await request.json();
         } catch {
-          return mailResponse({ ok: false, error: "Geçersiz test isteği." }, 400);
+          return privateResponse({ ok: false, error: "Geçersiz test isteği." }, 400);
         }
       }
       if (!choice || typeof choice !== "object" || Array.isArray(choice) ||
           Object.keys(choice).some(key => key !== "kind" && key !== "locale") ||
           !["welcome", "verified", "newsletter"].includes(choice.kind) ||
           !["tr", "en"].includes(choice.locale)) {
-        return mailResponse({ ok: false, error: "Geçerli bir şablon ve dil seçin." }, 400);
+        return privateResponse({ ok: false, error: "Geçerli bir şablon ve dil seçin." }, 400);
       }
       const args = { kind: choice.kind, locale: choice.locale };
       try {
         if (preview) {
           const sample = await previewPilotEmail(db, args);
-          return mailResponse({ ok: true, subject: sample.subject, text: sample.text });
+          return privateResponse({ ok: true, subject: sample.subject, text: sample.text });
         }
         const result = await queuePilotEmailTest(db, args);
-        if (result.status === "queued") return mailResponse({ ok: true, status: "queued" }, 202);
+        if (result.status === "queued") return privateResponse({ ok: true, status: "queued" }, 202);
         if (result.status === "rate_limited") {
-          return mailResponse({ ok: false, error: "Test sınırına ulaşıldı. Biraz sonra tekrar deneyin." }, 429);
+          return privateResponse({ ok: false, error: "Test sınırına ulaşıldı. Biraz sonra tekrar deneyin." }, 429);
         }
         if (result.status === "not_configured") {
-          return mailResponse({ ok: false, error: "Sunucuda test adresi tanımlı değil veya test gönderimi kapalı." }, 503);
+          return privateResponse({ ok: false, error: "Sunucuda test adresi tanımlı değil veya test gönderimi kapalı." }, 503);
         }
       } catch {
         // Keep provider errors and internal configuration private.
       }
-      return mailResponse({ ok: false, error: "E-posta işlemi tamamlanamadı." }, 503);
+      return privateResponse({ ok: false, error: "E-posta işlemi tamamlanamadı." }, 503);
     }
 
     if (request.method === "GET" && path === "/api/overview") {
