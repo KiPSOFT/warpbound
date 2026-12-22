@@ -339,6 +339,7 @@ pub fn targets(
         line(p, start, start + vec2(100., 0.), 4., Color32::BLACK);
         line(p, start, start + vec2(s.shield as f32 * 2.5, 0.), 4., CYAN);
     }
+    let aimed_raider = s.aimed_raider();
     for enemy in &s.raiders {
         if enemy.system_id != a.system_id
             || enemy.respawn_timer > 0.
@@ -413,8 +414,8 @@ pub fn targets(
                 CYAN,
             );
         }
-        if locked && s.centered(enemy.pos) && enemy.pos.dist(a.pos) <= a.ship.weapon_range() {
-            text(p, at + vec2(0., size + 10.), "+50%", 12., GOLD);
+        if aimed_raider.is_some_and(|target| target.id == enemy.id) {
+            text(p, at + vec2(0., size + 10.), tr(en, "NİŞANDA", "IN SIGHT"), 12., GOLD);
         }
         let call = enemy.name.split_whitespace().last().unwrap_or("");
         let label = format!(
@@ -549,11 +550,32 @@ pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool, top_offset: f32) {
     p.galley(banner.min + vec2(16., 7.), galley, WHITE);
 }
 
-pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool) -> Option<&'static str> {
+pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool, next_base_shot: f64) -> Option<&'static str> {
     let a = &s.pilot;
     if let Some(base) = s.aimed_kragor_base() {
-        let label = format!("{} · {:.0}%", tr(en, "Üsse ateş et", "Fire at base"), 100. * base.hp / base.max_hp.max(1.));
+        let remaining = (next_base_shot - s.time_sec).max(a.weapon_cd);
+        let label = if remaining > 0. {
+            format!("{} · {remaining:.1}s", tr(en, "Üs atışı hazırlanıyor", "Base shot recharging"))
+        } else {
+            format!("{} · {:.0}%", tr(en, "Üsse ateş et", "Fire at base"), 100. * base.hp / base.max_hp.max(1.))
+        };
         return button(ui, &label, "X", RED).clicked().then_some("fire_weapon");
+    }
+    let aimed = s.aimed_raider();
+    if aimed.is_none() {
+        if let Some(base) = s.nearby_kragor_base() {
+            let dist = base.pos.dist(a.pos);
+            let label = if a.autopilot.is_some() {
+                tr(en, "Üs: manuel uçuş gerekli", "Base: manual flight required")
+            } else if dist > Simulation::KRAGOR_BASE_RANGE {
+                tr(en, "Üs menzil dışında", "Base out of range")
+            } else if !s.base_in_reticle(base.pos) {
+                tr(en, "Üsse nişan al", "Aim at base")
+            } else {
+                tr(en, "Üs: atış hattı kapalı", "Base: firing path blocked")
+            };
+            ui.colored_label(GOLD, format!("{label} · {:.2}/1.8 km", dist / 1000.));
+        }
     }
     let mut enemies = s
         .raiders
@@ -564,9 +586,9 @@ pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool) -> Option<&'static
         .chain(enemies)
         .find(|e| Some(&e.id) == a.locked_raider_id.as_ref());
     let mut cmd = None;
-    let (ready, label) = if let Some(e) = locked {
+    let (ready, label) = if let Some(e) = aimed.or(locked) {
         let dist = e.pos.dist(a.pos);
-        let ready = dist <= a.ship.weapon_range();
+        let ready = aimed.is_some();
         let label = if ready {
             format!(
                 "{} · {:.0}%",
@@ -576,7 +598,11 @@ pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool) -> Option<&'static
         } else {
             format!(
                 "{} · {:.1} km",
-                tr(en, "Menzil dışı", "Out of range"),
+                if dist > a.ship.weapon_range() {
+                    tr(en, "Menzil dışı", "Out of range")
+                } else {
+                    tr(en, "Nişan al", "Take aim")
+                },
                 dist / 1000.
             )
         };

@@ -159,6 +159,29 @@ mod tests {
         assert!(s.drops.is_empty());
     }
     #[test]
+    fn locked_or_unlocked_off_reticle_raiders_cannot_take_damage() {
+        let mut s = fleet();
+        let pilot = s.pilot.pos;
+        let hp = s.raiders[0].hp;
+        let shield = s.raiders[0].shield;
+        for locked in [false, true] {
+            s.pilot.locked_raider_id = locked.then(|| s.raiders[0].id.clone());
+            for pos in [pilot.add(s.pilot.basis.right.scale(500.)),
+                        pilot.sub(s.pilot.basis.forward.scale(500.))] {
+                s.raiders[0].pos = pos;
+                assert!(s.fire_weapon().is_err());
+                assert_eq!(s.raiders[0].hp, hp);
+                assert_eq!(s.raiders[0].shield, shield);
+                assert_eq!(s.combat_events[0], 0);
+                assert_eq!(s.pilot.weapon_cd, 0.);
+            }
+        }
+        s.raiders[0].pos = pilot.add(s.pilot.basis.forward.scale(500.));
+        s.fire_weapon().unwrap();
+        assert_eq!(s.raiders[0].shield, shield - s.pilot.ship.weapon_damage());
+    }
+
+    #[test]
     fn online_pickup_is_not_local_mining_and_expires_in_port() {
         let mut s = fleet();
         s.online_cargo = true;

@@ -537,26 +537,55 @@ impl Simulation {
                 .is_some_and(|system| segment_blocked(system, pilot.pos, pos).is_none())
     }
 
+    // Shared game-model dimensions: the renderer scales the station mesh to this radius.
+    pub const KRAGOR_BASE_RADIUS: f64 = 154.;
+    pub const KRAGOR_BASE_RANGE: f64 = 1800.;
+
+    pub fn base_in_reticle(&self, pos: Vec3) -> bool {
+        let delta = pos.sub(self.pilot.pos);
+        let forward = delta.dot(self.pilot.basis.forward);
+        // The center does not need to be exactly under the reticle when the
+        // reticle is on the large station model (especially at close range).
+        forward > 0. && (self.centered(pos)
+            || delta.sub(self.pilot.basis.forward.scale(forward)).len() <= Self::KRAGOR_BASE_RADIUS)
+    }
+
+    pub fn aimed_raider(&self) -> Option<&RaiderShip> {
+        let p = &self.pilot;
+        let sys = self.universe.system(&p.system_id)?;
+        self.raiders.iter().filter(|r| r.system_id == p.system_id
+            && r.respawn_timer <= 0. && r.hp > 0.
+            && r.pos.dist(p.pos) <= p.ship.weapon_range()
+            && self.centered(r.pos)
+            && segment_blocked(sys, p.pos, r.pos).is_none())
+            .min_by(|a,b| a.pos.dist(p.pos).total_cmp(&b.pos.dist(p.pos)))
+    }
+
     pub fn aimed_kragor_base(&self) -> Option<&KragorBaseVisual> {
         let pilot = &self.pilot;
         if pilot.docked_station_id.is_some() || pilot.autopilot.is_some() {
             return None;
         }
         let system = self.universe.system(&pilot.system_id)?;
-        let aim_range = 1800.;
         let distance = |pos: Vec3| pos.dist(pilot.pos);
         let base = self.kragor_bases.iter()
-            .filter(|b| b.system_id == pilot.system_id && self.centered(b.pos)
-                && distance(b.pos) <= aim_range
+            .filter(|b| b.system_id == pilot.system_id && b.hp > 0.
+                && self.base_in_reticle(b.pos)
+                && distance(b.pos) <= Self::KRAGOR_BASE_RANGE
                 && segment_blocked(system, pilot.pos, b.pos).is_none())
             .min_by(|a, b| distance(a.pos).total_cmp(&distance(b.pos)))?;
-        // A ship in the beam takes precedence over the base behind it.
-        if self.raiders.iter().any(|r| r.guard_base.is_some() && r.system_id == pilot.system_id && r.respawn_timer <= 0.
-            && distance(r.pos) < distance(base.pos) && self.centered(r.pos)
-            && segment_blocked(system, pilot.pos, r.pos).is_none()) {
+        // Only an actual aligned, eligible ship in front intercepts a base shot.
+        if self.aimed_raider().is_some_and(|r| distance(r.pos) < distance(base.pos)) {
             return None;
         }
         Some(base)
+    }
+
+    // Explain why an otherwise visible scanned base cannot be fired on.
+    pub fn nearby_kragor_base(&self) -> Option<&KragorBaseVisual> {
+        self.kragor_bases.iter().filter(|b| b.system_id == self.pilot.system_id && b.hp > 0.
+            && b.pos.dist(self.pilot.pos) <= 8000.)
+            .min_by(|a,b| a.pos.dist(self.pilot.pos).total_cmp(&b.pos.dist(self.pilot.pos)))
     }
 
     pub fn paint_kragor_base_shot(&mut self, pos: Vec3) {
@@ -718,45 +747,23 @@ impl Simulation {
                 .and_then(|sys| segment_blocked(sys, self.pilot.pos, rpos))
         };
 
-        let aimed_ship = self.raiders.iter().enumerate()
-            .filter(|(_, r)| r.guard_base.is_some() && r.system_id == sys_id
-                && r.respawn_timer <= 0. && r.pos.dist(self.pilot.pos) <= weapon_range
-                && self.centered(r.pos) && los_blocker(r.pos).is_none())
-            .min_by(|(_, a), (_, b)| a.pos.dist(self.pilot.pos).total_cmp(&b.pos.dist(self.pilot.pos)))
-            .map(|(i, _)| i);
-        let mut target_idx = aimed_ship.or_else(|| self.pilot.locked_raider_id.as_deref().and_then(|lid| {
-            self.raiders.iter().position(|r| {
-                r.id == lid && r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range
-            })
-        }));
-        if let Some(idx) = target_idx {
-            if let Some(blocker) = los_blocker(self.raiders[idx].pos) {
-                return Err(format!("Atış hattı kapalı: {blocker} aradan geçiyor."));
-            }
-        }
-        if target_idx.is_none() {
-            target_idx = self.raiders.iter().enumerate()
-                .filter(|(_, r)| {
-                    r.system_id == sys_id
-                        && r.respawn_timer <= 0.0
-                        && r.pos.dist(self.pilot.pos) <= weapon_range
-                        && los_blocker(r.pos).is_none()
-                })
-                .min_by(|(_, a), (_, b)| a.pos.dist(self.pilot.pos).total_cmp(&b.pos.dist(self.pilot.pos)))
-                .map(|(i, _)| i);
-        }
-
+        // Target lock is a tracking aid, not an automatic hit. All Kragor
+        // ships must be in the reticle, within range and unobstructed.
+        let target_idx = self.aimed_raider().and_then(|target|
+            self.raiders.iter().position(|r| r.id == target.id));
         let Some(idx) = target_idx else {
-            // Check if a raider is in range but hidden behind a planet or station
-            if let Some((_, blocked_name)) = self
-                .raiders
-                .iter()
-                .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0.0 && r.pos.dist(self.pilot.pos) <= weapon_range)
-                .find_map(|r| los_blocker(r.pos).map(|b| (r.pos.dist(self.pilot.pos), b)))
+            if let Some(blocked_name) = self.raiders.iter()
+                .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0. && r.hp > 0.
+                    && r.pos.dist(self.pilot.pos) <= weapon_range && self.centered(r.pos))
+                .find_map(|r| los_blocker(r.pos))
             {
                 return Err(format!("Atış hattı kapalı: {blocked_name} aradan geçiyor."));
             }
-            return Err(format!("Lazer menzilinde ({:.1} km) kilitli Kragor hedefi yok.", weapon_range / 1000.0));
+            if self.raiders.iter().any(|r| r.system_id == sys_id && r.respawn_timer <= 0.
+                && r.hp > 0. && r.pos.dist(self.pilot.pos) <= weapon_range) {
+                return Err("Kragor gemisini nişangâha al.".into());
+            }
+            return Err(format!("Lazer menzilinde ({:.1} km) Kragor hedefi yok.", weapon_range / 1000.0));
         };
 
         self.pilot.weapon_cd = cd;
@@ -4151,12 +4158,14 @@ mod tests {
             hail_en: String::new(),
         });
         sim.pilot.locked_raider_id = Some("test_kragor".into());
+        sim.pilot.basis = math::Basis::from_forward(sim.raiders[0].pos.sub(sim.pilot.pos));
         assert!(
             sim.fire_weapon().is_err(),
             "Player must not be able to shoot through a station"
         );
         // Move raider sideways into clear line of sight
         sim.raiders[0].pos = sim.pilot.pos.add(Vec3::new(900.0, 0.0, 0.0));
+        sim.pilot.basis = math::Basis::from_forward(sim.raiders[0].pos.sub(sim.pilot.pos));
         assert!(
             sim.fire_weapon().is_ok(),
             "Player should be able to shoot when line of sight is clear"

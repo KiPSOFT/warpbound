@@ -913,7 +913,7 @@ impl World {
             } else {
                 ("outpost", 2.)
             };
-            add(1, model, base.pos, 154., time * 0.028, material, sys.sun_dir, zero, identity);
+            add(1, model, base.pos, Simulation::KRAGOR_BASE_RADIUS, time * 0.028, material, sys.sun_dir, zero, identity);
         }
         if let Some(orbit) = &self.orbit {
             let id = pilot.ship.spec().id;

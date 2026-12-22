@@ -1094,6 +1094,40 @@ fn regular_cockpit_fire_queues_a_single_authoritative_base_strike() {
 }
 
 #[test]
+fn base_edge_is_fireable_but_out_of_range_or_behind_is_not() {
+    let mut sim = Simulation::new();
+    sim.pilot.system_id = "sinir".into();
+    sim.pilot.docked_station_id = None;
+    sim.pilot.pos = yorunge_core::math::Vec3::ZERO;
+    let system = sim.universe.systems.iter_mut().find(|s| s.id == "sinir").unwrap();
+    system.bodies.clear();
+    system.stations.clear();
+    let forward = sim.pilot.basis.forward;
+    let right = sim.pilot.basis.right;
+    let edge = forward.scale(400.).add(right.scale(130.));
+    assert!(!sim.centered(edge));
+    sim.kragor_bases.push(yorunge_core::KragorBaseVisual {
+        id: "edge".into(), system_id: "sinir".into(), pos: edge,
+        hp: 600., max_hp: 600., guard_count: 2, constructing: false,
+    });
+    let mut ui = Interface::new(&Context::default());
+    ui.net.backup = Some(Box::new(Simulation::new()));
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert_eq!(ui.net.queue.pop_front().unwrap().0, "sync");
+    assert_eq!(ui.net.queue.pop_front().unwrap().1["base_id"], "edge");
+    assert_eq!(sim.kragor_bases[0].hp, 600.);
+    sim.pilot.weapon_cd = 0.;
+    sim.time_sec = 4.;
+    sim.kragor_bases[0].pos = forward.scale(2000.);
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty());
+    assert!(ui.toast.contains("menzil") || ui.toast.contains("range"));
+    sim.kragor_bases[0].pos = forward.scale(-400.);
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty());
+}
+
+#[test]
 fn cockpit_hail_and_followup_fire_use_the_same_authoritative_contact() {
     let mut sim = Simulation::new();
     sim.pilot.system_id = "sinir".into();

@@ -259,7 +259,7 @@ impl Cockpit {
         self.menu() || response.consumed || self.ui.mouse_blocked || touches_hud
     }
     pub fn repeat_fire(&mut self, s: &mut Simulation) {
-        if !self.ui.try_fire_convoy(s) && !self.ui.try_fire_base(s) {
+        if !self.ui.try_fire_convoy(s) && !self.ui.try_fire_base(s, false) {
             let _ = s.fire_weapon();
         }
     }
@@ -321,8 +321,7 @@ impl Cockpit {
             KeyF if s.pilot.docked_station_id.is_none() => "dock",
             KeyT => "start_scan",
             Space if ui.snapshot["can_mine"] == true || s.pilot.mining_active => "toggle_mining",
-            Space if s.aimed_kragor_base().is_some()
-                || ui.snapshot["combat"]["locked"]["in_range"] == true => "fire_weapon",
+            Space if s.aimed_kragor_base().is_some() || s.aimed_raider().is_some() => "fire_weapon",
             ShiftLeft | ShiftRight
                 if s.pilot.autopilot.as_ref().is_some_and(|ap| {
                     matches!(
@@ -494,18 +493,26 @@ impl Interface {
         }
     }
 
-    fn try_fire_base(&mut self, s: &mut Simulation) -> bool {
+    fn try_fire_base(&mut self, s: &mut Simulation, show_hint: bool) -> bool {
         let Some(base) = s.aimed_kragor_base() else { return false; };
         if !self.net.online() {
             return false;
         }
-        if s.time_sec < self.next_base_shot || s.pilot.weapon_cd > 0. {
+        let remaining = (self.next_base_shot - s.time_sec).max(s.pilot.weapon_cd);
+        if remaining > 0. {
+            if show_hint {
+                self.toast = format!("{} · {remaining:.1} s", tr(self.en, "Üs atışı hazırlanıyor", "Base shot recharging"));
+                self.until = s.time_sec + remaining.min(3.1);
+            }
             return true;
         }
         let pos = base.pos;
         if self.net.queue_base_shot(s, &base.id) {
             self.next_base_shot = s.time_sec + 3.1;
             s.paint_kragor_base_shot(pos);
+        } else if show_hint {
+            self.toast = tr(self.en, "Bağlantı meşgul, X tuşunu basılı tut veya tekrar dene.", "Connection busy; hold X or try again.").into();
+            self.until = s.time_sec + 2.;
         }
         true
     }
@@ -515,8 +522,29 @@ impl Interface {
             self.hail_convoy(s);
             return;
         }
-        if cmd["cmd"] == "fire_weapon" && (self.try_fire_convoy(s) || self.try_fire_base(s)) {
-            return;
+        if cmd["cmd"] == "fire_weapon" {
+            if self.try_fire_convoy(s) || self.try_fire_base(s, true) {
+                return;
+            }
+            if s.aimed_raider().is_none() && s.pilot.docked_station_id.is_none() {
+                if let Some(base) = s.nearby_kragor_base() {
+                    let dist = base.pos.dist(s.pilot.pos);
+                    let hint = if s.pilot.autopilot.is_some() {
+                        tr(self.en, "Üsse ateş etmek için manuel uçuşa geç.", "Switch to manual flight to fire at the base.").to_owned()
+                    } else if dist > Simulation::KRAGOR_BASE_RANGE {
+                        format!("{} · {:.2} km / 1.8 km", tr(self.en, "Üs menzil dışında", "Base out of range"), dist / 1000.)
+                    } else if !s.base_in_reticle(base.pos) {
+                        tr(self.en, "Kragor üssünü nişangâha al.", "Aim at the Kragor base.").to_owned()
+                    } else if !self.net.online() {
+                        tr(self.en, "Üs saldırısı için pilot hesabıyla giriş yap.", "Sign in to a pilot account to attack the base.").to_owned()
+                    } else {
+                        tr(self.en, "Üsse giden atış hattı kapalı.", "The firing path to the base is blocked.").to_owned()
+                    };
+                    self.toast = hint;
+                    self.until = s.time_sec + 4.;
+                    return;
+                }
+            }
         }
         let close_nav = matches!(
             cmd["cmd"].as_str(),
@@ -1596,7 +1624,7 @@ impl Interface {
                                 != yorunge_core::flight::FlightStatus::WarpTransit
                         {
                             if let Some(cmd) = convoy::controls(ui, s, &self.net, en)
-                                .or_else(|| effects::target_controls(ui, s, en)) {
+                                .or_else(|| effects::target_controls(ui, s, en, self.next_base_shot)) {
                                 command = Some(json!({"cmd":cmd}));
                             }
                         }
