@@ -361,3 +361,52 @@ pub fn step_free_flight(
 
     *pos = pos.add(vel.scale(dt));
 }
+
+#[cfg(test)]
+mod manual_flight_tests {
+    use super::*;
+    use crate::ships::ShipClass;
+
+    #[test]
+    fn lateral_circling_has_no_position_or_orientation_jump() {
+        for &class in ShipClass::all() {
+            for side in [-1., 1.] {
+                let ship = ShipConfig {
+                    class,
+                    ..Default::default()
+                };
+                let mut pos = Vec3::ZERO;
+                let mut vel = Vec3::ZERO;
+                let mut basis = Basis::identity();
+                let mut fuel = ship.max_fuel();
+                let mut rotated = 0.;
+                for tick in 0..1800 {
+                    // Different refresh rates, including dropped frames.
+                    let dt = [1. / 120., 1. / 60., 1. / 30.][tick % 3];
+                    let previous_pos = pos;
+                    let previous_basis = basis;
+                    step_free_flight(
+                        &mut pos,
+                        &mut vel,
+                        &mut basis,
+                        &mut fuel,
+                        &ship,
+                        FlightInput {
+                            strafe_right: side,
+                            yaw_input: side * 0.72,
+                            ..Default::default()
+                        },
+                        dt,
+                    );
+                    let angle = previous_basis.forward.dot(basis.forward).clamp(-1., 1.).acos();
+                    rotated += angle;
+                    assert!(angle <= ship.spec().turn_rate * 1.25 * dt + 1e-8);
+                    assert!(pos.dist(previous_pos) <= ship.spec().max_speed * dt + 1e-8);
+                    assert!(basis.forward.dot(basis.right).abs() < 1e-10);
+                    assert!(basis.forward.dot(basis.up).abs() < 1e-10);
+                }
+                assert!(rotated > std::f64::consts::TAU);
+            }
+        }
+    }
+}

@@ -169,6 +169,20 @@ pub fn occluded(sys: &StarSystem, eye: Vec3, pos: Vec3) -> bool {
             d > 0. && d < ray.len() && eye.add(dir.scale(d)).dist(b.pos) < b.radius * 0.98
         })
 }
+// The periodic dust volume must fade to zero *before* a particle wraps
+// to the opposite side of the cube. In particular A/D strafing exposes
+// that seam at oblique camera angles, where both sides can enter the view.
+fn flight_dust(offset: Vec3, eye: Vec3) -> Option<(Vec3, f64)> {
+    let wrap = |o: f64, c: f64| (o - c).rem_euclid(200.) - 100.;
+    let delta = Vec3::new(
+        wrap(offset.x, eye.x),
+        wrap(offset.y, eye.y),
+        wrap(offset.z, eye.z),
+    );
+    let fade = ((98. - delta.len()) / 24.).clamp(0., 1.);
+    (fade > 0.).then_some((delta, fade))
+}
+
 pub fn targets(
     p: &Painter,
     r: Rect,
@@ -218,17 +232,18 @@ pub fn targets(
     // so strafing, reversing and external views preserve the direction of motion.
     let speed = (a.vel.len() / 420.).clamp(0., 1.) as f32;
     if speed > 0.035 && a.warp_intensity < 0.1 {
-        let wrap = |offset: f64, coord: f64| (offset - coord).rem_euclid(200.) - 100.;
         let motion = cam.world_to_local(a.vel.scale(0.012));
         let screen =
             |v: Vec3| r.center() + vec2(v.x as f32, -v.y as f32) * (r.height() * 0.83 / v.z as f32);
         for i in 1..=480 {
             let seed = i as f64;
-            let v = cam.world_to_local(Vec3::new(
-                wrap(seed * 81.231, eye.x),
-                wrap(seed * 138.727, eye.y),
-                wrap(seed * 33.193, eye.z),
-            ));
+            let Some((delta, boundary_fade)) = flight_dust(
+                Vec3::new(seed * 81.231, seed * 138.727, seed * 33.193),
+                eye,
+            ) else {
+                continue;
+            };
+            let v = cam.world_to_local(delta);
             if v.z < 12. || v.z > 98. {
                 continue;
             }
@@ -236,9 +251,16 @@ pub fn targets(
             if !r.contains(at) {
                 continue;
             }
-            let tail = screen(v.add(motion)) - at;
+            // Avoid projecting a streak endpoint through the camera plane.
+            let end = v.add(motion);
+            let tail = if end.z >= 2.5 {
+                screen(end) - at
+            } else {
+                Vec2::ZERO
+            };
             let tail = tail * (22. / tail.length().max(22.));
-            let fade = ((98. - v.z) / 50.).min((v.z - 12.) / 15.).min(1.) as f32;
+            let fade = (((98. - v.z) / 50.).min((v.z - 12.) / 15.).min(1.)
+                * boundary_fade) as f32;
             line(
                 p,
                 at,
@@ -641,4 +663,25 @@ pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool, next_base_shot: f6
         cmd = Some("fire_weapon");
     }
     cmd
+}
+
+#[cfg(test)]
+mod dust_tests {
+    use super::*;
+
+    #[test]
+    fn strafe_dust_is_invisible_on_both_sides_of_wrap() {
+        let offset = Vec3::new(200., 100., 100.);
+        // Reversing direction or changing camera angle cannot reveal the
+        // wrap: the particle has faded in world space on both sides.
+        for x in [-0.01, 0., 0.01, 199.99, 200.01] {
+            assert!(flight_dust(offset, Vec3::new(x, 0., 0.)).is_none());
+        }
+        let (delta, fade) = flight_dust(offset, Vec3::new(20., 0., 0.)).unwrap();
+        assert!((delta.x - 80.).abs() < 1e-9);
+        assert!(fade > 0. && fade < 1.);
+        let (next, next_fade) = flight_dust(offset, Vec3::new(20.01, 0., 0.)).unwrap();
+        assert!((next.x - delta.x).abs() < 0.011);
+        assert!((next_fade - fade).abs() < 0.001);
+    }
 }

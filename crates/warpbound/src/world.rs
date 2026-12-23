@@ -1006,9 +1006,11 @@ impl World {
         for (i, a) in sys
             .asteroids
             .iter()
-            .filter(|a| a.pos.dist(pilot.pos) <= 15000.)
             .enumerate()
+            .filter(|(_, a)| a.pos.dist(pilot.pos) <= 15000.)
         {
+            // Keep each asteroid's mesh and tilt stable as unrelated rocks
+            // enter/leave the visibility radius during lateral motion.
             let (s, c) = (a.rot_phase + time * 0.14).sin_cos();
             let (st, ct) = (((i % 5) as f64 - 2.) * 0.28).sin_cos();
             add(
