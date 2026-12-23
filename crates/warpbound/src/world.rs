@@ -726,7 +726,7 @@ impl World {
                 v * v * (3. - 2. * v)
             };
             let t = self.bay_progress;
-            let gate = smooth((t - 0.035) / 0.29);
+            let gate = smooth((t - 0.11) / 0.27);
             let bay_origin = if let Some((horizontal, vertical)) = self.bay_camera {
                 Vec3::new(
                     -horizontal * 5.0 - (time * 0.46).sin() * 1.1,
@@ -740,6 +740,21 @@ impl World {
             if let Some(shot) = landing {
                 add(2, pilot.ship.spec().id, shot.ship, shot.scale, 0., 0., bay_light,
                     zero, [shot.axes.right, shot.axes.up, shot.axes.forward]);
+            }
+            if let Some(shot) = landing {
+                let mouth = landing::mouth(st.under_construction);
+                if shot.eye.z < mouth + 9. {
+                    let mesh = if st.under_construction { "construction_station" } else {
+                        match st.kind {
+                            TradeHub => "hub", Research => "research", Outpost => "outpost",
+                            MiningPost => "mining", Refinery => "refinery", Shipyard => "shipyard",
+                        }
+                    };
+                    let (origin, scale, aperture) = landing::exterior(mesh);
+                    add(1, mesh, origin, scale, 0.,
+                        if st.under_construction { 1. } else { 0. },
+                        Vec3::new(-0.48, 0.78, -0.40).norm(), aperture, identity);
+                }
             }
             let (shadow_radius, shadow) =
                 landing.map_or((0., zero), |shot| (shot.shadow_radius, shot.shadow));
@@ -1517,7 +1532,8 @@ mod tests {
             });
             let landing_frame = name.strip_prefix("landing_frame_")
                 .and_then(|n| n.parse::<u32>().ok());
-            if landing_frame.is_some() || name.starts_with("touchdown_") || matches!(
+            let space_station = name.strip_prefix("space_station_");
+            if landing_frame.is_some() || space_station.is_some() || name.starts_with("touchdown_") || matches!(
                 name,
                 "opening"
                     | "entry"
@@ -1537,13 +1553,22 @@ mod tests {
                 let mut docked = Simulation::new();
                 docked.pilot.ship.class = sim.pilot.ship.class;
                 docked.pilot.docked_station_id = Some("merkez_limani".into());
-                if name.starts_with("construction_") {
+                if name.starts_with("construction_") || space_station == Some("construction_station") {
                     docked.universe.systems[0].stations[0].under_construction = true;
                 }
+                if let Some(station) = space_station {
+                    use yorunge_core::universe::StationKind::*;
+                    docked.universe.systems[0].stations[0].kind = match station {
+                        "hub" | "construction_station" => TradeHub, "research" => Research,
+                        "mining" => MiningPost, "outpost" => Outpost, "refinery" => Refinery,
+                        "shipyard" => Shipyard, _ => unreachable!(),
+                    };
+                }
                 world.bay_progress = match name {
-                    _ if landing_frame.is_some() => landing_frame.unwrap() as f64 / 96.,
-                    "opening" => 0.21,
-                    "entry" => 0.43,
+                    _ if landing_frame.is_some() => landing_frame.unwrap() as f64 / 192.,
+                    _ if space_station.is_some() => 0.05,
+                    "opening" => 0.08,
+                    "entry" => 0.37,
                     "landing" => 0.76,
                     _ if name.starts_with("touchdown_") => 0.91,
                     "bay_approach" | "construction_approach" => 0.85,
@@ -1553,6 +1578,12 @@ mod tests {
                 if world.bay_progress < 1. {
                     // The arriving ship is its own draw, not one of the parked extras.
                     assert_eq!(world.commands[1], (2, docked.pilot.ship.spec().id));
+                    if let Some(station) = space_station {
+                        assert!(world.commands.contains(&(1, station)));
+                    }
+                    if world.bay_progress > 0.8 {
+                        assert!(!world.commands.iter().any(|(pipeline, _)| *pipeline == 1));
+                    }
                 }
             } else if name != "transit" {
                 world.draw(&d, &q, &mut enc, &view, sim, 1280. / 720.);
@@ -1646,6 +1677,7 @@ mod tests {
                         })
                     }
                     _ if landing_frame.is_some() => std::env::var("WARPBOUND_LANDING_SEQUENCE").ok(),
+                    _ if space_station.is_some() => std::env::var("WARPBOUND_LANDING_FRAMES").ok(),
                     _ if name.starts_with("construction_") => {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
@@ -1843,9 +1875,13 @@ mod tests {
         }
         if std::env::var_os("WARPBOUND_LANDING_SEQUENCE").is_some() {
             sim.pilot.ship.class = yorunge_core::ships::ShipClass::Kesif;
-            for i in 0..96 {
+            for i in 0..192 {
                 render(&sim, &format!("landing_frame_{i:03}"));
             }
+        }
+        sim.pilot.ship.class = yorunge_core::ships::ShipClass::Kesif;
+        for station in ["hub", "research", "mining", "outpost", "refinery", "shipyard", "construction_station"] {
+            render(&sim, &format!("space_station_{station}"));
         }
         sim.pilot.ship.class = original;
         for system in sim.universe.systems.clone() {

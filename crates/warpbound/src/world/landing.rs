@@ -41,20 +41,58 @@ pub(super) struct Shot {
 }
 
 pub(super) fn camera(t: f64, aspect: f64) -> Basis {
-    let approach = ease((t - 0.04) / 0.83);
+    let approach = ease((t - 0.34) / 0.53);
     // Begin looking over the stern, then drift to a three-quarter angle. As
     // the viewport narrows, pull back *along* the runway, not through its wall.
     let aspect = aspect.max(0.1);
     let narrow = aspect.min(1.);
+    let intro = 1. - ease(t / 0.29);
     Basis::from_forward(Vec3::new(
-        (0.22 + 0.24 * approach) * narrow,
-        -(0.27 + 0.08 * approach) * narrow,
+        (0.045 + 0.415 * approach) * narrow + 0.11 * intro,
+        -(0.11 + 0.24 * approach) * narrow - 0.08 * intro,
         1.,
     ))
 }
 
 /// The central landing lane is clear in both authored hangars. The normal
 /// bay has a tunnel and moving hatch at z=-44; the construction site doesn't.
+pub(super) fn mouth(building: bool) -> f64 {
+    if building {
+        -45.
+    } else {
+        -92.5
+    }
+}
+
+/// The authored station shells all have their external docking collars facing
+/// -Z. Align each collar to the same continuous hangar-local coordinate space.
+/// The station's cinematic scale ensures the existing tunnel fits the aperture;
+/// the actual (world/nav) station radius and geometry remain unchanged.
+pub(super) fn exterior(id: &str) -> (Vec3, f64, Vec3) {
+    let (front, width, height, offset, building) = match id {
+        "hub" => (-0.57, 0.49, 0.30, Vec3::ZERO, false),
+        "research" => (-0.54, 0.39, 0.27, Vec3::ZERO, false),
+        "outpost" => (-0.81, 0.39, 0.27, Vec3::ZERO, false),
+        "mining" => (-0.50, 0.40, 0.28, Vec3::ZERO, false),
+        "refinery" => (-0.72, 0.41, 0.29, Vec3::ZERO, false),
+        "shipyard" => (-0.77, 0.36, 0.25, Vec3::ZERO, false),
+        _ => (-0.91, 1.84, 0.84, Vec3::new(0., 0.10, 0.), true),
+    };
+    let scale = if building {
+        65.
+    } else {
+        f64::max(38. / width, 28. / height)
+    };
+    let origin = Vec3::new(
+        offset.x * scale,
+        offset.y * scale,
+        mouth(building) - front * scale,
+    );
+    // Nonzero tint.x selects the stationary cinematic exterior in STATION.VS
+    // and opens its collar along the flight lane in STATION.FS.
+    (origin, scale, Vec3::new(2. + front, origin.x, origin.y))
+}
+
 pub(super) fn sample(
     bounds: Bounds,
     flight_scale: f64,
@@ -65,18 +103,23 @@ pub(super) fn sample(
     let t = t.clamp(0., 1.);
     let scale = flight_scale * 0.22; // same relative scale as the fleet in flight
     let floor = if building { -7.85 } else { -8.0 };
-    let approach = ease((t - 0.04) / 0.83);
-    let settle = ease((t - 0.47) / 0.45);
+    let travel = (t / 0.90).clamp(0., 1.);
+    // One decelerating curve, no restart or discontinuity at the airlock.
+    let approach = 1. - (1. - travel).powf(2.5);
+    let settle = ease((t - 0.58) / 0.34);
     let final_height = floor - bounds.min.y * scale + 0.04;
+    let start_z = mouth(building) - 250.;
+    let intro = 1. - ease(t / 0.29);
     let ship = Vec3::new(
-        -1.15 * (1. - approach),
-        final_height + (1.2 - final_height) * (1. - settle),
-        (-76.) * (1. - approach) + 20. * approach,
+        -1.15 * (1. - approach) - 35. * intro,
+        final_height + (1.2 - final_height) * (1. - settle) + 32. * intro,
+        start_z * (1. - approach) + 20. * approach,
     );
 
     // A slight flare while descending; fully level before contact.
     let mut axes = Basis::identity();
-    axes.pitch(0.055 * (std::f64::consts::PI * settle).sin());
+    axes.yaw(0.13 * intro);
+    axes.pitch(-0.10 * intro + 0.055 * (std::f64::consts::PI * settle).sin());
     let model_center = bounds.max.add(bounds.min).scale(0.5 * scale);
     let center = ship.add(axes.local_to_world(model_center));
     let half = bounds.max.sub(bounds.min).scale(0.5 * scale);
@@ -92,7 +135,8 @@ pub(super) fn sample(
     let distance = depth
         + (1.66 * extent(camera.right) / (0.68 * aspect))
             .max(1.66 * extent(camera.up) / 0.56)
-            .max(3.5);
+            .max(3.5)
+        + 11. * (1. - ease(t / 0.37));
     Shot {
         ship,
         axes,
@@ -133,6 +177,7 @@ mod tests {
                 let floor = if building { -7.85 } else { -8.0 };
                 for aspect in [0.41, 0.56, 1., 16. / 9., 2.39] {
                     let mut previous: Option<Shot> = None;
+                    let mut entered = false;
                     for frame in 0..=192 {
                         let shot = sample(
                             bounds,
@@ -143,14 +188,17 @@ mod tests {
                         );
                         if let Some(prev) = previous {
                             assert!(
-                                shot.ship.z >= prev.ship.z && shot.ship.dist(prev.ship) < 1.1,
+                                shot.ship.z >= prev.ship.z && shot.ship.dist(prev.ship) < 5.6,
                                 "{id}: jump"
                             );
-                            assert!(shot.eye.dist(prev.eye) < 1.4, "{id}: camera jump");
+                            assert!(shot.eye.dist(prev.eye) < 5.9, "{id}: camera jump");
                         }
                         previous = Some(shot);
+                        entered |= shot.eye.z > mouth(building);
                         assert!(
-                            shot.eye.x.abs() < 10. && shot.eye.y < 9. && shot.eye.y > floor,
+                            (shot.eye.z < mouth(building)
+                                || (shot.eye.x.abs() < 10. && shot.eye.y < 9.))
+                                && shot.eye.y > floor,
                             "{id} aspect={aspect} frame={frame}: {:?}",
                             shot.eye
                         );
@@ -163,7 +211,10 @@ mod tests {
                                             .local_to_world(Vec3::new(x, y, z).scale(shot.scale)),
                                     );
                                     keel = keel.min(world.y);
-                                    assert!(world.x.abs() < 7.5, "{id}: outside central lane");
+                                    assert!(
+                                        world.z < mouth(building) || world.x.abs() < 7.5,
+                                        "{id}: outside central lane"
+                                    );
                                     let view = shot.camera.world_to_local(world.sub(shot.eye));
                                     assert!(view.z > 2.5, "{id}: near clip");
                                     assert!(
@@ -182,6 +233,7 @@ mod tests {
                             assert!(keel < floor + 0.05, "{id}: ship hovering above deck");
                         }
                     }
+                    assert!(entered && previous.unwrap().ship.z > mouth(building));
                 }
             }
         }

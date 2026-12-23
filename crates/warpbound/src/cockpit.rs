@@ -770,7 +770,7 @@ impl Interface {
                 })
                 .unwrap_or_default();
             let stage = if t < 0.33 {
-                tr(en, "HANGARA YAKLAŞMA", "HANGAR APPROACH")
+                tr(en, "İSTASYONA YAKLAŞMA", "STATION APPROACH")
             } else if t < 0.6 {
                 tr(en, "HANGARA GİRİŞ", "ENTERING BAY")
             } else if t < 0.92 {
@@ -1869,8 +1869,8 @@ pub fn render_test(
             ui.entry = Some(
                 2. - approach::DURATION
                     * match scene {
-                        "opening" => 0.21,
-                        "entry" => 0.43,
+                        "opening" => 0.08,
+                        "entry" => 0.37,
                         _ => 0.76,
                     },
             );
@@ -2220,10 +2220,11 @@ mod tests {
             (0., false, false, false),
             (1., true, true, false),
             (3., true, true, false),
-            (4.3, true, false, false),
-            (5., false, false, false),
-            (6., true, true, false),
-            (7., false, false, false),
+            (4.3, true, true, false),
+            (1. + approach::DURATION + 0.1, true, false, false),
+            (9., false, false, false),
+            (10., true, true, false),
+            (11., false, false, false),
         ] {
             s.pilot.docked_station_id = docked.then(|| "merkez_limani".into());
             if !docked {
