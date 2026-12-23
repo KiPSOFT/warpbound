@@ -769,10 +769,12 @@ impl Interface {
                     english::name(en, &st.id, name)
                 })
                 .unwrap_or_default();
-            let stage = if t < 0.47 {
-                tr(en, "HANGAR AÇILIYOR", "BAY OPENING")
-            } else if t < 0.79 {
-                tr(en, "YANAŞILIYOR", "DOCKING")
+            let stage = if t < 0.33 {
+                tr(en, "HANGARA YAKLAŞMA", "HANGAR APPROACH")
+            } else if t < 0.6 {
+                tr(en, "HANGARA GİRİŞ", "ENTERING BAY")
+            } else if t < 0.92 {
+                tr(en, "İNİŞ", "LANDING")
             } else if nav::frontier::docked_site(s).is_some() {
                 tr(en, "ŞANTİYEYE YANAŞILDI", "DOCKED AT CONSTRUCTION SITE")
             } else {

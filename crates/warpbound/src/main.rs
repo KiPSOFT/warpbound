@@ -163,8 +163,11 @@ impl Renderer {
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
         self.world.bay_look = self.cockpit.bay_look();
+        self.world.bay_camera = self.cockpit.bay_camera();
+        self.world.bay_progress = self.cockpit.bay_progress();
+        let aspect = self.config.width as f64 / self.config.height as f64;
         let basis = if sim.pilot.docked_station_id.is_some() {
-            self.world.bay_basis()
+            self.world.bay_basis(aspect)
         } else {
             self.world
                 .orbit
@@ -215,12 +218,10 @@ impl Renderer {
             pass.draw(0..4, 0..stars);
         }
         if sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
-            self.world.bay_camera = self.cockpit.bay_camera();
-            self.world.bay_progress = self.cockpit.bay_progress();
             self.world
-                .draw(&self.device, &self.queue, &mut encoder, &view, sim, w / h);
+                .draw(&self.device, &self.queue, &mut encoder, &view, sim, aspect);
         }
-        {
+        if !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,

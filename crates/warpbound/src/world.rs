@@ -1,4 +1,5 @@
 mod crew;
+mod landing;
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
 use yorunge_core::{
@@ -28,9 +29,10 @@ struct Mesh {
     vertices: Buffer,
     indices: Buffer,
     count: u32,
+    ship_bounds: Option<landing::Bounds>,
 }
 impl Mesh {
-    fn new(d: &Device, bytes: &[u8]) -> Self {
+    fn new(d: &Device, bytes: &[u8], id: &str) -> Self {
         let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let (v, i) = bytes[4..].split_at(n * 40);
         let upload = |contents, usage| {
@@ -44,6 +46,9 @@ impl Mesh {
             vertices: upload(v, BufferUsages::VERTEX),
             indices: upload(i, BufferUsages::INDEX),
             count: (i.len() / 2) as u32,
+            ship_bounds: yorunge_core::ships::ShipClass::all().iter()
+                .any(|class| class.spec().id == id)
+                .then(|| landing::Bounds::from_vertices(v)),
         }
     }
     fn quad(d: &Device) -> Self {
@@ -74,6 +79,7 @@ impl Mesh {
             vertices: upload(&v, BufferUsages::VERTEX),
             indices: upload(&i, BufferUsages::INDEX),
             count: 6,
+            ship_bounds: None,
         }
     }
 }
@@ -230,7 +236,7 @@ fn bindings(
 }
 impl World {
     pub fn new(d: &Device, q: &Queue, c: &SurfaceConfiguration, target: TextureFormat) -> Self {
-        macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")))),)*])}}
+        macro_rules! models {($($name:literal),*)=>{HashMap::from([$(( $name, Mesh::new(d,include_bytes!(concat!("../assets/",$name,".mesh")), $name)),)*])}}
         let mut meshes = models!(
             "sphere",
             "bay",
@@ -504,7 +510,10 @@ impl World {
     pub fn resize(&mut self, d: &Device, c: &SurfaceConfiguration) {
         self.depth = depth(d, c);
     }
-    pub fn bay_basis(&self) -> yorunge_core::math::Basis {
+    pub fn bay_basis(&self, aspect: f64) -> Basis {
+        if self.bay_progress < 1. && self.bay_camera.is_none() {
+            return landing::camera(self.bay_progress, aspect);
+        }
         let (yaw, pitch) = self.bay_look;
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
@@ -588,8 +597,16 @@ impl World {
             .orbit
             .as_ref()
             .map_or((pilot.pos, pilot.basis), |o| o.camera(pilot));
-        let (eye, cam) = if berth.is_some() {
-            (Vec3::ZERO, self.bay_basis())
+        let landing = berth.filter(|_| self.bay_progress < 1. && self.bay_camera.is_none())
+            .map(|station| {
+                let id = pilot.ship.spec().id;
+                let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
+                landing::sample(bounds, player_ship_scale(id), self.bay_progress, aspect, station.under_construction)
+            });
+        let (eye, cam) = if let Some(shot) = landing {
+            (shot.eye, shot.camera)
+        } else if berth.is_some() {
+            (Vec3::ZERO, self.bay_basis(aspect))
         } else {
             (eye, cam)
         };
@@ -709,13 +726,7 @@ impl World {
                 v * v * (3. - 2. * v)
             };
             let t = self.bay_progress;
-            let travel = smooth(t);
-            let gate = smooth((t - 0.05) / 0.36);
-            let origin = Vec3::new(
-                0.,
-                -4. * (1. - smooth((t - 0.58) / 0.4)),
-                87. * (1. - travel),
-            );
+            let gate = smooth((t - 0.035) / 0.29);
             let bay_origin = if let Some((horizontal, vertical)) = self.bay_camera {
                 Vec3::new(
                     -horizontal * 5.0 - (time * 0.46).sin() * 1.1,
@@ -723,21 +734,27 @@ impl World {
                     -2.2 - 1.2 * (time * 0.29).sin(),
                 )
             } else {
-                origin
+                Vec3::ZERO
             };
+            let bay_light = Vec3::new(0.14, 0.96, -0.24).norm();
+            if let Some(shot) = landing {
+                add(2, pilot.ship.spec().id, shot.ship, shot.scale, 0., 0., bay_light,
+                    zero, [shot.axes.right, shot.axes.up, shot.axes.forward]);
+            }
+            let (shadow_radius, shadow) =
+                landing.map_or((0., zero), |shot| (shot.shadow_radius, shot.shadow));
             if st.under_construction {
                 add(
-                    6, "construction_hangar", bay_origin, 1., 0., 1., zero,
+                    6, "construction_hangar", bay_origin, 1., shadow_radius, 1., shadow,
                     Vec3::new(1., 0.47, 0.07), identity,
                 );
                 return;
             }
-            if self.bay_camera.is_none() && bay_origin.z > 10. {
+            if landing.is_some() {
                 add(6, "bay", bay_origin, 1., 0., 0., zero, accent, identity);
             }
-            add(6, "shuttlebay", bay_origin, 1., 0., 1., zero, accent, identity);
-            // Render real high-detail 3D WARPBOUND ships parked on the illuminated hangar pads!
-            let bay_light = Vec3::new(0.14, 0.96, -0.24).norm();
+            add(6, "shuttlebay", bay_origin, 1., shadow_radius, 1., shadow, accent, identity);
+            // Ambient parked craft have their own pads, outside the central landing lane.
             let parked_ships: [(&str, Vec3, f64, Vec3); 6] = [
                 ("mekik", Vec3::new(-11.5, -6.55, 21.0), 2.35, Vec3::new(0.65, 0., 0.76)),
                 ("kesif", Vec3::new(-10.5, -6.45, 36.5), 2.55, Vec3::new(0.55, 0., 0.84)),
@@ -1498,7 +1515,9 @@ mod tests {
                 })],
                 ..Default::default()
             });
-            if matches!(
+            let landing_frame = name.strip_prefix("landing_frame_")
+                .and_then(|n| n.parse::<u32>().ok());
+            if landing_frame.is_some() || name.starts_with("touchdown_") || matches!(
                 name,
                 "opening"
                     | "entry"
@@ -1516,18 +1535,25 @@ mod tests {
                     | "missions"
             ) {
                 let mut docked = Simulation::new();
+                docked.pilot.ship.class = sim.pilot.ship.class;
                 docked.pilot.docked_station_id = Some("merkez_limani".into());
                 if name.starts_with("construction_") {
                     docked.universe.systems[0].stations[0].under_construction = true;
                 }
                 world.bay_progress = match name {
+                    _ if landing_frame.is_some() => landing_frame.unwrap() as f64 / 96.,
                     "opening" => 0.21,
                     "entry" => 0.43,
                     "landing" => 0.76,
+                    _ if name.starts_with("touchdown_") => 0.91,
                     "bay_approach" | "construction_approach" => 0.85,
                     _ => 1.,
                 };
                 world.draw(&d, &q, &mut enc, &view, &docked, 1280. / 720.);
+                if world.bay_progress < 1. {
+                    // The arriving ship is its own draw, not one of the parked extras.
+                    assert_eq!(world.commands[1], (2, docked.pilot.ship.spec().id));
+                }
             } else if name != "transit" {
                 world.draw(&d, &q, &mut enc, &view, sim, 1280. / 720.);
             }
@@ -1604,13 +1630,22 @@ mod tests {
             if matches!(name, "construction_hangar" | "construction_approach" | "construction_inspect") {
                 assert!(world.commands.contains(&(6, "construction_hangar")));
                 assert!(!world.commands.contains(&(6, "shuttlebay")));
-                assert!(!world.commands.iter().any(|(pipeline, _)| matches!(pipeline, 2 | 7)));
+                assert!(!world.commands.iter().any(|(pipeline, _)| *pipeline == 7));
+                assert_eq!(world.commands.iter().filter(|(p, _)| *p == 2).count(),
+                           usize::from(name == "construction_approach"));
             }
             let snapshot_dir = std::env::var("WARPBOUND_FRAMES").ok().or_else(|| {
                 match name {
                     "external_poyraz" | "external_siper" | "external_atlas" | "external_kesif" => {
                         std::env::var("WARPBOUND_FLEET_FRAMES").ok()
                     }
+                    _ if name.starts_with("touchdown_") || matches!(name, "opening" | "entry" | "landing" | "construction_approach") => {
+                        std::env::var("WARPBOUND_LANDING_FRAMES").ok().or_else(|| {
+                            (name == "construction_approach")
+                                .then(|| std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()).flatten()
+                        })
+                    }
+                    _ if landing_frame.is_some() => std::env::var("WARPBOUND_LANDING_SEQUENCE").ok(),
                     _ if name.starts_with("construction_") => {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
@@ -1804,6 +1839,13 @@ mod tests {
         for &class in yorunge_core::ships::ShipClass::all() {
             sim.pilot.ship.class = class;
             render(&sim, &format!("external_{}", class.spec().id));
+            render(&sim, &format!("touchdown_{}", class.spec().id));
+        }
+        if std::env::var_os("WARPBOUND_LANDING_SEQUENCE").is_some() {
+            sim.pilot.ship.class = yorunge_core::ships::ShipClass::Kesif;
+            for i in 0..96 {
+                render(&sim, &format!("landing_frame_{i:03}"));
+            }
         }
         sim.pilot.ship.class = original;
         for system in sim.universe.systems.clone() {

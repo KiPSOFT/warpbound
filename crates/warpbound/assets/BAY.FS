@@ -83,6 +83,12 @@ void main() {
                 }
             }
         }
+        // Soft contact patch on the real deck as the player's hull settles.
+        // It follows the active hull's footprint and fades in with descent.
+        if (uSpin > 0.0 && n.y > 0.85 && abs(p.y + 8.0) < 0.3) {
+            vec2 delta = (p.xz - light.xy) / (uSpin * vec2(0.86, 1.16));
+            finish *= 1.0 - light.z * (1.0 - smoothstep(0.05, 1.0, dot(delta, delta)));
+        }
         result = vec4(pow(max(finish,vec3(0.0)),vec3(2.2)),1.);
         return;
     }
