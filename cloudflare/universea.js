@@ -603,7 +603,7 @@ export async function buildUniverseaLiveContext(db, baseWorld, worldIn = null, c
   return lines.join("\n");
 }
 
-export async function callOpenRouter(env, db, { trigger, systemPrompt, userPrompt, model }) {
+export async function callOpenRouter(env, db, { trigger, systemPrompt, userPrompt, model, timeoutMs = 22000 }) {
   const now = nowUnix();
   const apiKey = env && env.OPENROUTER_API_KEY ? String(env.OPENROUTER_API_KEY).trim() : "";
   if (!apiKey) {
@@ -623,7 +623,7 @@ export async function callOpenRouter(env, db, { trigger, systemPrompt, userPromp
   try {
     const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
-      signal: AbortSignal.timeout(22000),
+      signal: AbortSignal.timeout(timeoutMs),
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${apiKey}`,
@@ -1386,6 +1386,8 @@ ${liveContext}
 Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi çarpanlarını ve pilotların aktif/tamamlanan görevlerini dikkate alarak **oyuncuların motivasyonunu, heyecanını ve ilerleme isteğini sıcak tutacak** 2 adet stratejik öneri üret ("galactic_event" ve "economy_balance"). İstasyon projeleri ölçülen ikmal açığına göre ayrı bir kuralla başlatılır.
 - Otomatik sınırlar: olay 1–12 saat, en fazla ±20 t stok, tehlike 0,5–2,5 DPS veya en fazla iki Kragor (60–125 gövde, 250–500 GPL ödül, 1–2 t yük, clear_others=false). Tehlike ile akını aynı olaya koyma; Merkez'i hedefleme.
 - Çarpanlar: görev ödülü 0,85–1,20; fiyat ve tamir 0,90–1,15; en çok iki emtia 0,90–1,20. Uygulanmayacak alanları tamamen çıkar.
+- Başlıklar (TR/EN) en fazla 90 karakter, özetler en fazla 240, duyurular (announcement ve announcement_en) her dilde en fazla 240 karakter ve TEK SATIR olmalı. Bağlantı, HTML, kontrol karakteri veya izin verilmeyen alan ekleme. Yüzde, ödül ve miktar iddiaları yalnızca payload'da gerçekten uygulanan değerlere uygun olmalı; ödül iki katına çıkmıyorsa öyle söyleme.
+- Kragor akını alanları yalnızca system_id, count, hp, bounty, class (scout/raider/heavy), loot (emtia kimliği), tons, label (en fazla 60 karakter), clear_others (false). bounty_gpl, cargo_tons ve commodity_id akın alanları değildir. Tehlike type: ion_storm / solar_flare / radiation_belt.
 - Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
 - Varsa en fazla bir uygun sistemi yeni gizli Kragor üssü için seç; listeden tam sistem kimliğini kullan. Önceki üsler, sistem sahipliği ve işleyen limanlara göre karar ver. Yeni bir üs uygun değilse veya liste boşsa null döndür. Konum seçme.
 - Listelenen mevcut üslerin önemini Kragor açısından sırala: 1 rutin, 5 kritik. Sistemin kontrolü, mevcut üsler, yerel limanlar ve üssün aşamasını dikkate al. Tam üs kimliğini kullan. Her değerlendirdiğin üs için önceliği ve muhafız sayısını seç: 1 → 2, 2 → 2–3, 3 → 3–4, 4 → 4–5, 5 → 5. Yeni bir üs seçersen onun için de aynı kuralla savunma kararı ver.
@@ -1403,19 +1405,49 @@ JSON formatı:
       "summary_en": "Effect on players and galaxy (English 1-2 sentences)",
       "reasoning": "Universea'nın bu öneriyi oyuncuların motivasyonunu sıcak tutmak için neden sunduğu (1 cümle)",
       "payload": {
-        // galactic_event ise: { "announcement": "Türkçe duyuru", "announcement_en": "English announcement", "duration_hours": 12, "commodity_shock": { "commodity_id": "gida", "stock_delta": -15 }, "hazard": { "system_id": "sinir", "type": "ion_storm", "label": "Sınır İyon Fırtınası", "label_en": "Frontier Ion Storm", "dps": 2.0 } }
-        // economy_balance ise: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.15, "cevher": 0.9 }, "announcement": "Türkçe duyuru", "announcement_en": "English announcement" }
+        // galactic_event örneği: { "announcement": "Sınır’da iki akıncı görüldü.", "announcement_en": "Two raiders spotted in Frontier.", "duration_hours": 6, "commodity_shock": { "commodity_id": "gida", "stock_delta": -15 }, "kragor_raid": { "system_id": "sinir", "count": 2, "hp": 110, "bounty": 480, "class": "raider", "loot": "cevher", "tons": 2, "clear_others": false } }
+        // economy_balance örneği: { "reward_multiplier": 1.15, "price_multiplier": 1.05, "repair_multiplier": 1.0, "commodity_multipliers": { "yakit_hucresi": 1.15, "cevher": 0.9 }, "announcement": "Görev ödülleri %15 arttı.", "announcement_en": "Mission rewards up 15%." }
       }
     }
   ]
 }`;
 
-  const ai = await callOpenRouter(env, db, {
-    trigger,
+  // Strategic responses include both economic/event proposals and defense
+  // rankings. They need more time than interactive/tactical requests.
+  const requestStrategy = (prompt, requestTrigger) => callOpenRouter(env, db, {
+    trigger: requestTrigger,
     systemPrompt: cfg.system_prompt,
-    userPrompt,
+    userPrompt: prompt,
     model: cfg.model,
+    timeoutMs: 60000,
   });
+  let ai = await requestStrategy(userPrompt, trigger);
+  const reviewDraft = pr => {
+    if (!pr || typeof pr !== "object" || Array.isArray(pr)) return "Öneri nesnesi geçersiz.";
+    if (!strategicProposalTextIsSafe(pr)) return "Başlık veya özet yayın sınırına uygun değil.";
+    const p = pr.payload;
+    const payload = p && typeof p === "object" && !Array.isArray(p)
+      ? { ...p, ...(typeof pr.title_en === "string" && pr.title_en.trim() ? { title_en: pr.title_en.trim() } : {}),
+        ...(typeof pr.summary_en === "string" && pr.summary_en.trim() ? { summary_en: pr.summary_en.trim() } : {}) }
+      : p;
+    return strategicReviewReason(pr.kind, payload, world, baseWorld);
+  };
+  const drafts = Array.isArray(ai.data?.proposals) ? ai.data.proposals.slice(0, 3) : [];
+  const reasons = drafts.map(reviewDraft);
+  const timedOut = !ai.ok && /timeout|timed out|zaman aşımı/i.test(ai.error || "");
+  const noEligibleDraft = ai.ok && (!drafts.length || reasons.every(Boolean));
+  if (timedOut || noEligibleDraft) {
+    // One bounded retry. Never approve fallback content or relax game validators.
+    const retry = await requestStrategy(userPrompt + "\n\nÖnceki deneme geçerli stratejik öneri üretemedi. " +
+      (timedOut ? "Yanıtı kısa tut." : "Doğrulama hataları: " + (reasons.join("; ") || "Öneri listesi boş.")) +
+      " Yalnızca izin verilen alanlarla, kısa tek satırlı duyurularla yeni geçerli JSON üret.", `${trigger}:strategy_retry`);
+    const retryDrafts = Array.isArray(retry.data?.proposals) ? retry.data.proposals.slice(0, 3) : [];
+    if (retry.ok && retryDrafts.some(pr => !reviewDraft(pr))) {
+      // Keep the original independent construction/defense choices if the
+      // first model response succeeded; only repair its strategic proposals.
+      ai = ai.ok ? { ...ai, data: { ...ai.data, proposals: retry.data.proposals } } : retry;
+    }
+  }
 
   // Failed, missing, or invalid model output never starts a random base.
   const chosenSystem = ai.ok ? ai.data?.kragor_construction_system_id : null;

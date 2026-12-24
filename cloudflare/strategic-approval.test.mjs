@@ -126,3 +126,77 @@ test("proposal mutation, decision and notice roll back together, then retry prec
   assert.equal(sql.prepare("SELECT stock FROM markets").get().stock, 60);
   assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM global_notices").get().n, 1);
 });
+
+test("strategic request has a longer timeout and retries one timed-out request without applying fallback", async t => {
+  const { db, sql } = fixture();
+  t.after(() => sql.close());
+  sql.exec("INSERT INTO universea_config (key,value) VALUES ('system_prompt','test only')");
+  const timeouts = [];
+  t.mock.method(AbortSignal, "timeout", ms => {
+    timeouts.push(ms);
+    return new AbortController().signal;
+  });
+  let strategyCalls = 0;
+  t.mock.method(globalThis,"fetch",async (_url,req) => {
+    const prompt = JSON.parse(req.body).messages[1].content;
+    let data = {};
+    if (prompt.startsWith("WARPBOUND Evren Durumu Özeti:")) {
+      assert.equal(timeouts.at(-1),60000);
+      if (++strategyCalls === 1) throw new Error("The operation was aborted due to timeout");
+      assert.match(prompt,/Önceki deneme/);
+      data = { proposals:[event,economy] };
+    } else assert.equal(timeouts.at(-1),22000);
+    return Response.json({choices:[{message:{content:JSON.stringify(data)}}]});
+  });
+  const result=await runUniverseaDirectorCycle({OPENROUTER_API_KEY:"fake-key"},db,BASE_WORLD,"cron");
+  assert.equal(strategyCalls,2);
+  assert.deepEqual(result.created_proposals.map(p=>p.auto_approved),[true,true]);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM universea_proposals WHERE id LIKE '%fallback%'").get().n,0);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM universea_logs WHERE trigger_name='cron:strategy_retry' AND ok=1").get().n,1);
+});
+
+test("long announcements and wrong raid fields remain rejected; exactly one model repair can yield safe proposals", async t => {
+  const { db, sql }=fixture();
+  t.after(()=>sql.close());
+  sql.exec("INSERT INTO universea_config (key,value) VALUES ('system_prompt','test only')");
+  const badEvent={...event,payload:{duration_hours:6,kragor_raid:{system_id:"kusak",count:2,hp:110,bounty_gpl:480,cargo_tons:2,commodity_id:"cevher"},announcement:"x".repeat(450)}};
+  const badEconomy={...economy,payload:{...economy.payload,announcement_en:"x".repeat(340)}};
+  let strategyCalls=0;
+  t.mock.method(globalThis,"fetch",async (_url,req)=>{
+    const prompt=JSON.parse(req.body).messages[1].content;
+    let data={};
+    if(prompt.startsWith("WARPBOUND Evren Durumu Özeti:")){
+      assert.match(prompt,/en fazla 240 karakter/);
+      assert.match(prompt,/"bounty": 480/);
+      if(++strategyCalls===1) data={proposals:[badEvent,badEconomy]};
+      else {
+        assert.match(prompt,/Doğrulama hataları: Duyuru metni/);
+        data={proposals:[event,economy]};
+      }
+    }
+    return Response.json({choices:[{message:{content:JSON.stringify(data)}}]});
+  });
+  const result=await runUniverseaDirectorCycle({OPENROUTER_API_KEY:"fake-key"},db,BASE_WORLD,"cron");
+  assert.equal(strategyCalls,2);
+  assert.deepEqual(result.created_proposals.map(p=>p.auto_approved),[true,true]);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM global_notices WHERE kind IN ('event','economy')").get().n,2);
+});
+
+test("two timed out requests still leave fallback for manual review and never apply game effects", async t=>{
+  const {db,sql}=fixture();
+  t.after(()=>sql.close());
+  sql.exec("INSERT INTO universea_config (key,value) VALUES ('system_prompt','test only')");
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async (_url,req)=>{
+    if(JSON.parse(req.body).messages[1].content.startsWith("WARPBOUND Evren Durumu Özeti:")){
+      calls++;
+      throw new Error("The operation was aborted due to timeout");
+    }
+    return Response.json({choices:[{message:{content:"{}"}}]});
+  });
+  const result=await runUniverseaDirectorCycle({OPENROUTER_API_KEY:"fake-key"},db,BASE_WORLD,"cron");
+  assert.equal(calls,2);
+  assert.deepEqual(result.created_proposals.map(p=>p.auto_approved),[false,false]);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM universea_proposals WHERE status='pending' AND id LIKE '%fallback%'").get().n,2);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM global_notices WHERE kind IN ('event','economy')").get().n,0);
+});
