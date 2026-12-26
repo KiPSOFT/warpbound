@@ -90,6 +90,7 @@ pub struct Drop {
 }
 pub const MAX_SHIELD: f64 = 40.;
 pub const AIM: f64 = 0.994521895; // six degrees
+pub const ASSIST_AIM: f64 = 0.961261696; // sixteen degrees; visible locked target only
 impl Simulation {
     pub fn centered(&self, pos: Vec3) -> bool {
         pos.sub(self.pilot.pos).norm().dot(self.pilot.basis.forward) >= AIM
@@ -159,7 +160,7 @@ mod tests {
         assert!(s.drops.is_empty());
     }
     #[test]
-    fn locked_or_unlocked_off_reticle_raiders_cannot_take_damage() {
+    fn locked_or_unlocked_side_or_rear_raiders_cannot_take_damage() {
         let mut s = fleet();
         let pilot = s.pilot.pos;
         let hp = s.raiders[0].hp;
@@ -179,6 +180,62 @@ mod tests {
         s.raiders[0].pos = pilot.add(s.pilot.basis.forward.scale(500.));
         s.fire_weapon().unwrap();
         assert_eq!(s.raiders[0].shield, shield - s.pilot.ship.weapon_damage());
+    }
+
+    #[test]
+    fn locked_visible_raider_gets_assist_but_unlocked_or_outside_does_not() {
+        let mut s = fleet();
+        let system = s.universe.systems.iter_mut().find(|sys| sys.id == "merkez").unwrap();
+        system.bodies.clear();
+        system.stations.clear();
+        let at = |s: &Simulation, forward: f64, right: f64| {
+            s.pilot.pos.add(s.pilot.basis.forward.scale(forward))
+                .add(s.pilot.basis.right.scale(right))
+        };
+        s.raiders[0].pos = at(&s, 500., 100.);
+        let shield = s.raiders[0].shield;
+        assert!(!s.centered(s.raiders[0].pos));
+        assert!(s.fire_weapon().is_err(), "unlocked: no assist");
+        s.pilot.locked_raider_id = Some(s.raiders[0].id.clone());
+        s.set_aim_assist_view(Some([-0.1, 0.1, -1., 1.]));
+        assert!(s.fire_weapon().is_err(), "offscreen in a narrow cockpit");
+        s.set_aim_assist_view(None);
+        assert!(s.fire_weapon().is_err(), "no assist outside cockpit view");
+        s.set_aim_assist_view(Some([-1., 1., -1., 1.]));
+        s.raiders[0].pos = at(&s, 500., 170.);
+        assert!(s.fire_weapon().is_err(), "outside the assist cone");
+        s.raiders[0].pos = at(&s, 500., 100.);
+        s.raiders[0].system_id = "sinir".into();
+        assert!(s.fire_weapon().is_err(), "no cross-system fire");
+        s.raiders[0].system_id = "merkez".into();
+        s.raiders[0].pos = at(&s, s.pilot.ship.weapon_range() + 100., 100.);
+        assert!(s.fire_weapon().is_err(), "no extended range");
+        s.raiders[0].pos = at(&s, 500., 100.);
+        assert_eq!(s.raiders[0].shield, shield);
+        assert!(s.fire_weapon().is_ok());
+        assert_eq!(s.raiders[0].shield, shield - s.pilot.ship.weapon_damage());
+        assert_eq!(s.pilot.player_beam_target, Some(s.raiders[0].pos));
+    }
+
+    #[test]
+    fn direct_target_takes_precedence_over_assisted_lock() {
+        let mut s = fleet();
+        let system = s.universe.systems.iter_mut().find(|sys| sys.id == "merkez").unwrap();
+        system.bodies.clear();
+        system.stations.clear();
+        let p = s.pilot.pos;
+        let b = s.pilot.basis;
+        s.raiders[0].pos = p.add(b.forward.scale(500.)).add(b.right.scale(100.));
+        s.pilot.locked_raider_id = Some(s.raiders[0].id.clone());
+        let mut other = s.raiders[0].clone();
+        other.id = "direct".into();
+        other.pos = p.add(b.forward.scale(700.));
+        s.raiders.push(other);
+        let shield = s.raiders[0].shield;
+        assert_eq!(s.aimed_raider().unwrap().id, "direct");
+        s.fire_weapon().unwrap();
+        assert_eq!(s.raiders[0].shield, shield);
+        assert_eq!(s.raiders[1].shield, shield - s.pilot.ship.weapon_damage());
     }
 
     #[test]

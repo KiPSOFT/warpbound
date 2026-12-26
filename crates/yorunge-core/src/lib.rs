@@ -221,6 +221,8 @@ pub struct Simulation {
     pub online_cargo: bool,
     pub pickups: Vec<(String, Vec3)>,
     pub combat_events: [u8; 3],
+    // Projected cockpit bounds (x/z and y/z); None disables assisted shots.
+    aim_assist_view: Option<[f64; 4]>,
     fleets: BTreeMap<String, Loadout>,
     pub universe: Universe,
     pub economy: EconomyState,
@@ -256,6 +258,7 @@ impl Simulation {
             online_cargo: false,
             pickups: Vec::new(),
             combat_events: [0; 3],
+            aim_assist_view: Some([-1., 1., -1., 1.]),
             fleets: BTreeMap::new(),
             raiders: Vec::new(),
             kragor_bases: Vec::new(),
@@ -550,35 +553,72 @@ impl Simulation {
             || delta.sub(self.pilot.basis.forward.scale(forward)).len() <= Self::KRAGOR_BASE_RADIUS)
     }
 
-    pub fn aimed_raider(&self) -> Option<&RaiderShip> {
+    // Assistance is limited to the visible cockpit window. The client supplies
+    // its actual HUD bounds; the simulation default is suitable for desktop tests.
+    pub fn set_aim_assist_view(&mut self, bounds: Option<[f64; 4]>) {
+        self.aim_assist_view = bounds;
+    }
+
+    pub fn in_aim_assist_zone(&self, pos: Vec3) -> bool {
+        let Some([left, right, bottom, top]) = self.aim_assist_view else { return false; };
+        let v = self.pilot.basis.world_to_local(pos.sub(self.pilot.pos));
+        v.z > 2.5 && v.norm().z >= combat::ASSIST_AIM
+            && (left..=right).contains(&(v.x / v.z))
+            && (bottom..=top).contains(&(v.y / v.z))
+    }
+
+    pub fn base_in_aim_zone(&self, pos: Vec3) -> bool {
+        self.base_in_reticle(pos) || self.in_aim_assist_zone(pos)
+    }
+
+    fn raider_in_aim_zone(&self, r: &RaiderShip) -> bool {
+        self.centered(r.pos)
+            || (self.pilot.locked_raider_id.as_deref() == Some(r.id.as_str())
+                && self.in_aim_assist_zone(r.pos))
+    }
+
+    fn aimed_kragor_targets(&self) -> (Option<&RaiderShip>, Option<&KragorBaseVisual>) {
         let p = &self.pilot;
-        let sys = self.universe.system(&p.system_id)?;
-        self.raiders.iter().filter(|r| r.system_id == p.system_id
+        if p.docked_station_id.is_some() || p.autopilot.is_some() {
+            return (None, None);
+        }
+        let Some(sys) = self.universe.system(&p.system_id) else { return (None, None); };
+        let distance = |pos: Vec3| pos.dist(p.pos);
+        let eligible_raiders = self.raiders.iter().filter(|r| r.system_id == p.system_id
             && r.respawn_timer <= 0. && r.hp > 0.
-            && r.pos.dist(p.pos) <= p.ship.weapon_range()
-            && self.centered(r.pos)
-            && segment_blocked(sys, p.pos, r.pos).is_none())
-            .min_by(|a,b| a.pos.dist(p.pos).total_cmp(&b.pos.dist(p.pos)))
+            && distance(r.pos) <= p.ship.weapon_range()
+            && self.raider_in_aim_zone(r)
+            && segment_blocked(sys, p.pos, r.pos).is_none());
+        let eligible_bases = self.kragor_bases.iter().filter(|b| b.system_id == p.system_id
+            && b.hp > 0. && distance(b.pos) <= Self::KRAGOR_BASE_RANGE
+            && self.base_in_aim_zone(b.pos)
+            && segment_blocked(sys, p.pos, b.pos).is_none());
+        let direct_raider = eligible_raiders.clone().filter(|r| self.centered(r.pos))
+            .min_by(|a,b| distance(a.pos).total_cmp(&distance(b.pos)));
+        let direct_base = eligible_bases.clone().filter(|b| self.base_in_reticle(b.pos))
+            .min_by(|a,b| distance(a.pos).total_cmp(&distance(b.pos)));
+        // A direct hit always takes precedence over assistance. Preserve the
+        // nearest directly aligned ship intercepting an aligned base.
+        match (direct_raider, direct_base) {
+            (Some(r), Some(b)) if distance(r.pos) < distance(b.pos) => return (Some(r), None),
+            (_, Some(b)) => return (None, Some(b)),
+            (Some(r), None) => return (Some(r), None),
+            _ => {}
+        }
+        // Only the locked ship can receive assisted fire. A revealed stationary
+        // base can be assisted when no ship is being directly or assist-aimed.
+        if let Some(r) = eligible_raiders.min_by(|a,b| distance(a.pos).total_cmp(&distance(b.pos))) {
+            return (Some(r), None);
+        }
+        (None, eligible_bases.min_by(|a,b| distance(a.pos).total_cmp(&distance(b.pos))))
+    }
+
+    pub fn aimed_raider(&self) -> Option<&RaiderShip> {
+        self.aimed_kragor_targets().0
     }
 
     pub fn aimed_kragor_base(&self) -> Option<&KragorBaseVisual> {
-        let pilot = &self.pilot;
-        if pilot.docked_station_id.is_some() || pilot.autopilot.is_some() {
-            return None;
-        }
-        let system = self.universe.system(&pilot.system_id)?;
-        let distance = |pos: Vec3| pos.dist(pilot.pos);
-        let base = self.kragor_bases.iter()
-            .filter(|b| b.system_id == pilot.system_id && b.hp > 0.
-                && self.base_in_reticle(b.pos)
-                && distance(b.pos) <= Self::KRAGOR_BASE_RANGE
-                && segment_blocked(system, pilot.pos, b.pos).is_none())
-            .min_by(|a, b| distance(a.pos).total_cmp(&distance(b.pos)))?;
-        // Only an actual aligned, eligible ship in front intercepts a base shot.
-        if self.aimed_raider().is_some_and(|r| distance(r.pos) < distance(base.pos)) {
-            return None;
-        }
-        Some(base)
+        self.aimed_kragor_targets().1
     }
 
     // Explain why an otherwise visible scanned base cannot be fired on.
@@ -734,6 +774,9 @@ impl Simulation {
         if self.pilot.docked_station_id.is_some() {
             return Err("İstasyondayken silahlar kilitlidir.".into());
         }
+        if self.pilot.autopilot.is_some() {
+            return Err("Ateş etmek için manuel uçuşa geç.".into());
+        }
         if self.pilot.weapon_cd > 0.0 {
             return Ok(String::new());
         }
@@ -747,14 +790,14 @@ impl Simulation {
                 .and_then(|sys| segment_blocked(sys, self.pilot.pos, rpos))
         };
 
-        // Target lock is a tracking aid, not an automatic hit. All Kragor
-        // ships must be in the reticle, within range and unobstructed.
+        // Unlocked ships require direct aim. A locked ship may use the
+        // limited visible assist zone, but range and clear sight still apply.
         let target_idx = self.aimed_raider().and_then(|target|
             self.raiders.iter().position(|r| r.id == target.id));
         let Some(idx) = target_idx else {
             if let Some(blocked_name) = self.raiders.iter()
                 .filter(|r| r.system_id == sys_id && r.respawn_timer <= 0. && r.hp > 0.
-                    && r.pos.dist(self.pilot.pos) <= weapon_range && self.centered(r.pos))
+                    && r.pos.dist(self.pilot.pos) <= weapon_range && self.raider_in_aim_zone(r))
                 .find_map(|r| los_blocker(r.pos))
             {
                 return Err(format!("Atış hattı kapalı: {blocked_name} aradan geçiyor."));
@@ -4170,6 +4213,33 @@ mod tests {
             sim.fire_weapon().is_ok(),
             "Player should be able to shoot when line of sight is clear"
         );
+    }
+
+    #[test]
+    fn assisted_fire_cannot_hit_a_raider_or_base_behind_a_station() {
+        let mut s = Simulation::new();
+        s.pilot.system_id = "sinir".into();
+        s.pilot.docked_station_id = None;
+        s.pilot.pos = Vec3::ZERO;
+        let target = s.pilot.basis.forward.scale(1000.).add(s.pilot.basis.right.scale(220.));
+        let station = s.universe.systems.iter_mut().find(|sys| sys.id == "sinir").unwrap();
+        station.bodies.clear();
+        station.stations.truncate(1);
+        station.stations[0].pos = target.scale(0.5);
+        station.stations[0].radius = 80.;
+        s.ensure_raiders_for_system("sinir");
+        s.raiders.truncate(1);
+        s.raiders[0].pos = target;
+        s.pilot.locked_raider_id = Some(s.raiders[0].id.clone());
+        s.kragor_bases.push(KragorBaseVisual {
+            id: "behind-station".into(), system_id: "sinir".into(), pos: target,
+            hp: 600., max_hp: 600., guard_count: 2, constructing: false,
+        });
+        assert!(!s.centered(target));
+        assert!(s.in_aim_assist_zone(target));
+        assert!(s.aimed_kragor_base().is_none());
+        assert!(s.fire_weapon().is_err());
+        assert_eq!(s.combat_events[0], 0);
     }
 
     #[test]

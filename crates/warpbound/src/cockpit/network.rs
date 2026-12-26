@@ -1128,6 +1128,40 @@ fn base_edge_is_fireable_but_out_of_range_or_behind_is_not() {
 }
 
 #[test]
+fn revealed_base_assist_respects_view_and_range_and_queues_only_a_valid_shot() {
+    let mut sim = Simulation::new();
+    sim.pilot.system_id = "sinir".into();
+    sim.pilot.docked_station_id = None;
+    sim.pilot.pos = yorunge_core::math::Vec3::ZERO;
+    let system = sim.universe.systems.iter_mut().find(|s| s.id == "sinir").unwrap();
+    system.bodies.clear();
+    system.stations.clear();
+    let forward = sim.pilot.basis.forward;
+    let right = sim.pilot.basis.right;
+    let at = forward.scale(1000.).add(right.scale(220.));
+    assert!(!sim.base_in_reticle(at));
+    sim.kragor_bases.push(yorunge_core::KragorBaseVisual {
+        id: "assist".into(), system_id: "sinir".into(), pos: at,
+        hp: 600., max_hp: 600., guard_count: 2, constructing: false,
+    });
+    let mut ui = Interface::new(&Context::default());
+    ui.net.backup = Some(Box::new(Simulation::new()));
+    sim.set_aim_assist_view(Some([-0.1, 0.1, -1., 1.]));
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty());
+    sim.set_aim_assist_view(Some([-1.,1.,-1.,1.]));
+    sim.kragor_bases[0].pos = forward.scale(1000.).add(right.scale(350.));
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty());
+    sim.kragor_bases[0].pos = at;
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert_eq!(ui.net.queue.pop_front().unwrap().0, "sync");
+    assert_eq!(ui.net.queue.pop_front().unwrap().1["base_id"], "assist");
+    assert_eq!(sim.pilot.player_beam_target, Some(at));
+    assert_eq!(sim.kragor_bases[0].hp, 600.);
+}
+
+#[test]
 fn cockpit_hail_and_followup_fire_use_the_same_authoritative_contact() {
     let mut sim = Simulation::new();
     sim.pilot.system_id = "sinir".into();

@@ -183,6 +183,27 @@ fn flight_dust(offset: Vec3, eye: Vec3) -> Option<(Vec3, f64)> {
     (fade > 0.).then_some((delta, fade))
 }
 
+// Use the same visible rectangle and focal length for HUD markers and aim assist.
+fn target_safe_rect(r: Rect, deck: f32) -> Rect {
+    let mut safe = r.shrink(46.);
+    safe.min.y += 30.;
+    safe.max.y = (r.bottom() - deck - 32.).max(safe.min.y);
+    safe
+}
+
+pub(super) fn aim_assist_bounds(r: Rect, deck: f32) -> Option<[f64; 4]> {
+    let safe = target_safe_rect(r, deck);
+    let f = r.height() * 0.83;
+    if !safe.is_positive() || f <= 0. { return None; }
+    let c = r.center();
+    Some([
+        ((safe.left() - c.x) / f) as f64,
+        ((safe.right() - c.x) / f) as f64,
+        ((c.y - safe.bottom()) / f) as f64,
+        ((c.y - safe.top()) / f) as f64,
+    ])
+}
+
 pub fn targets(
     p: &Painter,
     r: Rect,
@@ -196,9 +217,7 @@ pub fn targets(
     let Some(sys) = s.universe.system(&a.system_id) else {
         return;
     };
-    let mut safe = r.shrink(46.);
-    safe.min.y += 30.;
-    safe.max.y = (r.bottom() - deck - 32.).max(safe.min.y);
+    let safe = target_safe_rect(r, deck);
     if !safe.is_positive() {
         return;
     }
@@ -437,7 +456,10 @@ pub fn targets(
             );
         }
         if aimed_raider.is_some_and(|target| target.id == enemy.id) {
-            text(p, at + vec2(0., size + 10.), tr(en, "NİŞANDA", "IN SIGHT"), 12., GOLD);
+            let label = if s.centered(enemy.pos) {
+                tr(en, "NİŞANDA", "IN SIGHT")
+            } else { tr(en, "NİŞAN YARDIMI", "AIM ASSIST") };
+            text(p, at + vec2(0., size + 10.), label, 12., GOLD);
         }
         let call = enemy.name.split_whitespace().last().unwrap_or("");
         let label = format!(
@@ -579,7 +601,9 @@ pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool, next_base_shot: f6
         let label = if remaining > 0. {
             format!("{} · {remaining:.1}s", tr(en, "Üs atışı hazırlanıyor", "Base shot recharging"))
         } else {
-            format!("{} · {:.0}%", tr(en, "Üsse ateş et", "Fire at base"), 100. * base.hp / base.max_hp.max(1.))
+            format!("{} · {:.0}%", if s.base_in_reticle(base.pos) {
+                tr(en, "Üsse ateş et", "Fire at base")
+            } else { tr(en, "Yardımlı üs atışı", "Assisted base shot") }, 100. * base.hp / base.max_hp.max(1.))
         };
         return button(ui, &label, "X", RED).clicked().then_some("fire_weapon");
     }
@@ -591,7 +615,7 @@ pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool, next_base_shot: f6
                 tr(en, "Üs: manuel uçuş gerekli", "Base: manual flight required")
             } else if dist > Simulation::KRAGOR_BASE_RANGE {
                 tr(en, "Üs menzil dışında", "Base out of range")
-            } else if !s.base_in_reticle(base.pos) {
+            } else if !s.base_in_aim_zone(base.pos) {
                 tr(en, "Üsse nişan al", "Aim at base")
             } else {
                 tr(en, "Üs: atış hattı kapalı", "Base: firing path blocked")
@@ -614,7 +638,8 @@ pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool, next_base_shot: f6
         let label = if ready {
             format!(
                 "{} · {:.0}%",
-                tr(en, "Ateş et", "Fire"),
+                if s.centered(e.pos) { tr(en, "Ateş et", "Fire") }
+                else { tr(en, "Yardımlı atış", "Assisted fire") },
                 100. * e.hp / e.max_hp.max(1.)
             )
         } else {

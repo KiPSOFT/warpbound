@@ -79,6 +79,7 @@
     }
   },
   "messages": {
+    "Ateş etmek için manuel uçuşa geç.": "Switch to manual flight to fire.",
     "Geçersiz JSON": "Invalid JSON.",
     "İsim 2-24 karakter olmalıdır.": "Name must be 2–24 characters.",
     "Geçerli bir e-posta adresi girin.": "Enter a valid email address.",

@@ -16,6 +16,19 @@ fn timer(seconds: u64, en: bool) -> String {
     format!("{h} {} {m:02} {}", tr(en, "sa", "h"), tr(en, "dk", "min"))
 }
 
+// Exploration is local to the pilot's current system. The Galactic Board and
+// chart keep the entire campaign; recently destroyed bases belong there only.
+fn live_local_system<'a>(data: &'a Value, system_id: &str) -> Option<&'a Value> {
+    rows(&data["systems"]).iter().find(|system| {
+        system["system_id"].as_str() == Some(system_id)
+            && rows(&system["bases"]).iter().any(is_live_base)
+    })
+}
+
+fn is_live_base(base: &Value) -> bool {
+    matches!(base["state"].as_str(), Some("active" | "constructing"))
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     s: &Simulation,
@@ -23,13 +36,8 @@ pub(super) fn show(
     en: bool,
 ) -> Option<Value> {
     let data = &net.data["kragor_campaign"];
-    let systems = rows(&data["systems"]);
-    if systems.is_empty() {
-        return None;
-    }
+    let local = live_local_system(data, &s.pilot.system_id)?;
     let mut cmd = None;
-    let mut sorted: Vec<_> = systems.iter().collect();
-    sorted.sort_by_key(|sys| sys["system_id"].as_str() != Some(s.pilot.system_id.as_str()));
     services::card(ui, |ui| {
         services::title(ui, tr(en, "KRAGOR İSTİHBARATI", "KRAGOR INTELLIGENCE"));
         ui.label(tr(
@@ -37,9 +45,9 @@ pub(super) fn show(
             "İstihbarat yalnızca arama bölgesini verir. Hedefi yakından tara; hasar bütün pilotlar için ortaktır.",
             "Intelligence gives only a search area. Scan up close; damage is shared across all pilots.",
         ));
-        for system in sorted {
-            let Some(system_id) = system["system_id"].as_str() else { continue };
-            let here = system_id == s.pilot.system_id;
+        {
+            let system = local;
+            let system_id = s.pilot.system_id.as_str();
             let name = name_localized(system, en);
             let kragor = system["owner"] == "kragor";
             ui.separator();
@@ -53,7 +61,7 @@ pub(super) fn show(
                     tr(en, "faal üs", "active bases"),
                 ),
             );
-            for base in rows(&system["bases"]) {
+            for base in rows(&system["bases"]).iter().filter(|base| is_live_base(base)) {
                 let Some(id) = base["id"].as_str() else { continue };
                 let area = base[if en { "anchor_name_en" } else { "anchor_name" }].as_str().unwrap_or("");
                 let state = base["state"].as_str().unwrap_or_default();
@@ -64,21 +72,10 @@ pub(super) fn show(
                         timer(base["remaining_seconds"].as_u64().unwrap_or(0), en),
                     ),
                     "active" => tr(en, "Faal üs", "Operational base").into(),
-                    "destroyed" => tr(en, "Yok edildi", "Destroyed").into(),
                     _ => continue,
                 };
                 ui.push_id(id, |ui| {
                     ui.label(format!("{area} · {status}"));
-                    if state == "destroyed" {
-                        let contributors = base["contributors"].as_u64().unwrap_or_default();
-                        ui.label(format!(
-                            "{}: {contributors} · {}: {}",
-                            tr(en, "Katkı veren pilot", "Contributing pilots"),
-                            tr(en, "Verdiğin hasar", "Your damage"),
-                            base["your_damage"],
-                        ));
-                        return;
-                    }
                     let count = base["guard_count"].as_u64().unwrap_or(2).clamp(2,5);
                     let priority = base["defense_priority"].as_u64()
                         .map(|p| format!(" · {} {p}/5", tr(en, "Öncelik", "Priority")))
@@ -92,13 +89,11 @@ pub(super) fn show(
                             base["contributors"], tr(en, "pilot", "pilots"), base["your_damage"],
                             tr(en, "hasarın", "your damage"),
                         ));
-                        if here {
-                            ui.label(tr(en,
-                                "Kokpitte üssü nişangâha al. Manuel uçuşta 1,8 km içinde normal ateş tuşunu kullan (X).",
-                                "Aim at the base in the cockpit. In manual flight, use normal fire (X) within 1.8 km.",
-                            ));
-                        }
-                    } else if here {
+                        ui.label(tr(en,
+                            "Kokpitte üssü nişangâha al. Manuel uçuşta 1,8 km içinde normal ateş tuşunu kullan (X).",
+                            "Aim at the base in the cockpit. In manual flight, use normal fire (X) within 1.8 km.",
+                        ));
+                    } else {
                         let body = base["anchor_id"].as_str()
                             .and_then(|id| s.universe.system(system_id)?.bodies.iter().find(|b| b.id == id));
                         ui.horizontal_wrapped(|ui| {
@@ -127,4 +122,27 @@ pub(super) fn show(
         }
     });
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exploration_lists_only_live_bases_in_the_current_system() {
+        let data = json!({"systems":[
+            {"system_id":"sinir","bases":[{"id":"live","state":"active"},{"id":"old","state":"destroyed"}]},
+            {"system_id":"kusak","bases":[{"id":"building","state":"constructing"}]},
+            {"system_id":"empty","bases":[{"id":"removed","state":"destroyed"}]},
+        ]});
+        assert!(live_local_system(&data, "merkez").is_none());
+        assert!(live_local_system(&data, "empty").is_none());
+        let local = live_local_system(&data, "sinir").unwrap();
+        let ids: Vec<_> = rows(&local["bases"]).iter().filter(|b| is_live_base(b))
+            .map(|b| b["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["live"]);
+        let local = live_local_system(&data, "kusak").unwrap();
+        assert_eq!(local["bases"][0]["id"], "building");
+        assert_eq!(rows(&data["systems"]).len(), 3, "global campaign stays intact");
+    }
 }

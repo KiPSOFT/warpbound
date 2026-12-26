@@ -533,7 +533,7 @@ impl Interface {
                         tr(self.en, "Üsse ateş etmek için manuel uçuşa geç.", "Switch to manual flight to fire at the base.").to_owned()
                     } else if dist > Simulation::KRAGOR_BASE_RANGE {
                         format!("{} · {:.2} km / 1.8 km", tr(self.en, "Üs menzil dışında", "Base out of range"), dist / 1000.)
-                    } else if !s.base_in_reticle(base.pos) {
+                    } else if !s.base_in_aim_zone(base.pos) {
                         tr(self.en, "Kragor üssünü nişangâha al.", "Aim at the Kragor base.").to_owned()
                     } else if !self.net.online() {
                         tr(self.en, "Üs saldırısı için pilot hesabıyla giriş yap.", "Sign in to a pilot account to attack the base.").to_owned()
@@ -627,6 +627,14 @@ impl Interface {
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
         let mobile = mobile::Layout::new(rect, self.touch_ui);
+        // Only assist in the forward cockpit. Match the target HUD's visible
+        // region so a locked ship behind an instrument panel is not fireable
+        // through assistance on narrow phones or short landscape windows.
+        let k = (rect.width() / 1040.).min(rect.height() / 660.).clamp(0.42, 1.);
+        let deck = if mobile.compact { 54. } else { 172. * k };
+        s.set_aim_assist_view(if orbit.is_none() {
+            effects::aim_assist_bounds(rect, deck)
+        } else { None });
         self.flight_ui_regions.fill(None);
         let docked = s.pilot.docked_station_id.is_some();
         let show_pad = ctx.input(|i| i.focused)
