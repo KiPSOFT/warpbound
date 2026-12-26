@@ -724,7 +724,9 @@ impl World {
         if let Some(walk) = &deck_walk {
             let b = pilot.basis;
             let accent = walk.layout.accent;
-            add(10, walk.layout.mesh, pilot.pos, 1., 0., 0.,
+            add(10, walk.layout.mesh, pilot.pos, 1.,
+                (pilot.fuel / pilot.ship.max_fuel().max(1.)).clamp(0.,1.),
+                (pilot.hull / pilot.ship.max_hull().max(1.)).clamp(0.,1.),
                 Vec3::new(walk.layout.half_width,walk.layout.half_length,walk.layout.bays as f64),
                 Vec3::new(accent[0] as f64, accent[1] as f64, accent[2] as f64),
                 [b.right, b.up, b.forward]);
@@ -1534,10 +1536,11 @@ mod tests {
             world.orbit = name.starts_with("external").then(Default::default);
             world.deck_walk = name.starts_with("crew_deck_").then(|| {
                 let mut w = crate::crew_deck::DeckWalk::new(&sim.pilot);
-                if name.ends_with("_walked") || name.ends_with("_front") {
-                    for _ in 0..27 { w.step(1.,0.,0.05); }
+                if name.ends_with("_walked") || name.contains("_front") {
+                    for _ in 0..if name.contains("_front") { 12 } else { 27 } { w.step(1.,0.,0.05); }
+                    if name.ends_with("_front_angle") { for _ in 0..7 { w.step(0.,1.,0.05); } }
                     w.touch_start(0.,0.);
-                    w.look(if name.ends_with("_front") { 524. } else { 95. },-8.);
+                    w.look(if name.ends_with("_front_angle") { 585. } else if name.ends_with("_front") { 524. } else { 95. },-8.);
                     w.button(false);
                 }
                 w
@@ -1739,6 +1742,8 @@ mod tests {
                 assert_ne!(first, walked);
                 let front = render(&flight, &format!("crew_deck_{name}_front"));
                 assert_ne!(walked, front);
+                let angle=render(&flight,&format!("crew_deck_{name}_front_angle"));
+                assert_ne!(front,angle);
             }
             return;
         }

@@ -75,6 +75,9 @@ impl DeckWalk {
         // the player capsule; normal walking cannot cross the hull.
         self.pos.x = self.pos.x.clamp(-self.layout.half_width + 9., self.layout.half_width - 9.);
         self.pos.z = self.pos.z.clamp(-self.layout.half_length + 7., self.layout.half_length - 10.);
+        if self.pos.x.abs() < 4.8 {
+            self.pos.z = self.pos.z.min(self.layout.half_length - 12.0);
+        }
     }
     pub fn camera(&self, pilot: &PilotState) -> (Vec3, Basis) {
         let b = pilot.basis;
@@ -176,6 +179,59 @@ impl Geometry {
             let (y,z)=(v[4],v[5]);v[4]=y*cs-z*sn;v[5]=y*sn+z*cs;
         }
     }
+    // Rotate around two axes to form inward-canted instrument wings.
+    fn angled(&mut self, center:[f32;3], half:[f32;3], pitch:f32,yaw:f32,color:[f32;4]) {
+        let first=self.vertices.len();
+        self.slope([0.,0.,0.],half,pitch,color);
+        let (sn,cs)=yaw.sin_cos();
+        for v in &mut self.vertices[first..] {
+            let (x,z)=(v[0],v[2]);v[0]=center[0]+x*cs+z*sn;v[1]+=center[1];v[2]=center[2]-x*sn+z*cs;
+            let (x,z)=(v[3],v[5]);v[3]=x*cs+z*sn;v[5]=-x*sn+z*cs;
+        }
+    }
+    // Actual two-dimensional surface for instrument graphics. Per-vertex RG
+    // carry screen UV, separate from the surrounding panel material.
+    fn display(&mut self, center:[f32;3],half:[f32;2],pitch:f32,yaw:f32,kind:f32) {
+        let (sp,cp)=pitch.sin_cos();let (sy,cy)=yaw.sin_cos();
+        let n=[sp*sy,cp,sp*cy];
+        let base=self.vertices.len() as u16;
+        for (u,v) in [(0.,0.),(1.,0.),(1.,1.),(0.,1.)] {
+            let x=(2.*u-1.)*half[0];let z=(2.*v-1.)*half[1];
+            self.vertices.push([center[0]+x*cy+z*cp*sy+n[0]*0.23,center[1]-z*sp+n[1]*0.23,
+                center[2]-x*sy+z*cp*cy+n[2]*0.23,n[0],n[1],n[2],u,v,0.,kind]);
+        }
+        self.indices.extend([base,base+2,base+1,base,base+3,base+2]);
+    }
+    fn round_y(&mut self, x:f32,z:f32,ymin:f32,ymax:f32,r:f32,color:[f32;4]) {
+        for i in 0..16 {
+            let a=i as f32*std::f32::consts::TAU/16.;let b=(i+1) as f32*std::f32::consts::TAU/16.;
+            let (sa,ca)=a.sin_cos();let (sb,cb)=b.sin_cos();
+            self.facet(&[[x+r*ca,ymin,z+r*sa],[x+r*ca,ymax,z+r*sa],
+                [x+r*cb,ymax,z+r*sb],[x+r*cb,ymin,z+r*sb]],color);
+        }
+    }
+    fn cushion(&mut self,c:[f32;3],r:[f32;3],color:[f32;4]) {
+        const S:usize=24; const R:usize=12;
+        let base=self.vertices.len() as u16;
+        for j in 0..=R {
+            let th=-std::f32::consts::FRAC_PI_2 + j as f32/R as f32*std::f32::consts::PI;
+            let (st,ct)=th.sin_cos();
+            for i in 0..=S {
+                let ph=i as f32/S as f32*std::f32::consts::TAU;
+                let (sp,cp)=ph.sin_cos();
+                let d=[ct*cp,st,ct*sp];
+                // Squared-off rounded cushion shape, softer than a chamfer.
+                let shape=d.map(|v| v.signum()*v.abs().powf(0.64));
+                let n=Vec3::new((d[0]/r[0]) as f64,(d[1]/r[1]) as f64,(d[2]/r[2]) as f64).norm();
+                self.vertices.push([c[0]+r[0]*shape[0],c[1]+r[1]*shape[1],c[2]+r[2]*shape[2],
+                  n.x as f32,n.y as f32,n.z as f32,color[0],color[1],color[2],color[3]]);
+            }
+        }
+        for j in 0..R {for i in 0..S {
+            let a=base+(j*(S+1)+i) as u16;let b=a+(S+1) as u16;
+            self.indices.extend([a,b,a+1,a+1,b,b+1]);
+        }}
+    }
     fn tube_z(&mut self, cx:f32, cy:f32, zmin:f32,zmax:f32,r:f32,color:[f32;4]) {
         for i in 0..16 {
             let a=i as f32*std::f32::consts::TAU/16.;let b=(i+1) as f32*std::f32::consts::TAU/16.;
@@ -212,7 +268,7 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     g.cuboid([0.,15.,-l],[w,15.,1.],wall);
     g.cuboid([0.,5.,l],[w,5.,1.],wall);
     g.cuboid([0.,27.,l],[w,4.,1.],wall);
-    g.chamfer([0.,17.,l],[1.2,8.,1.5],0.35,trim);
+    // Clear central sight line; the windshield load is carried by the side frames.
     let spacing=2.*l/layout.bays as f32;
     for side in [-1.,1.] {
         g.cuboid([side*w,6.,0.],[1.,6.,l],wall);
@@ -285,21 +341,92 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
             g.chamfer([side*5.5,29.13,z],[0.72,0.08,(spacing*0.24).min(5.7)],0.05,white);
             g.cuboid([side*6.3,0.03,z],[0.31,0.03,length],trim);
         }
-        g.chamfer([side*(w*0.50),5.0,l-4.6],[w*0.40,4.8,2.9],0.65,console);
-        g.slope([side*(w*0.50),10.0,l-4.5],[w*0.33,0.30,2.0],-0.23,screen);
-        // Window bottom sill and overhead instrument frame.
-        g.chamfer([side*(w*0.5),10.4,l-1.2],[w*0.46,0.55,0.65],0.22,trim);
-        g.chamfer([side*(w*0.5),24.3,l-1.2],[w*0.46,0.55,0.65],0.22,trim);
+        // Wide front windshield, with a deep sill, angled braces and
+        // lowered pillars rather than a huge central obstruction.
+        g.chamfer([side*(w*0.5),10.4,l-1.2],[w*0.46,0.48,0.65],0.22,trim);
+        g.chamfer([side*(w*0.5),24.3,l-1.2],[w*0.46,0.48,0.65],0.22,trim);
+        g.beam([side*(w-1.9),10.4,l-1.8],[side*(w-5.0),24.3,l-1.8],0.82,0.7,trim);
+        g.chamfer([side*(w-1.6),17.2,l-1.2],[0.60,7.0,0.8],0.26,dark);
     }
-    // Flight seat: base, articulated armrests, contoured back and headrest.
-    g.chamfer([0.,1.8,l-5.],[3.1,1.5,2.4],0.5,trim);
-    g.chamfer([0.,4.8,l-5.],[0.9,2.6,0.9],0.3,console);
-    g.chamfer([0.,7.5,l-5.],[2.7,0.8,2.3],0.46,dark);
-    g.slope([0.,11.,l-7.0],[2.65,3.3,0.7],-0.15,dark);
-    g.chamfer([0.,15.1,l-7.4],[1.5,1.0,0.65],0.38,dark);
+    // Flight deck: a real curved console assembly and clear central footwell.
+    let wing = (w*0.30).min(10.0);
+    let screen_half = (wing*0.79).min(6.4);
+    let central_z=l-4.1;
+    g.chamfer([0.,9.25,central_z],[4.5,1.55,2.9],0.82,console);
+    g.angled([0.,11.1,central_z],[4.4,0.35,2.95],-0.54,0.,dark);
+    g.display([0.,11.45,central_z],[3.9,2.52],-0.54,0.,0.52);
+    // Two canted multifunction MFDs wrap around the pilot. Supports only
+    // at the sides to leave a tactile footwell below the main display.
     for side in [-1.,1.] {
-        g.chamfer([side*3.2,9.0,l-5.6],[0.55,0.6,2.1],0.25,console);
+        let x=side*(wing+4.1);
+        let z=l-4.9;
+        let yaw=-side*0.20;
+        g.chamfer([x,4.4,l-3.3],[wing*0.77,4.3,2.0],0.92,console);
+        g.angled([x,9.1,z],[wing,1.45,3.7],-0.35,yaw,console);
+        g.angled([x,11.1,z+1.0],[screen_half+0.48,0.45,2.75],-0.66,yaw,dark);
+        g.display([x,11.5,z+1.0],[screen_half,2.41],-0.66,yaw,if side<0.{0.51}else{0.53});
+        // Bezel bolts, recessed tactile keypad, rotary encoders.
+        let key_width=wing*1.65;
+        for row in 0..2 {
+            for n in 0..9 {
+                let xx=x-key_width*0.5+n as f32*key_width/8.;
+                let zz=z-2.38-row as f32*0.67;
+                g.chamfer([xx,10.02,zz],[0.27,0.15,0.22],0.08,if n==1&&row==0{accent}else{trim});
+            }
+        }
+        for n in [-1.,1.] {
+            g.round_y(x+n*wing*0.73,z-1.65,10.15,10.62,0.46,dark);
+            g.cuboid([x+n*wing*0.73,10.66,z-1.65],[0.07,0.055,0.30],white);
+        }
+        g.chamfer([side*(w-5.25),8.7,l-6.4],[2.1,1.05,3.8],0.47,console);
+        g.display([side*(w-5.25),9.85,l-6.4],[1.75,3.1],-0.24,0.,0.53);
     }
+    // Recessed central pedestal, pedal plates and instrument cross beam.
+    g.chamfer([0.,1.0,l-1.8],[3.9,0.8,2.3],0.38,trim);
+    g.chamfer([0.,6.3,l-1.5],[2.1,4.4,1.4],0.45,console);
+    for side in [-1.,1.] {
+        g.slope([side*1.85,1.45,l-2.9],[1.12,0.22,1.5],0.53,trim);
+        for n in 0..4 {g.cuboid([side*1.85,1.96,l-3.45+n as f32*0.38],[0.90,0.10,0.09],dark);}
+    }
+    // Contoured crash seat: rails, frame, padded segmented cushions, rear
+    // structural shell, articulated armrests, HOTAS-style flight controls.
+    let sz=l-7.2;
+    for side in [-1.,1.] {
+        g.chamfer([side*2.15,0.46,sz],[0.55,0.45,3.65],0.24,trim);
+        g.chamfer([side*1.8,2.1,sz],[0.65,1.42,2.55],0.36,console);
+    }
+    g.chamfer([0.,3.3,sz],[3.0,1.0,2.35],0.55,console);
+    g.cushion([0.,4.3,sz],[2.62,0.77,2.0],dark);
+    // Seat angled back from the pilot, with fabric cushion and shell layers.
+    g.slope([0.,8.0,sz-2.1],[2.85,3.75,0.72],0.19,console);
+    g.slope([0.,8.0,sz-2.43],[2.45,3.42,0.32],0.19,panel);
+    g.cushion([0.,8.0,sz-1.72],[2.21,3.05,0.65],dark);
+    g.cushion([0.,12.3,sz-3.05],[1.64,1.24,0.82],console);
+    g.cushion([0.,12.3,sz-2.28],[1.39,1.03,0.52],dark);
+    for side in [-1.,1.] {
+        g.slope([side*2.47,7.8,sz-1.73],[0.53,2.6,0.67],0.19,dark);
+        g.chamfer([side*2.7,5.0,sz],[0.73,0.58,2.04],0.43,dark);
+        g.chamfer([side*3.35,4.9,sz-0.80],[0.5,1.65,0.67],0.32,trim);
+        g.chamfer([side*3.45,6.6,sz+0.10],[0.83,0.49,2.1],0.32,console);
+        g.chamfer([side*3.45,7.03,sz-0.10],[0.73,0.20,1.73],0.17,dark);
+        let controller_x=side*3.45;
+        g.round_y(controller_x,sz+1.40,7.2,8.5,0.36,trim);
+        if side>0. {
+            g.angled([controller_x,8.5,sz+1.42],[0.44,0.92,0.39],-0.15,0.12,dark);
+            g.chamfer([controller_x,9.36,sz+1.40],[0.48,0.34,0.45],0.24,console);
+            g.cuboid([controller_x,9.70,sz+1.40],[0.17,0.09,0.17],accent);
+        } else {
+            g.chamfer([controller_x,8.40,sz+1.42],[0.83,0.46,0.49],0.24,dark);
+            g.cuboid([controller_x-0.52,8.88,sz+1.42],[0.13,0.06,0.15],accent);
+        }
+        // Visible rear seat strut and fasteners.
+        g.slope([side*1.90,8.0,sz-2.85],[0.18,2.9,0.13],0.19,trim);
+        for y in [6.,9.8] {
+            g.cuboid([side*1.90,y,sz-3.05],[0.19,0.18,0.10],dark);
+        }
+    }
+    g.chamfer([0.,8.7,sz-2.94],[0.61,0.25,0.13],0.10,console);
+    g.cuboid([0.,8.72,sz-3.10],[0.17,0.09,0.08],accent);
     // Bulkhead hatch: recessed double sliding doors with central seam,
     // warning tread, metallic seals, controls and recessed status indicator.
     g.chamfer([0.,13.,-l+1.1],[7.5,13.,0.8],0.85,trim);

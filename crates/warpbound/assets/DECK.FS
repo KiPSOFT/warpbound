@@ -76,6 +76,43 @@ void main() {
     } else if (code > .45 && code < .55) {
         // Dark functional displays: fine graphs and occasional small status
         // pixels over anti-reflective glass, not solid glowing tablet faces.
+        if (code > .505) {
+            // Glass instrument panels use true per-vertex UVs. Restrained
+            // backlit mission instruments, attitude bands and radar arcs.
+            vec2 q=vColor.rg;
+            vec2 d=(q-.5)*vec2(1.0,1.30);
+            float frame=step(.018,q.x)*step(q.x,.982)*step(.025,q.y)*step(q.y,.975);
+            float fineGrid=(1.-smoothstep(.008,.017,abs(fract(q.x*12.)-.5)))
+                         +(1.-smoothstep(.008,.017,abs(fract(q.y*7.)-.5)));
+            float tick=step(.84,fract(q.x*22.))*step(q.y,.09);
+            float bars=step(fract(q.y*11.),.40)*step(.08,q.x)*step(q.x,.30+.18*sin(floor(q.y*11.)*2.3));
+            vec3 ink=vec3(.004,.012,.017) + vec3(.026,.075,.072)*fineGrid*.25;
+            if (code < .515) {
+                float horizon=.52+.022*sin(q.x*4.5);
+                float hud=1.-smoothstep(.003,.010,abs(q.y-horizon));
+                float ladder=(1.-smoothstep(.012,.038,abs(fract(q.y*9.)-.5)))*step(abs(q.x-.5),.18);
+                float tape=(step(q.x,.08)+step(.92,q.x))*(1.-smoothstep(.006,.04,abs(fract(q.y*18.)-.5)));
+                ink += vec3(.16,.46,.37)*(hud+ladder*.8+tape*.65)+vec3(.018,.035,.058)*step(.5,q.y);
+            } else if (code < .525) {
+                float rr=length(d);
+                float circles=1.-smoothstep(.004,.015,abs(fract(rr*7.)-.5));
+                circles*=1.-smoothstep(.38,.42,rr);
+                float aim=atan(d.y,d.x);
+                float spokes=(1.-smoothstep(.010,.04,abs(sin(aim*4.))))*step(rr,.41);
+                float sweep=pow(max(0.,dot(normalize(d+vec2(.0001)),vec2(.83,.55))),28.)*step(rr,.40);
+                float icon=exp(-length(d-vec2(.17,-.11))*155.0)+exp(-length(d+vec2(.12,-.21))*155.0);
+                ink += vec3(.12,.46,.40)*(circles*.60+spokes*.35+sweep*.47+icon*.9);
+            } else {
+                float curve=1.-smoothstep(.005,.015,abs(q.y-(.62+.04*sin(q.x*15.)+.025*sin(q.x*40.))))*step(.40,q.x);
+                // The display's two vertical bars are real local ship
+                // telemetry, read-only: fuel fraction and hull fraction.
+                float fuel=step(.76,q.x)*step(q.x,.83)*step(q.y,clamp(upSpin.w,0.,1.))*step(fract(q.y*14.),.55);
+                float hull=step(.87,q.x)*step(q.x,.94)*step(q.y,clamp(forwardType.w,0.,1.))*step(fract(q.y*14.),.55);
+                ink += vec3(.11,.41,.34)*(bars*.52+curve*.72)+vec3(.40,.29,.11)*fuel*.68+vec3(.12,.48,.37)*hull*.68;
+            }
+            ink+=vec3(.39,.30,.12)*tick*.7;
+            col=mix(vec3(.006,.010,.014),ink*.63,frame)+vec3(.015)*pow(1.-ndv,3.)+highlight*.13;
+        } else {
         vec2 grid = uv*vec2(.52,.64);
         float row = 1.0-smoothstep(.014,.07,abs(fract(grid.y)-.5));
         float trace = 1.0-smoothstep(.02,.075,abs(fract(grid.y*.58)-(.52+.18*sin(grid.x*3.0)+.08*sin(grid.x*9.0))));
@@ -83,6 +120,7 @@ void main() {
         vec3 phosphor = mix(vec3(.08,.38,.40),vec3(.48,.42,.17),blocks);
         col = vec3(.011,.020,.028)+phosphor*(.07*row+.34*trace+.12*blocks)
              + vec3(.15,.20,.24)*spec*atten*.23+vec3(.02)*pow(1.0-ndv,3.0);
+        }
     } else if (code > .55 && code < .65) {
         col = base*.52 + tint.rgb*.17;
     } else if (code > .65 && code < .75) {
