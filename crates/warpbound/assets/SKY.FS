@@ -71,9 +71,28 @@ void main() {
         float u = max(0.0,x)/max(extent,.04);
         float ion = exp(-abs(y)/(0.002+0.015*u));
         float dust = exp(-abs(y+0.21*x*x)/(0.004+0.09*u));
-        float fade = smoothstep(-0.003,0.01,x)*exp(-u*5.3)*smoothstep(0.4,0.94,dot(ray,head));
-        rgb += (vec3(0.24,0.62,1.0)*ion + vec3(0.83,0.72,0.51)*dust)*fade*smoothstep(.01,.1,extent);
+        float fade = smoothstep(-0.003,0.01,x)*exp(-u*(objX.z>0.5?3.6:5.3))*smoothstep(0.4,0.94,dot(ray,head));
+        rgb += (vec3(0.24,0.62,1.0)*ion + vec3(0.83,0.72,0.51)*dust)*fade*smoothstep(.01,.1,extent)*(objX.z>0.5?1.65:1.0);
         rgb += vec3(0.54,0.96,1.0)*(1.6*exp(-r*250.0)+0.42*exp(-r*36.0));
+    }
+    // A short, distant reflected meteoroid stream (cosmetic, no collision).
+    // All pilots use the synchronized event clock instead of their own launch time.
+    if (mode == 4 && objX.y >= 0.0) {
+        vec3 radiant=normalize(vec3(sin(seed),.37,cos(seed)));
+        vec3 axis=normalize(cross(vec3(.12,1.0,.22),radiant));
+        vec3 acrossAxis=cross(radiant,axis);
+        for (int i=0;i<16;i++) {
+            float k=float(i), phase=fract(objX.y*.20+k*.61803);
+            float spread=.38*sin(k*2.39996);
+            vec3 head=normalize(radiant+axis*(phase-.5)*.92+acrossAxis*spread);
+            vec3 drift=normalize(axis-head*dot(axis,head));
+            float along=dot(ray-head,drift), across=dot(ray-head,cross(head,drift));
+            float band=exp(-abs(across)*390.0)*smoothstep(-.058,-.002,along)
+                *(1.0-smoothstep(.001,.006,along))*smoothstep(.85,.995,dot(ray,head));
+            float tip=exp(-length(ray-head)*270.0);
+            float flash=pow(sin(phase*3.14159),1.3);
+            rgb += vec3(.56,.67,.78)*(band*.82+tip*1.2)*flash;
+        }
     }
     // Compress bright knots so instrument labels remain readable.
     rgb /= 1.0 + 0.48*max(rgb.r,max(rgb.g,rgb.b));

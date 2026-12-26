@@ -27,6 +27,7 @@ import {
   commitStrategicDecision,
   strategicProposalTextIsSafe,
   strategicReviewReason,
+  validSkyEvent,
 } from "./strategic-approval.js";
 
 export const DEFAULT_UNIVERSEA_MODEL = "google/gemini-2.5-flash";
@@ -1387,6 +1388,7 @@ Yukarıdaki onaylanan olayları, açılan sistemleri, aktif tehlikeleri, ekonomi
 - Otomatik sınırlar: olay 1–12 saat, en fazla ±20 t stok, tehlike 0,5–2,5 DPS veya en fazla iki Kragor (60–125 gövde, 250–500 GPL ödül, 1–2 t yük, clear_others=false). Tehlike ile akını aynı olaya koyma; Merkez'i hedefleme.
 - Çarpanlar: görev ödülü 0,85–1,20; fiyat ve tamir 0,90–1,15; en çok iki emtia 0,90–1,20. Uygulanmayacak alanları tamamen çıkar.
 - Başlıklar (TR/EN) en fazla 90 karakter, özetler en fazla 240, duyurular (announcement ve announcement_en) her dilde en fazla 240 karakter ve TEK SATIR olmalı. Bağlantı, HTML, kontrol karakteri veya izin verilmeyen alan ekleme. Yüzde, ödül ve miktar iddiaları yalnızca payload'da gerçekten uygulanan değerlere uygun olmalı; ödül iki katına çıkmıyorsa öyle söyleme.
+- Seyir ve gözlem için bazen yalnızca görsel bir galaktik olay seç: payload.sky_event = {"system_id":"listeden geçerli sistem kimliği","kind":"comet_passage | meteor_outburst | solar_flare_display"}. Bir türü seç. Olay 1–12 saat sürer ve sistemdeki bütün pilotlara görünür. Hasar, ödül, madencilik, fiyat veya düşman etkisi yoktur; hazard, commodity_shock ve kragor_raid ile birleştirme. Merkez'de güvenli görsel olay olabilir.
 - Kragor akını alanları yalnızca system_id, count, hp, bounty, class (scout/raider/heavy), loot (emtia kimliği), tons, label (en fazla 60 karakter), clear_others (false). bounty_gpl, cargo_tons ve commodity_id akın alanları değildir. Tehlike type: ion_storm / solar_flare / radiation_belt.
 - Bir sektöre tehlike ("hazard") veya Kragor düşman akını ("kragor_raid") koyduğunda, cesur pilotları ödüllendirmek için o sektörde kârlı ticaret/fiyat veya av ödülü fırsatı da oluştur!
 - Varsa en fazla bir uygun sistemi yeni gizli Kragor üssü için seç; listeden tam sistem kimliğini kullan. Önceki üsler, sistem sahipliği ve işleyen limanlara göre karar ver. Yeni bir üs uygun değilse veya liste boşsa null döndür. Konum seçme.
@@ -1776,6 +1778,11 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       : "Bu sistemde zaten bir şantiye var; ikinci şantiye açılmadı.";
     if (auto) return { ok: true, effect: effectSummary, ...stationResult };
   } else if (proposal.kind === "galactic_event") {
+    if (payload.sky_event !== undefined && (!validSkyEvent(payload.sky_event, world)
+        || payload.commodity_shock !== undefined || payload.hazard !== undefined || payload.kragor_raid !== undefined
+        || !Number.isInteger(payload.duration_hours) || payload.duration_hours < 1 || payload.duration_hours > 12)) {
+      return { ok:false, error:"Geçersiz, görsel olmayan veya 1–12 saat sınırı dışında gökyüzü olayı." };
+    }
     const durHrs = Math.max(1, Math.min(72, Number(payload.duration_hours) || 12));
     const titleEn = String(payload.title_en || "").trim().slice(0, 96);
     const summaryEn = String(payload.summary_en || "").trim().slice(0, 320);
@@ -1786,6 +1793,11 @@ export async function applyProposal(env, db, baseWorld, proposal, adminNote = ""
       summary_en: summaryEn,
       started_unix: now,
       expires_unix: now + durHrs * 3600,
+      ...(payload.sky_event ? { sky_event: {
+        system_id: payload.sky_event.system_id, kind: payload.sky_event.kind,
+        system_name: world.allSystems[payload.sky_event.system_id].name,
+        system_name_en: world.allSystems[payload.sky_event.system_id].name_en || "",
+      } } : {}),
     };
     const evUpdates = { active_event_json: JSON.stringify(evObj) };
     if (payload.hazard && payload.hazard.system_id && world.allSystems[payload.hazard.system_id]) {

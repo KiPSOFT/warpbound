@@ -1,4 +1,5 @@
 pub mod combat;
+pub mod celestial;
 use combat::{Class, Loadout};
 pub mod economy;
 pub mod exploration;
@@ -221,6 +222,7 @@ pub struct Simulation {
     pub online_cargo: bool,
     pub pickups: Vec<(String, Vec3)>,
     pub combat_events: [u8; 3],
+    pub celestial_event: Option<celestial::CelestialEvent>,
     // Projected cockpit bounds (x/z and y/z); None disables assisted shots.
     aim_assist_view: Option<[f64; 4]>,
     fleets: BTreeMap<String, Loadout>,
@@ -258,6 +260,7 @@ impl Simulation {
             online_cargo: false,
             pickups: Vec::new(),
             combat_events: [0; 3],
+            celestial_event: None,
             aim_assist_view: Some([-1., 1., -1., 1.]),
             fleets: BTreeMap::new(),
             raiders: Vec::new(),
@@ -1838,6 +1841,10 @@ impl Simulation {
     }
 
     pub fn apply_server_sync(&mut self, data: &json::Json) {
+        if let Some(event) = data.get("active_event") {
+            self.celestial_event = data.get("server_unix").and_then(|v| v.as_f64())
+                .and_then(|now| celestial::CelestialEvent::parse(event, now, self.time_sec));
+        }
         // Intelligence carries no coordinates until this pilot surveys a base.
         // Rebuild only visual targets: they are never docks, routes, or market stations.
         let base_groups = data.get("kragor_campaign").and_then(|v| v.get("systems")).and_then(|v| v.as_arr());

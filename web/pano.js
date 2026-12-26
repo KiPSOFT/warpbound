@@ -225,7 +225,13 @@
     if (ev && ev.title) {
       evBox.classList.remove("hidden");
       $("active-event-title").textContent = (isEn() && ev.title_en) ? ev.title_en : ev.title;
-      $("active-event-summary").textContent = (isEn() && ev.summary_en) ? ev.summary_en : (ev.summary || "");
+      const summary = (isEn() && ev.summary_en) ? ev.summary_en : (ev.summary || "");
+      const sky = ev.sky_event;
+      const skyDetail = sky && sky.system_id
+        ? " · " + trSystemName(sky.system_id, isEn() ? (sky.system_name_en || sky.system_name) : sky.system_name)
+            + " · " + (isEn() ? "Visual event until " : "Görsel olay bitişi ") + fmtTime(ev.expires_unix)
+        : "";
+      $("active-event-summary").textContent = summary + skyDetail;
     } else {
       evBox.classList.add("hidden");
     }

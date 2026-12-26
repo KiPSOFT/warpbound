@@ -701,8 +701,17 @@ impl World {
             "karanlik_kusak" => 3,
             _ => seed as usize % palettes.len(),
         }];
-        let (comet_dir, away) = if sys.sky == Sky::Comet {
-            let angle = time * 0.014 + 0.24 + 0.12 * (seed as f64).sin();
+        use yorunge_core::celestial::CelestialKind;
+        let celestial = sim.local_celestial_event();
+        let sky = match celestial.map(|e| e.0) {
+            Some(CelestialKind::CometPassage) => Sky::Comet,
+            Some(CelestialKind::MeteorOutburst) => Sky::MeteorShower,
+            _ => sys.sky,
+        };
+        let (comet_dir, away) = if sky == Sky::Comet {
+            let angle = if let Some((CelestialKind::CometPassage, phase, _)) = celestial {
+                (seed % 4096) as f64 / 4096. * std::f64::consts::TAU + (phase-0.5)*1.4
+            } else { time * 0.014 + 0.24 + 0.12 * (seed as f64).sin() };
             let radial = Vec3::new(angle.sin(), 0.12, angle.cos()).norm();
             let primary = star.map_or(Vec3::ZERO, |s| s.pos);
             let nucleus = primary.add(radial.scale(68000.));
@@ -719,7 +728,9 @@ impl World {
             f64::from(seed % 4096),
             gas,
             core,
-            [x.scale(sys.sky as u8 as f64), comet_dir, away],
+            [Vec3::new(sky as u8 as f64, celestial.and_then(|(k,_,t)|
+                (k == CelestialKind::MeteorOutburst).then_some(t)).unwrap_or(-1.),
+                if celestial.is_some_and(|e| e.0 == CelestialKind::CometPassage) { 1. } else { 0. }), comet_dir, away],
         );
         if let Some(walk) = &deck_walk {
             let b = pilot.basis;
@@ -885,7 +896,7 @@ impl World {
                 stars.push((b, color));
             }
             // Airless rocks and moons never acquire an atmospheric effect.
-            let effect = match (sys.sky, kind) {
+            let effect = match (sky, kind) {
                 (Sky::Aurora, 4..=6 | 8 | 9 | 11..=16) if b.kind == BodyKind::Planet => 2.,
                 (Sky::MeteorShower, 3..=16 | 18) if b.kind == BodyKind::Planet => 4.,
                 _ => 0.,
@@ -1109,16 +1120,20 @@ impl World {
         }
         // Draw after opaque bodies so foreground planets eclipse the corona.
         for (b, color) in stars {
+            let flare = if let Some((CelestialKind::SolarFlareDisplay,phase,elapsed)) = celestial {
+                (std::f64::consts::PI*phase).sin().max(0.) * (0.76+0.24*(elapsed*0.12).sin())
+            } else { 0. };
+            let ratio = 1.65 + 0.65*flare;
             add(
                 4,
                 "sphere",
                 b.pos,
-                b.radius * 1.65,
+                b.radius * ratio,
                 time * 0.02,
                 21.,
                 zero,
                 color,
-                identity,
+                [Vec3::new(flare,ratio,0.),y,z],
             );
         }
 
@@ -1719,6 +1734,7 @@ mod tests {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
                     _ if name.starts_with("crew_deck_") => std::env::var("WARPBOUND_DECK_FRAMES").ok(),
+                    _ if name.starts_with("celestial_") => std::env::var("WARPBOUND_CELESTIAL_FRAMES").ok(),
                     _ => None,
                 }
             });
@@ -1746,6 +1762,34 @@ mod tests {
                 assert_ne!(walked, front);
                 let angle=render(&flight,&format!("crew_deck_{name}_front_angle"));
                 assert_ne!(front,angle);
+            }
+            return;
+        }
+        if std::env::var_os("WARPBOUND_CELESTIAL_FRAMES").is_some() {
+            let mut s=Simulation::new();
+            s.pilot.pos=Vec3::ZERO;
+            s.universe.systems[0].sky=Sky::Clear;
+            s.universe.systems[0].stations.clear();
+            s.universe.systems[0].asteroids.clear();
+            s.economy.npcs.clear();
+            let star=s.universe.systems[0].bodies.iter().find(|b|b.kind==BodyKind::Star).unwrap().clone();
+            let seed=s.pilot.system_id.bytes().fold(2166136261u32,|h,b|(h^u32::from(b)).wrapping_mul(16777619));
+            for kind in ["comet_passage","meteor_outburst","solar_flare_display"] {
+                let angle=(seed%4096) as f64/4096.*std::f64::consts::TAU+((1804./3600.)-0.5)*1.4;
+                let comet=star.pos.add(Vec3::new(angle.sin(),0.12,angle.cos()).norm().scale(68000.));
+                let shader_seed=(seed%4096) as f64;
+                let meteor=Vec3::new(shader_seed.sin(),0.37,shader_seed.cos());
+                s.pilot.basis=Basis::from_forward(match kind {
+                    "comet_passage" => comet.sub(s.pilot.pos),
+                    "meteor_outburst" => meteor,
+                    _ => star.pos.sub(s.pilot.pos),
+                });
+                s.apply_server_sync(&yorunge_core::json::parse_json(r#"{"server_unix":2804,"active_event":null}"#).unwrap());
+                let baseline=render(&s,&format!("celestial_{kind}_before"));
+                s.apply_server_sync(&yorunge_core::json::parse_json(&format!(r#"{{"server_unix":2804,"active_event":{{"started_unix":1000,"expires_unix":4600,"sky_event":{{"system_id":"merkez","kind":"{kind}"}}}}}}"#)).unwrap());
+                let during=render(&s,&format!("celestial_{kind}_during"));
+                let changed=baseline.iter().zip(&during).filter(|(a,b)|a.abs_diff(**b)>4).count();
+                assert!(changed>80,"{kind}: only {changed} changed channels");
             }
             return;
         }

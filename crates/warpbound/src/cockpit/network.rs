@@ -695,6 +695,7 @@ impl Network {
                 let mut update = json!({
                     "cmd": "sync_from_server",
                     "remote_players": data["remote_players"],
+                    "server_unix": data["server_unix"],
                     "active_event": data["active_event"],
                     "active_hazards": data["active_hazards"],
                     "kragor_zones": data["kragor_zones"],

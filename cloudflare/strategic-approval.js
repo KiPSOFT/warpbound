@@ -10,6 +10,15 @@ const safeText = (x, max) => typeof x === "string" && x.trim().length > 0 && x.l
   && !/[<>\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(x) && !/(https?:\/\/|www\.)/i.test(x);
 const optionalText = (x, max) => x === undefined || x === "" || safeText(x, max);
 const KNOWN_TYPES = ["ion_storm", "solar_flare", "radiation_belt"];
+const CELESTIAL_TYPES = ["comet_passage", "meteor_outburst", "solar_flare_display"];
+// Visual-only galactic events may appear in Core too; effects that change
+// combat, hull or economy still have their original independent restrictions.
+export function validSkyEvent(sky, world) {
+  return record(sky) && allowedKeys(sky, ["system_id", "kind"])
+    && typeof sky.system_id === "string" && Object.hasOwn(world.allSystems, sky.system_id)
+    && CELESTIAL_TYPES.includes(sky.kind);
+}
+
 
 export function strategicReviewReason(kind, p, world, baseWorld) {
   if (!STRATEGIC_KINDS.has(kind)) return "Bu öneri türü otomatik onay kapsamı dışında.";
@@ -22,10 +31,14 @@ export function strategicReviewReason(kind, p, world, baseWorld) {
   const hasCommodity = id => typeof id === "string" && Object.hasOwn(baseWorld.COMMODITIES, id);
   const inNonStarterSystem = id => typeof id === "string" && id !== "merkez" && Object.hasOwn(world.allSystems, id);
   if (kind === "galactic_event") {
-    if (!allowedKeys(p, [...common, "duration_hours", "commodity_shock", "hazard", "kragor_raid"])) {
+    if (!allowedKeys(p, [...common, "duration_hours", "commodity_shock", "hazard", "kragor_raid", "sky_event"])) {
       return "Galaktik olay tanınmayan bir etki içeriyor.";
     }
     if (!whole(p.duration_hours, 1, 12)) return "Otomatik olay süresi 1–12 saat olmalı.";
+    if (p.sky_event !== undefined && (!validSkyEvent(p.sky_event, world)
+        || p.commodity_shock !== undefined || p.hazard !== undefined || p.kragor_raid !== undefined)) {
+      return "Gökyüzü olayı bilinen bir sistemde yalnızca görsel olmalı; tehlike, akın veya ekonomik etkiyle birleştirilemez.";
+    }
     if (p.commodity_shock !== undefined) {
       const s = p.commodity_shock;
       if (!record(s) || !allowedKeys(s, ["commodity_id", "stock_delta"]) || !hasCommodity(s.commodity_id)

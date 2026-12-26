@@ -71,7 +71,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         vec3 ray = normalize(uObjPos + vWorldNorm * uRadius);
         if (dot(ray,n) <= 0.0) discard;
         vec3 offset = ray * dot(ray,uObjPos) - uObjPos;
-        float h = max(0.0, length(offset) * 1.65 / uRadius - 1.0);
+        float h = max(0.0, length(offset) * max(1.65,objX.y) / uRadius - 1.0);
         vec3 radial = normalize(offset);
         float phase = uTime * 0.22 + uRadius * 0.013;
         float flux = fbm(radial * 8.0 + vec3(phase * 0.28));
@@ -80,6 +80,12 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float reach = 0.036 + 0.17 * eruption;
         float fire = 0.68 * exp(-h / reach) + 0.36 * exp(-h * 5.8);
         fire *= 1.0 - smoothstep(0.42,0.62,h);
+        // During a synchronized corona display, filaments visibly erupt
+        // beyond the usual corona without changing the star's physical radius.
+        float outburst = objX.x;
+        float plume = pow(max(0.,dot(radial,normalize(vec3(.78,.31,.44)))),6.);
+        float local = outburst * plume * (0.38+0.62*threads);
+        fire += local*1.45*exp(-h / (0.10+0.42*outburst))*(1.0-smoothstep(.53,1.0,h));
         result = vec4(uStarColor * vec3(1.0,0.82,0.66) * fire, 0.0);
         return;
       }

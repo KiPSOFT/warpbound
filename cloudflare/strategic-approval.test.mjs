@@ -66,6 +66,31 @@ test("automatic allowlist rejects unknown keys, protected Merkez, drastic econom
   assert.match(review(economy.kind, JSON.parse('{"commodity_multipliers":{"__proto__":1.05}}')), /emtia/);
 });
 
+test("sky observations are limited to a known system, approved without gameplay effects", async t => {
+  const {db,sql}=fixture();
+  t.after(()=>sql.close());
+  t.mock.method(Date,"now",()=>1_800_000_000_000);
+  const world={allSystems:BASE_WORLD.SYSTEMS};
+  for (const kind of ["comet_passage","meteor_outburst","solar_flare_display"]) {
+    assert.equal(strategicReviewReason("galactic_event",{duration_hours:3,sky_event:{system_id:"merkez",kind}},world,BASE_WORLD),null);
+  }
+  for (const bad of [
+    {duration_hours:13,sky_event:{system_id:"merkez",kind:"comet_passage"}},
+    {duration_hours:2,sky_event:{system_id:"unknown",kind:"comet_passage"}},
+    {duration_hours:2,sky_event:{system_id:"merkez",kind:"fake"}},
+    {duration_hours:2,sky_event:{system_id:"merkez",kind:"comet_passage",damage:99}},
+    {duration_hours:2,sky_event:{system_id:"merkez",kind:"comet_passage"},commodity_shock:{commodity_id:"metal",stock_delta:4}},
+  ]) assert.ok(strategicReviewReason("galactic_event",bad,world,BASE_WORLD));
+  const payload={duration_hours:3,sky_event:{system_id:"merkez",kind:"comet_passage"}};
+  const proposal={id:"sky1",kind:"galactic_event",title:"Kuyruklu yıldız geçişi",summary:"Merkez'de yalnızca görsel geçiş.",payload_json:JSON.stringify(payload),status:"pending"};
+  sql.prepare("INSERT INTO universea_proposals (id,kind,title,summary,payload_json,created_unix) VALUES (?,?,?,?,?,?)").run(proposal.id,proposal.kind,proposal.title,proposal.summary,proposal.payload_json,1800000000);
+  assert.equal((await applyProposal({},db,BASE_WORLD,proposal,AUTO_APPROVAL_NOTE,{automaticStrategy:true})).ok,true);
+  const active=JSON.parse(sql.prepare("SELECT value FROM universea_config WHERE key='active_event_json'").get().value);
+  assert.equal(active.sky_event.kind,"comet_passage");assert.equal(active.sky_event.system_id,"merkez");
+  assert.equal(active.expires_unix-active.started_unix,10800);
+  assert.equal(sql.prepare("SELECT COUNT(*) n FROM universea_config WHERE key IN ('active_hazards_json','kragor_zones_json','reward_multiplier')").get().n,0);
+});
+
 test("real Director approves only valid fresh proposals, caps repetition, and leaves old backlog untouched", async t => {
   const { db, sql } = fixture();
   t.after(() => sql.close());
