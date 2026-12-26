@@ -1,11 +1,11 @@
 #[test]
 fn world_shaders_validate() {
-    for kind in ["PLANET", "SHIP", "STATION", "RING", "SKY", "BAY", "CREW"] {
+    for kind in ["PLANET", "SHIP", "STATION", "RING", "SKY", "BAY", "CREW", "DECK"] {
         for (ext, stage) in [
             ("VS", naga::ShaderStage::Vertex),
             ("FS", naga::ShaderStage::Fragment),
         ] {
-            let source = if kind == "BAY" && ext == "VS" {
+            let source = if matches!(kind, "BAY" | "DECK") && ext == "VS" {
                 "SHIP"
             } else {
                 kind

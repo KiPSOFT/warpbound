@@ -15,7 +15,7 @@ mod english;
 mod first_flight;
 mod guide;
 mod nav;
-use crate::orbit::Orbit;
+use crate::{orbit::Orbit, crew_deck::DeckWalk};
 use egui::*;
 use serde_json::{json, Value};
 use winit::{event::WindowEvent, keyboard::KeyCode, window::Window};
@@ -93,6 +93,8 @@ struct Interface {
     touch_ui: bool,
     flight_ui_regions: [Option<Rect>; 3],
     touch_fwd: f64,
+    deck_walk: Option<DeckWalk>,
+    walk_exit_pending: bool,
     next_base_shot: f64,
     next_convoy_shot: f64,
     touch_strafe: f64,
@@ -226,6 +228,31 @@ impl Cockpit {
     }
     pub fn clear_incoming_voice(&mut self) {
         self.ui.net.incoming_voice.clear();
+    }
+    pub fn walk(&self) -> Option<&DeckWalk> { self.ui.deck_walk.as_ref() }
+    pub fn walk_mut(&mut self) -> Option<&mut DeckWalk> { self.ui.deck_walk.as_mut() }
+    pub fn toggle_walk(&mut self, s: &Simulation) -> bool {
+        if self.ui.deck_walk.take().is_some() {
+            self.ui.walk_exit_pending = true;
+            self.ui.reset_touch_flight();
+            return true;
+        }
+        if !self.menu() && self.ui.entry.is_none() && DeckWalk::available(&s.pilot) {
+            self.ui.reset_touch_flight();
+            self.ui.deck_walk = Some(DeckWalk::new(&s.pilot));
+            return true;
+        }
+        false
+    }
+    pub fn take_walk_exit(&mut self) -> bool { std::mem::take(&mut self.ui.walk_exit_pending) }
+    pub fn ensure_walk_available(&mut self, s: &Simulation) -> bool {
+        if self.ui.deck_walk.is_some() && !DeckWalk::available(&s.pilot) {
+            self.ui.deck_walk = None;
+            self.ui.walk_exit_pending = true;
+            self.ui.reset_touch_flight();
+            return false;
+        }
+        self.ui.deck_walk.is_some()
     }
     pub fn menu(&self) -> bool {
         self.ui.menu
@@ -476,6 +503,8 @@ impl Interface {
             touch_ui: false,
             flight_ui_regions: [None; 3],
             touch_fwd: 0.,
+            deck_walk: None,
+            walk_exit_pending: false,
             next_base_shot: 0.,
             next_convoy_shot: 0.,
             touch_strafe: 0.,
@@ -627,6 +656,70 @@ impl Interface {
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
         let mobile = mobile::Layout::new(rect, self.touch_ui);
+        if self.deck_walk.is_some() && (!DeckWalk::available(&s.pilot) || self.net.session_replaced || self.net.auth) {
+            self.deck_walk = None;
+            self.walk_exit_pending = true;
+            self.reset_touch_flight();
+        }
+        if self.deck_walk.is_some() {
+            // No flight input or navigation controls while away from the seat;
+            // the network and the simulation keep advancing normally.
+            *orbit = None;
+            s.set_aim_assist_view(None);
+            self.flight_ui_regions.fill(None);
+            self.mouse_blocked = false;
+            self.pad_touches.read(ctx);
+            let pilot = &s.pilot;
+            let (name, eta) = pilot.autopilot.as_ref()
+                .map(|ap| (if en { english::message(&ap.target_name) } else { ap.target_name.clone() }, ap.total_eta_sec))
+                .unwrap_or_default();
+            let mut exit = false;
+            let top = Area::new("walk_status".into()).anchor(Align2::CENTER_TOP, [0., 8.])
+                .show(ctx, |ui| {
+                    panel().show(ui, |ui| {
+                        ui.set_max_width((rect.width() - 24.).min(620.));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(CYAN, tr(en, "GÜVERTE · OTOPİLOT", "CREW DECK · AUTOPILOT"));
+                            ui.label(format!("{name} · {eta:.0}s"));
+                            exit = if mobile.compact || self.touch_ui {
+                                mobile::label_button(ui, tr(en, "Kokpite dön", "Return to cockpit"), 144., GOLD).clicked()
+                            } else {
+                                button(ui, tr(en, "Kokpite dön", "Return to cockpit"), "B / Esc", GOLD).clicked()
+                            };
+                        });
+                    });
+                });
+            self.flight_ui_regions[0] = Some(top.response.rect);
+            let mut forward = 0.;
+            let mut right = 0.;
+            let bottom = Area::new("walk_controls".into()).anchor(Align2::CENTER_BOTTOM,[0., -10.])
+                .show(ctx, |ui| {
+                    panel().show(ui, |ui| {
+                        ui.set_max_width((rect.width() - 24.).min(560.));
+                        if mobile.compact || self.touch_ui {
+                            ui.horizontal(|ui| {
+                                use mobile::Icon::*;
+                                let held = |ui: &mut Ui, icon, title| self.pad_touches.button(ui, icon, title, CYAN, false, false) as u8 as f64;
+                                right -= held(ui, Left, tr(en, "Sola yürü", "Walk left"));
+                                forward += held(ui, Forward, tr(en, "İleri yürü", "Walk forward"));
+                                forward -= held(ui, Back, tr(en, "Geri yürü", "Walk backward"));
+                                right += held(ui, Right, tr(en, "Sağa yürü", "Walk right"));
+                            });
+                            ui.label(tr(en, "Etrafa bakmak için sürükle.", "Drag to look around."));
+                        } else {
+                            ui.label(tr(en, "WASD / oklar · Yürü · Fareyi sürükle · Etrafa bak",
+                                "WASD / arrows · Walk · Drag mouse to look"));
+                        }
+                    });
+                });
+            self.flight_ui_regions[1] = Some(bottom.response.rect);
+            if let Some(walk) = &mut self.deck_walk {
+                walk.touch_forward = forward;
+                walk.touch_right = right;
+            }
+            if exit { self.deck_walk = None; self.walk_exit_pending = true; self.reset_touch_flight(); }
+            return;
+        }
         // Only assist in the forward cockpit. Match the target HUD's visible
         // region so a locked ship behind an instrument panel is not fireable
         // through assistance on narrow phones or short landscape windows.
@@ -1664,6 +1757,9 @@ impl Interface {
                                     "toggle_autopilot_turbo",
                                 );
                             }
+                            if DeckWalk::available(pilot) {
+                                action(tr(en, "Güvertede yürü  B", "Walk deck  B"), "walk_deck");
+                            }
                             action(
                                 tr(en, "Otopilotu iptal et", "Cancel autopilot"),
                                 "cancel_autopilot",
@@ -1732,7 +1828,13 @@ impl Interface {
             }
         }
         if let Some(cmd) = command {
-            self.command(s, cmd);
+            if cmd["cmd"] == "walk_deck" && DeckWalk::available(&s.pilot) {
+                self.reset_touch_flight();
+                self.deck_walk = Some(DeckWalk::new(&s.pilot));
+                *orbit = None;
+            } else {
+                self.command(s, cmd);
+            }
         }
     }
 }
@@ -1917,6 +2019,41 @@ pub fn render_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_deck_walk_holds_movement_and_automatically_returns() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(390., 844.));
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        ui.touch_ui = true;
+        ui.en = true;
+        let mut sim = Simulation::new();
+        sim.start_autopilot("merkez", Some("yorunge_pazari"), None).unwrap();
+        ui.deck_walk = Some(DeckWalk::new(&sim.pilot));
+        let frame = |ui: &mut Interface, sim: &mut Simulation, time, events| {
+            let _ = ctx.run(RawInput {
+                screen_rect: Some(screen), time: Some(time), focused: true, events, ..Default::default()
+            }, |ctx| ui.show(ctx, sim, &mut None, (0.,0.)));
+        };
+        for time in [0.,0.02,0.04] { frame(&mut ui,&mut sim,time,vec![]); }
+        let pad = ui.flight_ui_regions[1].unwrap();
+        let top = ui.flight_ui_regions[0].unwrap();
+        assert!(screen.contains_rect(pad) && screen.contains_rect(top) && !pad.intersects(top));
+        let point = pad.min + vec2(76.,29.);
+        let touch = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1),
+            phase, pos: point, force: None };
+        frame(&mut ui,&mut sim,0.08,vec![touch(TouchPhase::Start)]);
+        assert_eq!(ui.deck_walk.as_ref().unwrap().touch_forward,1.);
+        frame(&mut ui,&mut sim,4.2,vec![]);
+        assert_eq!(ui.deck_walk.as_ref().unwrap().touch_forward,1.);
+        frame(&mut ui,&mut sim,4.3,vec![touch(TouchPhase::End)]);
+        assert_eq!(ui.deck_walk.as_ref().unwrap().touch_forward,0.);
+        sim.pilot.autopilot.as_mut().unwrap().stage = yorunge_core::flight::AutopilotStage::Docking;
+        frame(&mut ui,&mut sim,4.4,vec![]);
+        assert!(ui.deck_walk.is_none());
+        assert!(ui.walk_exit_pending);
+        assert_eq!(ui.touch_fwd,0.);
+    }
 
     #[test]
     fn mobile_hold_survives_long_press_and_turbo_tap_latches_until_toggled_or_cancelled() {

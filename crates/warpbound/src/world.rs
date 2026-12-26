@@ -161,8 +161,9 @@ pub struct World {
     pub bay_camera: Option<(f64, f64)>,
     pub bay_look: (f64, f64),
     pub orbit: Option<crate::orbit::Orbit>,
+    pub deck_walk: Option<crate::crew_deck::DeckWalk>,
     meshes: HashMap<&'static str, Mesh>,
-    pipelines: [RenderPipeline; 10],
+    pipelines: [RenderPipeline; 11],
     layout: BindGroupLayout,
     texture: TextureView,
     panorama: TextureView,
@@ -269,6 +270,10 @@ impl World {
             "rock2"
         );
         meshes.insert("quad", Mesh::quad(d));
+        for class in yorunge_core::ships::ShipClass::all() {
+            let layout = crate::crew_deck::Layout::for_ship(class.spec().id);
+            meshes.insert(layout.mesh, Mesh::new(d, &crate::crew_deck::mesh(layout), layout.mesh));
+        }
         let mut img =
             image::load_from_memory(include_bytes!("../../../web/assets/ship-hull-tex.jpg"))
                 .unwrap()
@@ -486,12 +491,14 @@ impl World {
                 include_str!("../assets/VFX.VS"),
                 include_str!("../assets/VFX.FS"),
             ),
+            pipeline("DECK", include_str!("../assets/SHIP.VS"), include_str!("../assets/DECK.FS")),
         ];
         Self {
             bay_progress: 1.,
             bay_camera: None,
             bay_look: (0., 0.),
             orbit: None,
+            deck_walk: None,
             meshes,
             pipelines,
             layout,
@@ -603,7 +610,10 @@ impl World {
                 let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
                 landing::sample(bounds, player_ship_scale(id), self.bay_progress, aspect, station.under_construction)
             });
-        let (eye, cam) = if let Some(shot) = landing {
+        let deck_walk = self.deck_walk.clone().filter(|_| crate::crew_deck::DeckWalk::available(pilot));
+        let (eye, cam) = if let Some(walk) = &deck_walk {
+            walk.camera(pilot)
+        } else if let Some(shot) = landing {
             (shot.eye, shot.camera)
         } else if berth.is_some() {
             (Vec3::ZERO, self.bay_basis(aspect))
@@ -631,7 +641,7 @@ impl World {
                        tint: Vec3,
                        axes: [Vec3; 3]| {
             let rel = pos.sub(eye);
-            if berth.is_none() && rel.dot(cam.forward) + radius * 3. < near {
+            if berth.is_none() && !id.starts_with("deck_") && rel.dot(cam.forward) + radius * 3. < near {
                 return;
             }
             self.commands.push((pipeline, id));
@@ -711,6 +721,17 @@ impl World {
             core,
             [x.scale(sys.sky as u8 as f64), comet_dir, away],
         );
+        if let Some(walk) = &deck_walk {
+            let b = pilot.basis;
+            let accent = walk.layout.accent;
+            add(10, walk.layout.mesh, pilot.pos, 1., 0., 0.,
+                Vec3::new(walk.layout.half_width,walk.layout.half_length,walk.layout.bays as f64),
+                Vec3::new(accent[0] as f64, accent[1] as f64, accent[2] as f64),
+                [b.right, b.up, b.forward]);
+            // The view remains inside the ship even while the warp animation
+            // would otherwise replace the normal space scene.
+            if pilot.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit { return; }
+        }
         if let Some(st) = berth {
             use StationKind::*;
             let accent = match st.kind {
@@ -1511,6 +1532,16 @@ mod tests {
             world.hide_rings = name.ends_with("_no_ring");
             world.bay_camera = matches!(name, "inspect_bay" | "construction_inspect").then_some((0.34, 0.15));
             world.orbit = name.starts_with("external").then(Default::default);
+            world.deck_walk = name.starts_with("crew_deck_").then(|| {
+                let mut w = crate::crew_deck::DeckWalk::new(&sim.pilot);
+                if name.ends_with("_walked") || name.ends_with("_front") {
+                    for _ in 0..27 { w.step(1.,0.,0.05); }
+                    w.touch_start(0.,0.);
+                    w.look(if name.ends_with("_front") { 524. } else { 95. },-8.);
+                    w.button(false);
+                }
+                w
+            });
             if name.starts_with("external_") {
                 let camera = world.orbit.as_mut().unwrap();
                 camera.button(true);
@@ -1665,6 +1696,9 @@ mod tests {
                 assert_eq!(world.commands.iter().filter(|(p, _)| *p == 2).count(),
                            usize::from(name == "construction_approach"));
             }
+            if name.starts_with("crew_deck_") {
+                assert!(world.commands.contains(&(10, crate::crew_deck::Layout::for_ship(sim.pilot.ship.spec().id).mesh)));
+            }
             let snapshot_dir = std::env::var("WARPBOUND_FRAMES").ok().or_else(|| {
                 match name {
                     "external_poyraz" | "external_siper" | "external_atlas" | "external_kesif" => {
@@ -1681,6 +1715,7 @@ mod tests {
                     _ if name.starts_with("construction_") => {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
+                    _ if name.starts_with("crew_deck_") => std::env::var("WARPBOUND_DECK_FRAMES").ok(),
                     _ => None,
                 }
             });
@@ -1693,6 +1728,20 @@ mod tests {
             rgb
         };
 
+        if std::env::var_os("WARPBOUND_DECK_FRAMES").is_some() {
+            for class in yorunge_core::ships::ShipClass::all() {
+                let mut flight = Simulation::new();
+                flight.pilot.ship.class = *class;
+                flight.start_autopilot("merkez", Some("yorunge_pazari"), None).unwrap();
+                let name = class.spec().id;
+                let first = render(&flight, &format!("crew_deck_{name}"));
+                let walked = render(&flight, &format!("crew_deck_{name}_walked"));
+                assert_ne!(first, walked);
+                let front = render(&flight, &format!("crew_deck_{name}_front"));
+                assert_ne!(walked, front);
+            }
+            return;
+        }
         // View a ringed giant from both faces at a shallow angle. Keep the
         // identical tilted planet in the reference so only the ring can vary.
         let mut ringed = Simulation::new();

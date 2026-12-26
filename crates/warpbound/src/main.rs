@@ -1,5 +1,6 @@
 mod audio;
 mod cockpit;
+mod crew_deck;
 mod orbit;
 mod steering;
 mod tts;
@@ -165,8 +166,13 @@ impl Renderer {
         self.world.bay_look = self.cockpit.bay_look();
         self.world.bay_camera = self.cockpit.bay_camera();
         self.world.bay_progress = self.cockpit.bay_progress();
+        self.cockpit.ensure_walk_available(sim);
+        self.world.deck_walk = self.cockpit.walk().cloned();
+        if self.world.deck_walk.is_some() { self.world.orbit = None; }
         let aspect = self.config.width as f64 / self.config.height as f64;
-        let basis = if sim.pilot.docked_station_id.is_some() {
+        let basis = if let Some(walk) = &self.world.deck_walk {
+            walk.camera(&sim.pilot).1
+        } else if sim.pilot.docked_station_id.is_some() {
             self.world.bay_basis(aspect)
         } else {
             self.world
@@ -217,11 +223,11 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..4, 0..stars);
         }
-        if sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
+        if self.world.deck_walk.is_some() || sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
             self.world
                 .draw(&self.device, &self.queue, &mut encoder, &view, sim, aspect);
         }
-        if !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.) {
+        if self.world.deck_walk.is_none() && !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
@@ -332,18 +338,26 @@ impl ApplicationHandler for App {
                 if let Some(o) = &mut r.world.orbit {
                     o.button(false)
                 }
+                if let Some(walk) = r.cockpit.walk_mut() {
+                    walk.button(false);
+                    walk.touch_forward = 0.;
+                    walk.touch_right = 0.;
+                }
                 self.mouse.reset();
             }
             WindowEvent::CursorLeft { .. } => self.mouse.leave(),
             WindowEvent::CursorMoved { position, .. } if r.window.has_focus() => {
                 if blocked {
+                    if let Some(walk) = r.cockpit.walk_mut() { walk.button(false); }
                     self.mouse.reset();
                     return;
                 }
                 let scale = r.window.scale_factor();
                 let pos = position.to_logical::<f64>(scale);
                 let size = r.window.inner_size().to_logical::<f64>(scale);
-                if let Some(o) = &mut r.world.orbit {
+                if let Some(walk) = r.cockpit.walk_mut() {
+                    walk.look(pos.x, pos.y)
+                } else if let Some(o) = &mut r.world.orbit {
                     o.moved(pos.x, pos.y)
                 } else {
                     self.mouse.moved(pos.x, pos.y, size.width, size.height);
@@ -356,7 +370,9 @@ impl ApplicationHandler for App {
                 if blocked && state.is_pressed() {
                     return;
                 }
-                if let Some(o) = &mut r.world.orbit {
+                if let Some(walk) = r.cockpit.walk_mut() {
+                    walk.button(state.is_pressed())
+                } else if let Some(o) = &mut r.world.orbit {
                     o.button(state.is_pressed())
                 } else {
                     self.mouse.button(state.is_pressed())
@@ -369,6 +385,21 @@ impl ApplicationHandler for App {
                 let scale = r.window.scale_factor();
                 let pos = touch.location.to_logical::<f64>(scale);
                 let size = r.window.inner_size().to_logical::<f64>(scale);
+                if let Some(walk) = r.cockpit.walk_mut() {
+                    match touch.phase {
+                        Started if !blocked && self.steer_touch.is_none() => {
+                            self.steer_touch = Some(touch.id);
+                            walk.touch_start(pos.x, pos.y);
+                        }
+                        Moved if !blocked && self.steer_touch == Some(touch.id) => walk.look(pos.x, pos.y),
+                        Ended | Cancelled if self.steer_touch == Some(touch.id) => {
+                            self.steer_touch = None;
+                            walk.button(false);
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 match touch.phase {
                     Started => {
                         self.audio.start();
@@ -468,6 +499,27 @@ impl ApplicationHandler for App {
                     self.audio.start();
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
+                    if r.cockpit.walk().is_some() {
+                        if event.state.is_pressed() && !event.repeat && matches!(key, KeyB | Escape) {
+                            r.cockpit.toggle_walk(&self.sim);
+                            self.keys.clear();
+                            self.touches.clear();
+                            self.steer_touch = None;
+                            self.mouse.reset();
+                        } else if matches!(key, KeyW | KeyA | KeyS | KeyD | ArrowUp | ArrowDown | ArrowLeft | ArrowRight) {
+                            if event.state.is_pressed() { self.keys.insert(key); }
+                            else { self.keys.remove(&key); }
+                        }
+                        return;
+                    }
+                    if key == KeyB && event.state.is_pressed() && !event.repeat && r.cockpit.toggle_walk(&self.sim) {
+                        self.keys.clear();
+                        self.touches.clear();
+                        self.steer_touch = None;
+                        self.mouse.reset();
+                        r.world.orbit = None;
+                        return;
+                    }
                     if event.state.is_pressed()
                         && !event.repeat
                         && (r.cockpit.menu() || matches!(key, KeyM | KeyC))
@@ -529,17 +581,28 @@ impl ApplicationHandler for App {
                     self.steer_touch = None;
                     self.mouse.reset();
                 }
+                let was_walking = r.cockpit.walk().is_some();
+                let walking = r.cockpit.ensure_walk_available(&self.sim);
+                if r.cockpit.take_walk_exit() || (was_walking && !walking) {
+                    self.keys.clear();
+                    self.steer_touch = None;
+                    self.mouse.reset();
+                }
                 let held = |key| self.keys.contains(&key);
                 let pair = |a, b| (held(a) || held(b)) as u8 as f64;
                 let (t_fwd, t_strafe, t_roll, t_boost) = r.cockpit.touch_controls();
                 let thrust = (pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS) + t_fwd).clamp(-1., 1.);
                 let strafe = (pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA) + t_strafe).clamp(-1., 1.);
                 let roll = (held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64 + t_roll).clamp(-1., 1.);
-                self.sim.set_boost(held(ShiftLeft) || held(ShiftRight) || t_boost);
-                if !r.cockpit.menu() && held(KeyX) && self.sim.pilot.docked_station_id.is_none() {
+                self.sim.set_boost(!walking && (held(ShiftLeft) || held(ShiftRight) || t_boost));
+                if !walking && !r.cockpit.menu() && held(KeyX) && self.sim.pilot.docked_station_id.is_none() {
                     r.cockpit.repeat_fire(&mut self.sim);
                 }
                 let frame_dt = elapsed.clamp(0.001, 0.05);
+                if let Some(walk) = r.cockpit.walk_mut() {
+                    walk.step(pair(ArrowUp,KeyW)-pair(ArrowDown,KeyS),
+                        pair(ArrowRight,KeyD)-pair(ArrowLeft,KeyA), frame_dt);
+                }
                 let pause_sim = r.cockpit.guide_active();
                 if !pause_sim {
                     let substeps = if frame_dt > 0.025 { 2 } else { 1 };
@@ -550,7 +613,7 @@ impl ApplicationHandler for App {
                     }
                     let (yaw, pitch) = self.mouse.tick();
                     for _ in 0..substeps {
-                        if self.sim.pilot.docked_station_id.is_some() {
+                        if walking || self.sim.pilot.docked_station_id.is_some() {
                             self.sim.set_input(0., 0., 0., 0., 0.);
                         } else {
                             self.sim.set_input(thrust, strafe, yaw, pitch, roll);

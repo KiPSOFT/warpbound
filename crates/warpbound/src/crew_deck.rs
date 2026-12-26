@@ -1,0 +1,391 @@
+//! Client-side walking camera. Positions are ship-local scene units (10 per
+//! metre), never transmitted as the pilot's flight position.
+use yorunge_core::{math::{Basis, Vec3}, PilotState};
+use yorunge_core::flight::AutopilotStage;
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub mesh: &'static str,
+    pub half_width: f64,
+    pub half_length: f64,
+    pub bays: usize,
+    pub accent: [f32; 3],
+}
+impl Layout {
+    pub fn for_ship(id: &str) -> Self {
+        let (mesh, half_width, half_length, bays, accent) = match id {
+            "yuk_gemisi" => ("deck_kervan", 26., 46., 4, [0.89, 0.61, 0.32]),
+            "madenci" => ("deck_kazici", 25., 40., 3, [0.94, 0.68, 0.24]),
+            "poyraz" => ("deck_poyraz", 23., 36., 3, [0.94, 0.39, 0.16]),
+            "siper" => ("deck_siper", 30., 50., 4, [0.21, 0.81, 0.70]),
+            "atlas" => ("deck_atlas", 37., 65., 5, [0.86, 0.52, 0.30]),
+            "kesif" => ("deck_ufuk", 40., 59., 5, [0.39, 0.73, 1.]),
+            _ => ("deck_kirlangic", 20., 29., 2, [0.27, 0.77, 0.93]),
+        };
+        Self { mesh, half_width, half_length, bays, accent }
+    }
+}
+
+#[derive(Clone)]
+pub struct DeckWalk {
+    pub layout: Layout,
+    pub pos: Vec3,
+    yaw: f64,
+    pitch: f64,
+    last: Option<(f64, f64)>,
+    dragging: bool,
+    pub touch_forward: f64,
+    pub touch_right: f64,
+}
+impl DeckWalk {
+    pub fn available(pilot: &PilotState) -> bool {
+        pilot.docked_station_id.is_none()
+            && pilot.autopilot.as_ref().is_some_and(|ap| ap.stage != AutopilotStage::Docking)
+    }
+    pub fn new(pilot: &PilotState) -> Self {
+        let layout = Layout::for_ship(pilot.ship.spec().id);
+        Self { layout, pos: Vec3::new(0., 16.5, layout.half_length - 12.),
+            yaw: std::f64::consts::PI, pitch: 0., last: None, dragging: false,
+            touch_forward: 0., touch_right: 0. }
+    }
+    pub fn button(&mut self, down: bool) {
+        self.dragging = down;
+        self.last = None;
+    }
+    pub fn touch_start(&mut self, x: f64, y: f64) {
+        self.last = Some((x, y));
+        self.dragging = true;
+    }
+    pub fn look(&mut self, x: f64, y: f64) {
+        if let Some((px, py)) = self.last.replace((x, y)) {
+            if self.dragging {
+                self.yaw = (self.yaw + (x - px) * 0.006).rem_euclid(std::f64::consts::TAU);
+                self.pitch = (self.pitch - (y - py) * 0.006).clamp(-1.35, 1.35);
+            }
+        }
+    }
+    pub fn step(&mut self, forward: f64, right: f64, dt: f64) {
+        let f = (forward + self.touch_forward).clamp(-1., 1.);
+        let r = (right + self.touch_right).clamp(-1., 1.);
+        let (sy, cy) = self.yaw.sin_cos();
+        let movement = Vec3::new(sy*f + cy*r, 0., cy*f - sy*r);
+        let delta = movement.scale(23. * dt.clamp(0., 0.05) / movement.len().max(1.));
+        self.pos = self.pos.add(delta);
+        // Central walkable area. Side consoles, bulkheads and seat stay outside
+        // the player capsule; normal walking cannot cross the hull.
+        self.pos.x = self.pos.x.clamp(-self.layout.half_width + 9., self.layout.half_width - 9.);
+        self.pos.z = self.pos.z.clamp(-self.layout.half_length + 7., self.layout.half_length - 10.);
+    }
+    pub fn camera(&self, pilot: &PilotState) -> (Vec3, Basis) {
+        let b = pilot.basis;
+        let local = |v: Vec3| b.right.scale(v.x).add(b.up.scale(v.y)).add(b.forward.scale(v.z));
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        let basis = Basis {
+            right: local(Vec3::new(cy, 0., -sy)),
+            up: local(Vec3::new(-sy*sp, cp, -cy*sp)),
+            forward: local(Vec3::new(sy*cp, sp, cy*cp)),
+        };
+        (pilot.pos.add(local(self.pos)), basis)
+    }
+}
+
+struct Geometry { vertices: Vec<[f32; 10]>, indices: Vec<u16> }
+impl Geometry {
+    fn cuboid(&mut self, center: [f32; 3], half: [f32; 3], color: [f32; 4]) {
+        for (axis, u, v) in [(0,1,2),(1,2,0),(2,0,1)] {
+            for sign in [-1.,1.] {
+                let base = self.vertices.len() as u16;
+                for (a,b) in [(-1.,-1.),(1.,-1.),(1.,1.),(-1.,1.)] {
+                    let mut pos = center;
+                    pos[axis] += sign*half[axis];
+                    pos[u] += a*half[u]; pos[v] += b*half[v];
+                    let mut n = [0.;3]; n[axis] = sign;
+                    self.vertices.push([pos[0],pos[1],pos[2],n[0],n[1],n[2],color[0],color[1],color[2],color[3]]);
+                }
+                if sign > 0. { self.indices.extend([base,base+1,base+2,base,base+2,base+3]); }
+                else { self.indices.extend([base,base+2,base+1,base,base+3,base+2]); }
+            }
+        }
+    }
+    fn facet(&mut self, points: &[[f32;3]], color: [f32;4]) {
+        let a = Vec3::new((points[1][0]-points[0][0]) as f64, (points[1][1]-points[0][1]) as f64, (points[1][2]-points[0][2]) as f64);
+        let b = Vec3::new((points[2][0]-points[0][0]) as f64, (points[2][1]-points[0][1]) as f64, (points[2][2]-points[0][2]) as f64);
+        let n = a.cross(b).norm();
+        let base = self.vertices.len() as u16;
+        for p in points {
+            self.vertices.push([p[0],p[1],p[2],n.x as f32,n.y as f32,n.z as f32,
+                color[0],color[1],color[2],color[3]]);
+        }
+        for i in 1..points.len()-1 { self.indices.extend([base,base+i as u16,base+i as u16+1]); }
+    }
+    // Chamfered industrial panel: 6 broad faces, 12 bevels, 8 corner cuts.
+    fn chamfer(&mut self, center: [f32;3], half: [f32;3], bevel: f32, color: [f32;4]) {
+        let e = bevel.min(half.iter().copied().fold(f32::INFINITY,f32::min)*0.80);
+        let inner = [half[0]-e,half[1]-e,half[2]-e];
+        let mut face = |mut pts: Vec<[f32;3]>, outward: [f32;3]| {
+            let a = pts[1]; let b=pts[0]; let c=pts[2];
+            let ab=Vec3::new((a[0]-b[0]) as f64,(a[1]-b[1]) as f64,(a[2]-b[2]) as f64);
+            let cb=Vec3::new((c[0]-b[0]) as f64,(c[1]-b[1]) as f64,(c[2]-b[2]) as f64);
+            if ab.cross(cb).dot(Vec3::new(outward[0] as f64,outward[1] as f64,outward[2] as f64))<0. { pts.reverse(); }
+            for p in &mut pts { for j in 0..3 { p[j]+=center[j]; } }
+            self.facet(&pts,color);
+        };
+        for (axis,u,v) in [(0,1,2),(1,2,0),(2,0,1)] {
+            for sign in [-1.,1.] {
+                let mut normal=[0.;3];normal[axis]=sign;
+                let pts=[(-1.,-1.),(1.,-1.),(1.,1.),(-1.,1.)].map(|(a,b)| {
+                    let mut p=[0.;3];p[axis]=sign*half[axis];p[u]=a*inner[u];p[v]=b*inner[v];p
+                });
+                face(pts.to_vec(),normal);
+            }
+            for su in [-1.,1.] { for sv in [-1.,1.] {
+                let mut normal=[0.;3];normal[u]=su;normal[v]=sv;
+                let pts=[(-1.,0),(1.,0),(1.,1),(-1.,1)].map(|(a,edge)| {
+                    let mut p=[0.;3];p[axis]=a*inner[axis];
+                    p[u]=su*if edge==0 {half[u]} else {inner[u]};
+                    p[v]=sv*if edge==0 {inner[v]} else {half[v]};p
+                });
+                face(pts.to_vec(),normal);
+            } }
+        }
+        for sx in [-1.,1.] { for sy in [-1.,1.] { for sz in [-1.,1.] {
+            face(vec![[sx*half[0],sy*inner[1],sz*inner[2]],
+                      [sx*inner[0],sy*half[1],sz*inner[2]],
+                      [sx*inner[0],sy*inner[1],sz*half[2]]],[sx,sy,sz]);
+        } } }
+    }
+    // Roll a chamfered beam around its centre, with normals transformed too.
+    fn beam(&mut self, a: [f32;3], b: [f32;3], thickness: f32, depth: f32, color: [f32;4]) {
+        let dx=b[0]-a[0];let dy=b[1]-a[1];
+        let center=[(a[0]+b[0])*0.5,(a[1]+b[1])*0.5,a[2]];
+        let angle=(-dx).atan2(dy);let (sn,cs)=angle.sin_cos();
+        let first=self.vertices.len();
+        self.chamfer([0.,0.,0.],[thickness,(dx*dx+dy*dy).sqrt()*0.5,depth],0.45,color);
+        for v in &mut self.vertices[first..] {
+            let (x,y)=(v[0],v[1]);v[0]=center[0]+x*cs-y*sn;v[1]=center[1]+x*sn+y*cs;v[2]+=center[2];
+            let (x,y)=(v[3],v[4]);v[3]=x*cs-y*sn;v[4]=x*sn+y*cs;
+        }
+    }
+    fn slope(&mut self, center: [f32;3], half: [f32;3], angle: f32, color: [f32;4]) {
+        let first=self.vertices.len();
+        let (sn,cs)=angle.sin_cos();
+        self.chamfer([0.,0.,0.],half,0.17,color);
+        for v in &mut self.vertices[first..] {
+            let (y,z)=(v[1],v[2]);v[0]+=center[0];v[1]=center[1]+y*cs-z*sn;v[2]=center[2]+y*sn+z*cs;
+            let (y,z)=(v[4],v[5]);v[4]=y*cs-z*sn;v[5]=y*sn+z*cs;
+        }
+    }
+    fn tube_z(&mut self, cx:f32, cy:f32, zmin:f32,zmax:f32,r:f32,color:[f32;4]) {
+        for i in 0..16 {
+            let a=i as f32*std::f32::consts::TAU/16.;let b=(i+1) as f32*std::f32::consts::TAU/16.;
+            let (sa,ca)=a.sin_cos();let (sb,cb)=b.sin_cos();
+            self.facet(&[[cx+r*ca,cy+r*sa,zmin],[cx+r*cb,cy+r*sb,zmin],
+                [cx+r*cb,cy+r*sb,zmax],[cx+r*ca,cy+r*sa,zmax]],color);
+        }
+    }
+    fn bytes(self) -> Vec<u8> {
+        let mut out = (self.vertices.len() as u32).to_le_bytes().to_vec();
+        for vertex in self.vertices { for f in vertex { out.extend(f.to_le_bytes()); } }
+        for i in self.indices { out.extend(i.to_le_bytes()); }
+        out
+    }
+}
+pub fn mesh(layout: Layout) -> Vec<u8> {
+    let mut g = Geometry { vertices: Vec::new(), indices: Vec::new() };
+    let w = layout.half_width as f32;
+    let l = layout.half_length as f32;
+    // Neutral titanium and gunmetal, with small functional status lights.
+    let wall = [0.49,0.50,0.47,0.12];
+    let panel = [0.43,0.45,0.43,0.12];
+    let trim = [0.36,0.38,0.39,0.31];
+    let dark = [0.17,0.19,0.21,0.42];
+    let floor = [0.27,0.29,0.29,0.21];
+    let console = [0.28,0.30,0.32,0.31];
+    let accent = [layout.accent[0]*0.60,layout.accent[1]*0.60,layout.accent[2]*0.60,0.60];
+    let white = [0.70,0.72,0.74,0.70];
+    let screen = [0.13,0.20,0.21,0.50];
+    let hazard = [0.42,0.33,0.18,0.80];
+    // Interlocking deck panels, enclosed overhead, aft bulkhead.
+    g.cuboid([0.,-1.,0.],[w,1.,l],floor);
+    g.cuboid([0.,31.,0.],[w,1.,l],wall);
+    g.cuboid([0.,15.,-l],[w,15.,1.],wall);
+    g.cuboid([0.,5.,l],[w,5.,1.],wall);
+    g.cuboid([0.,27.,l],[w,4.,1.],wall);
+    g.chamfer([0.,17.,l],[1.2,8.,1.5],0.35,trim);
+    let spacing=2.*l/layout.bays as f32;
+    for side in [-1.,1.] {
+        g.cuboid([side*w,6.,0.],[1.,6.,l],wall);
+        g.cuboid([side*w,27.,0.],[1.,4.,l],wall);
+        g.chamfer([side*(w-1.7),11.2,0.],[0.8,0.85,l-0.8],0.35,trim);
+        g.chamfer([side*(w-1.7),23.1,0.],[0.8,0.85,l-0.8],0.35,trim);
+        g.cuboid([side*(w-2.4),6.7,0.],[0.25,0.45,l-1.],dark);
+        for (y,x,r) in [(27.5,w-5.3,0.40),(26.45,w-4.8,0.24),(25.6,w-4.4,0.19)] {
+            g.tube_z(side*x,y,-l+1.,l-1.,r,trim);
+        }
+        for i in 0..=layout.bays {
+            let z=-l+spacing*i as f32;
+            // Structural skeleton with a bevelled bend into overhead ribs.
+            g.beam([side*(w-2.3),0.5,z],[side*(w-2.3),22.5,z],1.35,1.6,trim);
+            g.beam([side*(w-2.3),22.5,z],[side*(w-8.0),29.2,z],1.35,1.6,trim);
+            g.beam([side*(w-8.),29.2,z],[0.,29.2,z],0.95,1.6,trim);
+            g.chamfer([side*(w-4.0),1.0,z],[2.5,1.0,1.65],0.35,trim);
+            g.chamfer([side*(w-5.),26.7,z],[1.25,1.62,0.40],0.23,console);
+        }
+        for i in 0..layout.bays {
+            let z=-l+spacing*(i as f32+0.5);
+            // Recessed window trim and separately modelled lower wall hatches.
+            let length=(spacing*0.5-2.1).max(2.);
+            g.chamfer([side*(w-1.45),5.8,z],[0.45,4.4,length],0.28,panel);
+            for dz in [-1.,1.] {
+                g.chamfer([side*(w-1.5),17.4,z+dz*(length-0.4)],[0.6,5.25,1.0],0.4,dark);
+            }
+            g.chamfer([side*(w-1.5),12.35,z],[0.58,0.45,length],0.31,dark);
+            g.chamfer([side*(w-1.5),22.45,z],[0.58,0.45,length],0.31,dark);
+            g.chamfer([side*(w-1.95),5.6,z],[0.18,2.6,length-1.0],0.15,dark);
+            for n in [-1.,1.] {
+                g.cuboid([side*(w-2.12),8.6,z+n*(length-0.7)],[0.12,0.15,0.15],trim);
+                g.cuboid([side*(w-2.12),2.3,z+n*(length-0.7)],[0.12,0.15,0.15],trim);
+            }
+            if matches!(layout.mesh,"deck_atlas"|"deck_kervan"|"deck_kazici") && i<layout.bays/2 {
+                // Secured cargo/maintenance locker racks differ from avionics.
+                g.chamfer([side*(w-3.7),7.1,z],[3.1,7.1,5.8],0.48,trim);
+                for n in 0..3 {
+                    let yy=2.7+n as f32*4.6;
+                    g.chamfer([side*(w-4.2),yy,z],[2.8,2.0,5.1],0.35,if n%2==0 {panel}else{console});
+                    for dz in [-3.5,3.5] {
+                        g.cuboid([side*(w-7.05),yy,z+dz],[0.12,1.35,0.48],dark);
+                    }
+                    g.chamfer([side*(w-7.09),yy,z],[0.15,0.4,1.2],0.10,trim);
+                }
+            } else if layout.mesh=="deck_ufuk" && side>0. && i==1 {
+                // Padded observation bench leaves the panoramic glass clear.
+                g.chamfer([side*(w-3.4),3.1,z],[2.75,3.1,5.6],0.45,console);
+                g.chamfer([side*(w-3.4),6.6,z],[2.8,0.70,5.4],0.35,dark);
+                g.chamfer([side*(w-1.35),8.6,z],[0.6,2.0,5.4],0.30,dark);
+            } else {
+            g.chamfer([side*(w-3.1),5.2,z],[2.65,4.7,5.1],0.62,console);
+            g.chamfer([side*(w-3.0),9.5,z],[2.85,0.75,5.35],0.42,trim);
+            g.chamfer([side*(w-3.0),10.2,z],[2.25,0.22,3.6],0.16,screen);
+            g.chamfer([side*(w-5.95),6.3,z],[0.15,2.65,3.65],0.1,wall);
+            for n in 0..6 {
+                let zz=z-2.9+n as f32;
+                g.cuboid([side*(w-6.12),7.3,zz],[0.10,0.13,0.31],dark);
+                g.cuboid([side*(w-5.6),10.5,zz],[0.24,0.13,0.24],if n%3==0 {accent}else{dark});
+            }
+            }
+            // Floor maintenance trench with repeated dark grating, flush
+            // with the deck so it does not create invisible obstacles.
+            g.cuboid([side*(w-9.4),0.045,z],[1.0,0.045,length],dark);
+            for n in 0..((length*2.)/0.62) as usize {
+                g.cuboid([side*(w-9.4),0.095,z-length+n as f32*0.62],[0.93,0.055,0.14],trim);
+            }
+            // Recessed light panel, no large luminous rail.
+            g.chamfer([side*5.5,29.6,z],[1.1,0.38,(spacing*0.27).min(6.)],0.2,dark);
+            g.chamfer([side*5.5,29.13,z],[0.72,0.08,(spacing*0.24).min(5.7)],0.05,white);
+            g.cuboid([side*6.3,0.03,z],[0.31,0.03,length],trim);
+        }
+        g.chamfer([side*(w*0.50),5.0,l-4.6],[w*0.40,4.8,2.9],0.65,console);
+        g.slope([side*(w*0.50),10.0,l-4.5],[w*0.33,0.30,2.0],-0.23,screen);
+        // Window bottom sill and overhead instrument frame.
+        g.chamfer([side*(w*0.5),10.4,l-1.2],[w*0.46,0.55,0.65],0.22,trim);
+        g.chamfer([side*(w*0.5),24.3,l-1.2],[w*0.46,0.55,0.65],0.22,trim);
+    }
+    // Flight seat: base, articulated armrests, contoured back and headrest.
+    g.chamfer([0.,1.8,l-5.],[3.1,1.5,2.4],0.5,trim);
+    g.chamfer([0.,4.8,l-5.],[0.9,2.6,0.9],0.3,console);
+    g.chamfer([0.,7.5,l-5.],[2.7,0.8,2.3],0.46,dark);
+    g.slope([0.,11.,l-7.0],[2.65,3.3,0.7],-0.15,dark);
+    g.chamfer([0.,15.1,l-7.4],[1.5,1.0,0.65],0.38,dark);
+    for side in [-1.,1.] {
+        g.chamfer([side*3.2,9.0,l-5.6],[0.55,0.6,2.1],0.25,console);
+    }
+    // Bulkhead hatch: recessed double sliding doors with central seam,
+    // warning tread, metallic seals, controls and recessed status indicator.
+    g.chamfer([0.,13.,-l+1.1],[7.5,13.,0.8],0.85,trim);
+    for side in [-1.,1.] {
+        g.chamfer([side*3.05,12.4,-l+2.0],[2.95,11.65,0.44],0.48,console);
+        g.chamfer([side*3.05,11.5,-l+2.5],[2.45,8.95,0.13],0.09,panel);
+        g.cuboid([side*6.5,2.5,-l+2.5],[0.33,2.1,0.12],hazard);
+    }
+    for side in [-1.,1.] {
+        let x=side*(w+9.)*0.5;
+        let span=((w-10.)*0.40).max(2.);
+        g.chamfer([x,14.5,-l+1.3],[span,10.6,0.45],0.42,trim);
+        g.chamfer([x,14.5,-l+1.85],[span-0.55,9.95,0.18],0.14,panel);
+        g.chamfer([x,21.5,-l+2.1],[span-0.8,2.0,0.24],0.23,dark);
+        for i in 0..6 { g.cuboid([x,20.2+i as f32*0.49,-l+2.4],[span-1.0,0.12,0.12],trim); }
+        for i in 0..3 {
+            g.chamfer([x,6.5+i as f32*3.4,-l+2.13],[span-0.85,1.42,0.22],0.19,console);
+            g.cuboid([x+side*(span-1.4),6.5+i as f32*3.4,-l+2.39],[0.23,0.48,0.07],trim);
+        }
+    }
+    g.chamfer([0.,27.,-l+2.0],[3.5,0.55,0.32],0.22,dark);
+    g.cuboid([0.,27.,-l+2.35],[1.55,0.18,0.10],accent);
+    // Equipment stencil DECK 01, physically embedded rather than floating UI.
+    let glyphs=[[30,17,17,17,17,17,30],[31,16,16,30,16,16,31],
+        [15,16,16,16,16,16,15],[17,18,20,24,20,18,17],
+        [0,0,0,0,0,0,0],[14,17,19,21,25,17,14],[4,12,4,4,4,4,14]];
+    g.chamfer([0.,23.1,-l+2.7],[3.0,0.7,0.15],0.08,dark);
+    for (i, glyph) in glyphs.iter().enumerate() {
+        for (row,bits) in glyph.iter().enumerate() {
+            for col in 0..5 {
+                if (bits & (1 << (4-col)))!=0 {
+                    g.cuboid([2.6-i as f32*0.78-col as f32*0.12,23.49-row as f32*0.12,-l+2.88],
+                        [0.051,0.051,0.015],[0.83,0.82,0.74,0.12]);
+                }
+            }
+        }
+    }
+    g.chamfer([9.1,12.5,-l+1.6],[1.4,2.3,0.55],0.35,console);
+    g.cuboid([9.1,13.1,-l+2.2],[1.,0.92,0.10],screen);
+    g.cuboid([0.,0.11,-l+5.],[7.5,0.11,0.55],hazard);
+    g.bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn walking_does_not_interrupt_autopilot_and_ends_at_docking() {
+        let mut s = yorunge_core::Simulation::new();
+        assert!(!DeckWalk::available(&s.pilot));
+        s.start_autopilot("merkez", Some("yorunge_pazari"), None).unwrap();
+        let mut walk = DeckWalk::new(&s.pilot);
+        assert!(DeckWalk::available(&s.pilot));
+        let origin = s.pilot.pos;
+        for _ in 0..300 {
+            s.set_input(0.,0.,0.,0.,0.);
+            s.step(0.05);
+            if !DeckWalk::available(&s.pilot) { break; }
+            walk.step(1.,0.,0.05);
+        }
+        assert!(s.pilot.pos.dist(origin) > 100., "autopilot moves the actual ship");
+        if let Some(ap) = &mut s.pilot.autopilot { ap.stage = AutopilotStage::Docking; }
+        assert!(!DeckWalk::available(&s.pilot));
+        s.pilot.autopilot = None;
+        assert!(!DeckWalk::available(&s.pilot));
+    }
+    #[test]
+    fn each_ship_has_bounded_deck_and_independent_walk_camera() {
+        let mut sim = yorunge_core::Simulation::new();
+        for class in yorunge_core::ships::ShipClass::all() {
+            sim.pilot.ship.class = *class;
+            let mut walk = DeckWalk::new(&sim.pilot);
+            let bytes = mesh(walk.layout);
+            let vertices = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+            assert!(vertices > 100 && vertices < 65535);
+            assert_eq!((bytes.len() - 4 - vertices*40) % 6, 0);
+            let origin = sim.pilot.pos;
+            let before = walk.pos;
+            for _ in 0..30 { walk.step(1.,0.,0.05); }
+            assert!(walk.pos.dist(before) > 15.);
+            for _ in 0..300 { walk.step(1.,1.,0.05); }
+            assert!(walk.pos.x.abs() <= walk.layout.half_width - 9.);
+            assert!(walk.pos.z >= -walk.layout.half_length + 7.);
+            assert_eq!(sim.pilot.pos, origin);
+            let (_, cam) = walk.camera(&sim.pilot);
+            assert!((cam.forward.len()-1.).abs() < 1e-9);
+        }
+    }
+}
