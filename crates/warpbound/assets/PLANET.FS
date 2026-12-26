@@ -80,13 +80,35 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float reach = 0.036 + 0.17 * eruption;
         float fire = 0.68 * exp(-h / reach) + 0.36 * exp(-h * 5.8);
         fire *= 1.0 - smoothstep(0.42,0.62,h);
-        // During a synchronized corona display, filaments visibly erupt
-        // beyond the usual corona without changing the star's physical radius.
+        // Coronal loops originate and return to the photosphere. Model
+        // arched, filamented plasma rather than enlarging the orange halo.
         float outburst = objX.x;
-        float plume = pow(max(0.,dot(radial,normalize(vec3(.78,.31,.44)))),6.);
-        float local = outburst * plume * (0.38+0.62*threads);
-        fire += local*1.45*exp(-h / (0.10+0.42*outburst))*(1.0-smoothstep(.53,1.0,h));
-        result = vec4(uStarColor * vec3(1.0,0.82,0.66) * fire, 0.0);
+        vec3 centerRay=normalize(uObjPos);
+        vec3 magnetic=vec3(.78,.31,.44);
+        vec3 projected=magnetic-centerRay*dot(magnetic,centerRay);
+        vec3 axis=normalize(projected+vec3(.0001));
+        vec3 tangent=normalize(cross(centerRay,axis));
+        float angular=atan(dot(radial,tangent),dot(radial,axis));
+        float burst=0.;
+        for (int i=0;i<3;i++) {
+            float k=float(i);
+            float spread=.18+.11*k;
+            float az=(angular+(.10*k-.10))/spread;
+            float arch=1.0-az*az;
+            float wobble=.014*sin(az*9.+k*2.0)+.009*sin(az*19.+k);
+            float height=.055+(.24+.11*k)*max(0.,arch)*outburst+wobble*max(0.,arch);
+            float strandNoise=noise(radial*120.+vec3(h*88.,uTime*.13+k,0.0));
+            float filament=exp(-abs(h-height)/(.004+.004*k));
+            filament+=.37*exp(-abs(h-height-.015*arch)/(.003+.002*k));
+            float gate=1.-smoothstep(.86,1.0,abs(az));
+            burst+=filament*gate*(.33+.67*strandNoise)*(.83-.15*k);
+        }
+        float plume=pow(max(0.,dot(radial,axis)),15.);
+        float local=outburst*plume*(.36+.64*threads);
+        fire += local*.48*exp(-h/(.10+.31*outburst))*(1.-smoothstep(.53,.98,h));
+        vec3 corona=uStarColor*vec3(1.0,.88,.76)*fire;
+        corona+=outburst*burst*mix(vec3(.79,.22,.065),vec3(1.,.77,.42),clamp(burst*.62,0.,1.))*1.22;
+        result=vec4(corona,0.);
         return;
       }
 
@@ -103,6 +125,18 @@ layout(set=0,binding=2) uniform sampler texSampler;
         vec3 surface = mix(ember, hot, heat);
         surface += uStarColor * (0.28 * filaments + 0.17 * cells);
         float limb = 1.0 - clamp(dot(n,v),0.0,1.0);
+        if (objX.y>0.0) {
+            float g1=fbm(q*102.0+vec3(t*.1,0.,0.));
+            float g2=noise(q*215.0);
+            float cell=1.0-smoothstep(.008,.062,abs(g1-.56));
+            float fineHeat=clamp(.44+.55*g1+.10*g2,0.,1.);
+            vec3 warm=mix(uStarColor*vec3(.82,.65,.51),mix(uStarColor,vec3(1.),.56),fineHeat);
+            float region=pow(max(0.,dot(p,normalize(vec3(.77,.35,.47)))),85.);
+            float spot=smoothstep(.33,.69,noise(q*46.0))*region;
+            warm*=1.0-.67*spot;
+            warm+=vec3(.10,.06,.022)*cell;
+            surface=mix(surface,warm,.81*objX.y);
+        }
         result = vec4(surface * (1.0 - 0.25*limb) + hot * pow(limb,5.0)*0.52,1.0);
         return;
       }

@@ -708,16 +708,16 @@ impl World {
             Some(CelestialKind::MeteorOutburst) => Sky::MeteorShower,
             _ => sys.sky,
         };
-        let (comet_dir, away) = if sky == Sky::Comet {
+        let (comet_dir, away, comet_scale) = if sky == Sky::Comet {
             let angle = if let Some((CelestialKind::CometPassage, phase, _)) = celestial {
                 (seed % 4096) as f64 / 4096. * std::f64::consts::TAU + (phase-0.5)*1.4
             } else { time * 0.014 + 0.24 + 0.12 * (seed as f64).sin() };
             let radial = Vec3::new(angle.sin(), 0.12, angle.cos()).norm();
             let primary = star.map_or(Vec3::ZERO, |s| s.pos);
             let nucleus = primary.add(radial.scale(68000.));
-            (nucleus.sub(eye).norm(), radial)
+            (nucleus.sub(eye).norm(), radial, (68000./nucleus.dist(eye).max(1000.)).clamp(0.65,2.8))
         } else {
-            (y, z)
+            (y, z, 1.)
         };
         add(
             5,
@@ -730,7 +730,7 @@ impl World {
             core,
             [Vec3::new(sky as u8 as f64, celestial.and_then(|(k,_,t)|
                 (k == CelestialKind::MeteorOutburst).then_some(t)).unwrap_or(-1.),
-                if celestial.is_some_and(|e| e.0 == CelestialKind::CometPassage) { 1. } else { 0. }), comet_dir, away],
+                if celestial.is_some_and(|e| e.0 == CelestialKind::CometPassage) { comet_scale } else { 0. }), comet_dir, away],
         );
         if let Some(walk) = &deck_walk {
             let b = pilot.basis;
@@ -916,7 +916,8 @@ impl World {
                 kind as f64,
                 light,
                 color,
-                [x.scale(effect), axes.up, axes.forward],
+                [Vec3::new(effect, if sun { celestial.and_then(|(k,phase,_)| (k==CelestialKind::SolarFlareDisplay)
+                    .then_some((phase*std::f64::consts::PI).sin().max(0.))).unwrap_or(0.) } else {0.},0.), axes.up, axes.forward],
             );
             if effect == 4. && eye.dist(b.pos) < b.radius * 4. {
                 // Unlit by combustion: reflected sunlight only. The approaching
@@ -1779,6 +1780,14 @@ mod tests {
                 let comet=star.pos.add(Vec3::new(angle.sin(),0.12,angle.cos()).norm().scale(68000.));
                 let shader_seed=(seed%4096) as f64;
                 let meteor=Vec3::new(shader_seed.sin(),0.37,shader_seed.cos());
+                s.pilot.pos=if kind=="solar_flare_display" {
+                    star.pos.add(Vec3::new(0.,0.,1.).scale(star.radius*3.7))
+                } else if kind=="comet_passage" {
+                    // Close, side-on observation: the actual angular size and
+                    // projected dust/ion tails emerge naturally from the view.
+                    let radial=comet.sub(star.pos).norm();
+                    comet.add(radial.cross(Vec3::new(0.,1.,0.)).norm().scale(24500.))
+                } else {Vec3::ZERO};
                 s.pilot.basis=Basis::from_forward(match kind {
                     "comet_passage" => comet.sub(s.pilot.pos),
                     "meteor_outburst" => meteor,

@@ -69,11 +69,39 @@ void main() {
         float y = dot(ray,cross(head,along));
         float r = length(ray-head);
         float u = max(0.0,x)/max(extent,.04);
-        float ion = exp(-abs(y)/(0.002+0.015*u));
-        float dust = exp(-abs(y+0.21*x*x)/(0.004+0.09*u));
-        float fade = smoothstep(-0.003,0.01,x)*exp(-u*(objX.z>0.5?3.6:5.3))*smoothstep(0.4,0.94,dot(ray,head));
-        rgb += (vec3(0.24,0.62,1.0)*ion + vec3(0.83,0.72,0.51)*dust)*fade*smoothstep(.01,.1,extent)*(objX.z>0.5?1.65:1.0);
-        rgb += vec3(0.54,0.96,1.0)*(1.6*exp(-r*250.0)+0.42*exp(-r*36.0));
+        if (objX.z > 0.0) {
+            // An actual two-tail structure. Ion filaments follow the anti-solar
+            // direction; larger dust grains spread into a curved neutral fan.
+            // Subtle irregular density prevents a smooth cartoon glow.
+            float grain = fog(vec3(x*430.0,y*790.0,seed*.37));
+            float ripple = fog(vec3(x*75.0,y*250.0,seed*.11));
+            float angularScale=max(.65,objX.z);
+            float uu=u/angularScale;
+            float ionWidth=(.0013+.010*uu)*angularScale;
+            float strandOffset=.0014*sin(x*170.0+seed)*sqrt(max(uu,.001))*angularScale;
+            float spine=exp(-pow((y-strandOffset)/ionWidth,2.0));
+            float thread1=exp(-pow((y-ionWidth*.64-ripple*.0018)/(ionWidth*.39+.0005),2.0));
+            float thread2=exp(-pow((y+ionWidth*.87-grain*.0016)/(ionWidth*.47+.0005),2.0));
+            float ion=(spine*.53+thread1*.23+thread2*.21)*(.57+.43*grain);
+            float curvature=.14*x*x+.020*x;
+            float fanWidth=(.0024+.09*uu)*angularScale;
+            float dust=exp(-pow((y+curvature)/(fanWidth),2.0))
+                *(.36+.64*ripple)*(1.0-.42*smoothstep(.28,.80,grain));
+            float front=smoothstep(-.002,.009,x)*smoothstep(.52,.99,dot(ray,head));
+            float tail=(exp(-uu*2.5))*front*smoothstep(.014,.10,extent);
+            rgb += (vec3(.32,.49,.72)*ion*2.15 + vec3(.73,.65,.52)*dust*1.62)*tail;
+            // Dust coma is not a drawn disk. A compact warm nucleus and
+            // diffuse neutral coma decay smoothly without neon outlines.
+            float nucleus=exp(-r*540./angularScale);
+            float coma=exp(-r*146./angularScale)*(.75+.25*grain);
+            rgb += vec3(.91,.86,.77)*nucleus*1.36 + vec3(.52,.55,.54)*coma*.78;
+        } else {
+            float ion = exp(-abs(y)/(0.002+0.015*u));
+            float dust = exp(-abs(y+0.21*x*x)/(0.004+0.09*u));
+            float fade = smoothstep(-0.003,0.01,x)*exp(-u*5.3)*smoothstep(0.4,0.94,dot(ray,head));
+            rgb += (vec3(0.24,0.62,1.0)*ion + vec3(0.83,0.72,0.51)*dust)*fade*smoothstep(.01,.1,extent);
+            rgb += vec3(0.54,0.96,1.0)*(1.6*exp(-r*250.0)+0.42*exp(-r*36.0));
+        }
     }
     // A short, distant reflected meteoroid stream (cosmetic, no collision).
     // All pilots use the synchronized event clock instead of their own launch time.
@@ -81,17 +109,26 @@ void main() {
         vec3 radiant=normalize(vec3(sin(seed),.37,cos(seed)));
         vec3 axis=normalize(cross(vec3(.12,1.0,.22),radiant));
         vec3 acrossAxis=cross(radiant,axis);
-        for (int i=0;i<16;i++) {
-            float k=float(i), phase=fract(objX.y*.20+k*.61803);
-            float spread=.38*sin(k*2.39996);
-            vec3 head=normalize(radiant+axis*(phase-.5)*.92+acrossAxis*spread);
-            vec3 drift=normalize(axis-head*dot(axis,head));
+        for (int i=0;i<24;i++) {
+            float k=float(i);
+            vec4 rnd=hash4(vec4(k+seed,k*13.7,k*19.1,k*2.9)+vec4(1.7,5.,13.,9.));
+            float speed=.07+.25*rnd.x;
+            float phase=fract(objX.y*speed+rnd.y);
+            float spread=(rnd.z-.5)*.82;
+            float width=(.00085+.00135*rnd.w);
+            float trailLen=.025+.086*rnd.z*rnd.z;
+            vec3 head=normalize(radiant+axis*(phase-.5)*1.15+acrossAxis*spread+acrossAxis*.05*sin(k*13.4+phase*5.));
+            vec3 drift=normalize(axis-head*dot(axis,head)+acrossAxis*(rnd.x-.5)*.16);
             float along=dot(ray-head,drift), across=dot(ray-head,cross(head,drift));
-            float band=exp(-abs(across)*390.0)*smoothstep(-.058,-.002,along)
-                *(1.0-smoothstep(.001,.006,along))*smoothstep(.85,.995,dot(ray,head));
-            float tip=exp(-length(ray-head)*270.0);
-            float flash=pow(sin(phase*3.14159),1.3);
-            rgb += vec3(.56,.67,.78)*(band*.82+tip*1.2)*flash;
+            float tail=exp(-pow(across/width,2.0))*smoothstep(-trailLen,-.001,along)
+                *(1.0-smoothstep(.001,.005,along))*smoothstep(.90,.995,dot(ray,head));
+            float tip=exp(-length(ray-head)/(width*.88));
+            // Brief irregular reflected glints, varied sizes and a coherent
+            // velocity stream. Most particles are dim; no uniform blue dots.
+            float flash=pow(max(0.,sin(phase*3.14159)),1.35)*(.46+.54*rnd.y);
+            float twinkle=.70+.30*pow(.5+.5*sin(phase*21.0+k*3.9),3.0);
+            vec3 neutral=mix(vec3(.69,.65,.57),vec3(.57,.65,.71),rnd.x);
+            rgb += neutral*(tail*.94+tip*1.30)*flash*twinkle;
         }
     }
     // Compress bright knots so instrument labels remain readable.
