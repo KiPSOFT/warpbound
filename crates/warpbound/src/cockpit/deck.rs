@@ -5,52 +5,47 @@ use yorunge_core::{math::Vec3, universe::BodyKind};
 pub(super) fn line(p: &Painter, a: Pos2, b: Pos2, width: f32, c: Color32) {
     p.line_segment([a, b], Stroke::new(width, c));
 }
+// Recessed avionics: instrument light is chiefly neutral; color indicates
+// a real state instead of painting the whole console in neon.
+const PANEL_INK: Color32 = Color32::from_rgb(192, 204, 200);
+const PANEL_GREEN: Color32 = Color32::from_rgb(108, 177, 141);
+const PANEL_AMBER: Color32 = Color32::from_rgb(219, 167, 89);
+const PANEL_DIM: Color32 = Color32::from_rgb(91, 110, 111);
 fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, label: &str, number: String, color: Color32) {
-    p.circle_filled(c, 46. * k, Color32::BLACK);
-    p.circle_stroke(c, 44. * k, Stroke::new(2. * k, DIM.gamma_multiply(0.55)));
-    p.circle_stroke(c, 32. * k, Stroke::new(k, color.gamma_multiply(0.45)));
-    for i in 0..22 {
-        let f = i as f32 / 22.;
-        let dir = Vec2::angled(PI * (0.78 + 1.44 * f));
-        let tint = if f < ratio {
-            color
-        } else {
-            color.gamma_multiply(0.15)
-        };
-        line(p, c + dir * 35. * k, c + dir * 41. * k, 5. * k, tint);
+    p.circle_filled(c+vec2(0.,1.1*k),46.5*k,Color32::from_rgb(2,4,5));
+    p.circle_filled(c,44.5*k,Color32::from_rgb(34,39,40));
+    p.circle_filled(c,41.5*k,Color32::from_rgb(10,15,17));
+    p.circle_stroke(c,40.5*k,Stroke::new(k,Color32::from_rgb(72,78,78)));
+    for i in 0..=40 {
+        let f=i as f32/40.;let dir=Vec2::angled(PI*(0.78+1.44*f));
+        let major=i%10==0;
+        line(p,c+dir*(if major{32.}else{35.})*k,c+dir*39.*k,(if major{1.4}else{0.8})*k,if major {PANEL_INK}else{PANEL_DIM});
     }
-    text(p, c - vec2(0., 3. * k), number, 20. * k, WHITE);
-    text(p, c + vec2(0., 16. * k), label, 10. * k, color);
+    let dir=Vec2::angled(PI*(0.78+1.44*ratio.clamp(0.,1.)));
+    line(p,c+dir*25.*k,c+dir*39.*k,2.*k,color);
+    text(p,c-vec2(0.,2.*k),number,20.*k,WHITE);
+    text(p,c+vec2(0.,15.*k),label,10.*k,PANEL_DIM);
 }
 fn bezel(p: &Painter, r: Rect, k: f32) {
-    p.rect_filled(r, 8., Color32::from_rgb(32, 41, 53));
-    p.rect_stroke(
-        r,
-        8.,
-        Stroke::new(1_f32, DIM.gamma_multiply(0.6)),
-        StrokeKind::Inside,
-    );
-    p.rect_filled(r.shrink(4. * k), 6., Color32::BLACK);
-    let inner = r.shrink(9. * k);
-    p.rect_filled(inner, 4., DARK);
-    for i in 1..15 {
-        let x = inner.left() + inner.width() * i as f32 / 15.;
-        line(
-            p,
-            pos2(x, inner.top()),
-            pos2(x, inner.bottom()),
-            1.,
-            CYAN.gamma_multiply(0.05),
-        );
+    let nut=Color32::from_rgb(117,121,117);
+    p.rect_filled(r.translate(vec2(0.,2.5*k)),5.,Color32::from_rgb(1,3,4));
+    p.rect_filled(r,5.,Color32::from_rgb(39,45,46));
+    p.rect_stroke(r,5.,Stroke::new(k,Color32::from_rgb(83,90,87)),StrokeKind::Inside);
+    let recess=r.shrink(4.5*k);
+    p.rect_filled(recess,3.,Color32::from_rgb(4,6,7));
+    let glass=r.shrink(8.5*k);
+    p.rect_filled(glass,2.,Color32::from_rgb(11,17,19));
+    p.rect_stroke(glass,2.,Stroke::new(k*0.7,Color32::from_rgb(49,59,58)),StrokeKind::Inside);
+    // Diffuse reflection, no decorative grid. Clip it to the actual glass.
+    for i in 0..8 {
+        let f=i as f32/8.;
+        let y=glass.top()+f*glass.height()*0.25;
+        p.rect_filled(Rect::from_min_max(pos2(glass.left()+k,y),pos2(glass.right()-k,y+glass.height()*0.032)),0.,Color32::from_rgba_unmultiplied(170,184,188,(7.-i as f32*0.68).max(0.) as u8));
     }
-    for i in 0..6 {
-        let x = r.center().x + (i as f32 - 2.5) * 32. * k;
-        p.rect_filled(
-            Rect::from_center_size(pos2(x, r.bottom() - 5. * k), vec2(23., 6.) * k),
-            2.,
-            Color32::from_rgb(53, 64, 77),
-        );
-    }
+    for x in [r.left()+3.3*k,r.right()-3.3*k] {for y in [r.top()+3.3*k,r.bottom()-3.3*k] {
+        let c=pos2(x,y);p.circle_filled(c,2.1*k,Color32::from_rgb(14,18,19));p.circle_filled(c,1.45*k,nut);
+        line(p,c-vec2(0.72,0.72)*k,c+vec2(0.72,0.72)*k,0.65*k,Color32::from_rgb(24,28,28));
+    }}
 }
 impl Interface {
     pub(super) fn paint(
@@ -400,11 +395,11 @@ impl Interface {
             Rect::from_min_max(pos2(0., 0.38), pos2(1., 0.62)),
             Color32::from_gray(110),
         );
-        line(p, bar.left_top(), bar.right_top(), 2., DIM);
+        line(p, bar.left_top(), bar.right_top(), 2., Color32::from_rgb(94,99,94));
         let base = bar.center();
         let pos = |x, y| base + vec2(x, y) * k;
         let label = |x, y, t: String, size, c| text(p, pos(x, y), t, size * k, c);
-        let cyan = if boost { GOLD } else { CYAN };
+        let cyan = if boost { PANEL_AMBER } else { PANEL_GREEN };
         for x in [-318., 318., 0.] {
             bezel(
                 p,
@@ -435,14 +430,14 @@ impl Interface {
             -55.,
             tr(self.en, "İMPULS VE KÖPRÜ KONTROLÜ", "IMPULSE & FLIGHT").into(),
             10.,
-            CYAN,
+            PANEL_INK,
         );
         label(
             -230.,
             -55.,
             english::name(self.en, target, name).into(),
             10.,
-            GOLD,
+            PANEL_AMBER,
         );
         dial(
             p,
@@ -459,12 +454,12 @@ impl Interface {
             p.rect_filled(
                 Rect::from_center_size(pos(-333., 34. - 5. * i as f32), vec2(36., 3.) * k),
                 1.,
-                if on { cyan } else { DIM.gamma_multiply(0.25) },
+                if on { cyan } else { Color32::from_rgb(36,45,44) },
             );
         }
         label(-333., 47., format!("{:+.0}%", throttle * 100.), 10., WHITE);
         let horizon = pos(-220., 9.);
-        p.circle_filled(horizon, 43. * k, Color32::from_rgb(13, 47, 70));
+        p.circle_filled(horizon, 43. * k, Color32::from_rgb(28, 54, 67));
         let roll = (a.basis.right.y.atan2(a.basis.up.y)) as f32;
         let right = Vec2::angled(roll);
         let down = vec2(-right.y, right.x);
@@ -477,7 +472,7 @@ impl Interface {
         }
         p.add(Shape::convex_polygon(
             ground,
-            Color32::from_rgb(86, 53, 36),
+            Color32::from_rgb(79, 61, 42),
             Stroke::new(k, DIM),
         ));
         for i in -2..=2 {
@@ -525,55 +520,29 @@ impl Interface {
             let x = ((i % 4) as f32 - 1.5) * 54.;
             let y = -56. + (i / 4) as f32 * 21.;
             let tile = Rect::from_center_size(pos(x, y), vec2(51., 17.) * k);
-            if on {
-                for i in 1..=8 {
-                    p.rect_filled(
-                        tile.expand(i as f32 * k),
-                        4.,
-                        Color32::from_rgba_unmultiplied(255, 34, 34, 13),
-                    );
-                }
-            }
-            p.rect(
-                tile,
-                2.,
-                if on {
-                    Color32::from_rgb(209, 31, 39)
-                } else {
-                    Color32::from_rgb(28, 19, 23)
-                },
-                Stroke::new(
-                    k,
-                    if on {
-                        Color32::from_rgb(255, 181, 163)
-                    } else {
-                        Color32::from_rgb(64, 39, 44)
-                    },
-                ),
-                StrokeKind::Inside,
-            );
-            label(
-                x,
-                y,
-                name.into(),
-                10.,
-                if on {
-                    Color32::WHITE
-                } else {
-                    Color32::from_rgb(113, 73, 78)
-                },
-            );
+            // Physical annunciator plate with inset lens and one tiny status
+            // aperture. Flight/auto are normal green, not an alarm; amber for
+            // warp/boost, red only for the actual low-fuel warning.
+            let active=if name=="FUEL" {RED} else if matches!(name,"WARP"|"BST") {PANEL_AMBER} else {PANEL_GREEN};
+            p.rect_filled(tile.translate(vec2(0.,1.3*k)),2.,Color32::from_rgb(1,3,3));
+            p.rect_filled(tile,2.,Color32::from_rgb(37,44,44));
+            p.rect_stroke(tile,2.,Stroke::new(0.7*k,Color32::from_rgb(66,73,71)),StrokeKind::Inside);
+            let inset=tile.shrink(2.1*k);
+            p.rect_filled(inset,1.,Color32::from_rgb(12,17,19));
+            let lamp=Rect::from_center_size(pos2(inset.left()+4.*k,inset.center().y),vec2(3.1,7.5)*k);
+            p.rect_filled(lamp,1.,if on {active}else{Color32::from_rgb(40,48,46)});
+            label(x+3.,y,name.into(),9.7,if on {PANEL_INK}else{PANEL_DIM});
         }
         let radar = pos(0., 14.);
         for f in [0.35, 0.68, 1.] {
             p.add(Shape::ellipse_stroke(
                 radar,
                 vec2(94., 30.) * k * f,
-                Stroke::new(1_f32, GOLD.gamma_multiply(0.45)),
+                Stroke::new(1_f32, PANEL_DIM.gamma_multiply(0.55)),
             ));
         }
         for x in [-55., 55.] {
-            line(p, radar, pos(x, -16.), 1., CYAN.gamma_multiply(0.5));
+            line(p, radar, pos(x, -16.), 1., PANEL_DIM.gamma_multiply(0.65));
         }
         let blip = |point: Vec3, c| {
             let v = a.basis.world_to_local(point.sub(a.pos));
@@ -669,7 +638,7 @@ impl Interface {
             fuel,
             "",
             format!("{:.0}%", fuel * 100.),
-            if fuel < 0.22 { RED } else { GOLD },
+            if fuel < 0.22 { RED } else { PANEL_GREEN },
         );
         label(
             202.,
@@ -691,11 +660,7 @@ impl Interface {
             p.rect_filled(
                 Rect::from_center_size(pos(279. + i as f32 * 18.5, -15.), vec2(15., 11.) * k),
                 1.,
-                if lit {
-                    GOLD
-                } else {
-                    Color32::from_rgb(19, 48, 68)
-                },
+                if lit {PANEL_AMBER.gamma_multiply(0.75)} else {Color32::from_rgb(32,43,42)},
             );
         }
         left(271., 0., tr(self.en, "WARP ÇEKİRDEĞİ", "WARP CORE"), DIM);
@@ -716,21 +681,13 @@ impl Interface {
                 StrokeKind::Inside,
             );
         }
-        let trace = (0..216)
-            .map(|i| {
-                let x = i as f32;
-                pos(
-                    273. + x,
-                    18. + (x * 0.078 + s.time_sec as f32 * 4.).sin()
-                        * (3. + warp * 5.)
-                        * (0.65 + 0.35 * (x * 0.024).sin()),
-                )
-            })
-            .collect();
-        p.add(Shape::line(
-            trace,
-            Stroke::new(1.5 * k, Color32::from_rgb(76, 183, 235)),
-        ));
+        // Real warp intensity as a status meter, not an invented oscilloscope.
+        let fade=warp.clamp(0.,1.);
+        let meter=Rect::from_center_size(pos(381.,18.),vec2(215.,7.)*k);
+        p.rect_filled(meter,1.,Color32::from_rgb(30,40,41));
+        if fade>0.0 {p.rect_filled(Rect::from_min_max(meter.left_top(),pos2(meter.left()+meter.width()*fade,meter.bottom())),1.,PANEL_AMBER);}
+        for j in 1..8 {let xx=meter.left()+meter.width()*j as f32/8.;line(p,pos2(xx,meter.top()),pos2(xx,meter.bottom()),0.65*k,Color32::from_rgb(11,16,18));}
+        label(381.,18.,if fade>0. {format!("{:.0}%",fade*100.)}else{tr(self.en,"HAZIR","STANDBY").into()},9.,PANEL_INK);
         p.circle_filled(pos(280., 49.), 3. * k, Color32::LIGHT_GREEN);
         left(290., 49., "LATINUM", DIM);
         p.text(

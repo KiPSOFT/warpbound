@@ -202,6 +202,54 @@ impl Geometry {
         }
         self.indices.extend([base,base+2,base+1,base,base+3,base+2]);
     }
+    // Real recessed switch pocket, rubber actuator and etched key legend.
+    // Label vertices carry UV and a compact legend selector, independently
+    // from the physical cap and its mounting hardware.
+    fn keycap(&mut self,x:f32,y:f32,z:f32,w:f32,d:f32,legend:u8) {
+        let pocket=[0.055,0.065,0.072,0.36];
+        let rubber=[0.12,0.135,0.145,0.438];
+        self.chamfer([x,y,z],[w+0.10,0.11,d+0.09],0.075,pocket);
+        self.chamfer([x,y+0.18,z],[w,0.155,d],0.10,rubber);
+        let base=self.vertices.len() as u16;
+        for (u,v) in [(0.,0.),(1.,0.),(1.,1.),(0.,1.)] {
+            self.vertices.push([x+(u*2.-1.)*(w-0.09),y+0.339,z+(v*2.-1.)*(d-0.08),
+                0.,1.,0.,u,v,legend as f32/32.,0.545]);
+        }
+        self.indices.extend([base,base+2,base+1,base,base+3,base+2]);
+    }
+    fn toggle(&mut self,x:f32,z:f32,y:f32,guarded:bool) {
+        let socket=[0.07,0.08,0.09,0.36];let metal=[0.46,0.47,0.47,0.31];
+        let black=[0.12,0.13,0.14,0.438];
+        self.chamfer([x,y,z],[0.43,0.09,0.33],0.08,socket);
+        self.round_y(x,z,y+0.08,y+0.19,0.24,metal);
+        self.slope([x,y+0.34,z-0.09],[0.115,0.28,0.105],0.43,metal);
+        self.slope([x,y+0.58,z-0.17],[0.14,0.12,0.13],0.43,black);
+        if guarded {
+            let guard=[0.40,0.18,0.12,0.31];
+            for d in [-1.,1.] { self.chamfer([x+d*0.34,y+0.29,z],[0.075,0.31,0.38],0.06,guard); }
+        }
+    }
+    fn encoder(&mut self,x:f32,z:f32,y:f32,r:f32) {
+        let socket=[0.08,0.095,0.105,0.36];
+        let metal=[0.37,0.39,0.40,0.31];
+        let grip=[0.15,0.165,0.18,0.438];
+        self.round_y(x,z,y,y+0.10,r+0.11,socket);
+        self.round_y(x,z,y+0.10,y+0.21,r,metal);
+        self.round_y(x,z,y+0.21,y+0.58,r-0.05,grip);
+        let mut top=Vec::new();
+        for k in (0..24).rev() {
+            let a=k as f32*std::f32::consts::TAU/24.;
+            let (sn,cs)=a.sin_cos();
+            top.push([x+(r-0.06)*cs,y+0.58,z+(r-0.06)*sn]);
+        }
+        self.facet(&top,grip);
+        // Knurl the grip rim with shallow, dark radial flutes.
+        for k in 0..16 {
+            let a=k as f32*std::f32::consts::TAU/16.;let (sn,cs)=a.sin_cos();
+            self.cuboid([x+(r-0.05)*cs,y+0.39,z+(r-0.05)*sn],[0.042,0.15,0.042],metal);
+        }
+        self.cuboid([x,y+0.60,z+(r-0.11)*0.45],[0.055,0.025,(r-0.09)*0.43],[0.77,0.78,0.70,0.12]);
+    }
     fn round_y(&mut self, x:f32,z:f32,ymin:f32,ymax:f32,r:f32,color:[f32;4]) {
         for i in 0..16 {
             let a=i as f32*std::f32::consts::TAU/16.;let b=(i+1) as f32*std::f32::consts::TAU/16.;
@@ -350,8 +398,8 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     }
     // Flight deck: a real curved console assembly and clear central footwell.
     let wing = (w*0.30).min(10.0);
-    let cockpit_shell=[0.19,0.235,0.27,0.33];
-    let cockpit_bezel=[0.085,0.108,0.123,0.36];
+    let cockpit_shell=[0.16,0.185,0.20,0.33];
+    let cockpit_bezel=[0.065,0.078,0.085,0.36];
     let brushed=[0.44,0.46,0.47,0.31];
     let cushion=[0.14,0.165,0.18,0.44];
     let seat_shell=[0.20,0.22,0.245,0.33];
@@ -385,27 +433,38 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         // The upper black glare shield stops short of the windshield.
         g.angled([x,13.72,z+3.1],[screen_half+0.50,0.27,0.65],-0.25,yaw,cockpit_bezel);
         g.display([x,11.5,z+1.0],[screen_half,2.41],-0.66,yaw,if side<0.{0.51}else{0.53});
-        // Bezel bolts, recessed tactile keypad, rotary encoders.
+        // Instrument screen sits inside an independent thin metal bezel. The
+        // dark glass and key legends are separate surfaces. Group switches by
+        // function instead of identical white squares spread over the panel.
         let key_width=wing*1.65;
-        for row in 0..2 {
-            for n in 0..9 {
-                let xx=x-key_width*0.5+n as f32*key_width/8.;
-                let zz=z-2.38-row as f32*0.67;
-                g.chamfer([xx,10.02,zz],[0.27,0.15,0.22],0.08,if n==1&&row==0{accent}else{trim});
+        g.chamfer([x,9.91,z-2.25],[key_width*0.51,0.19,1.05],0.14,cockpit_bezel);
+        let labels=if side<0. {[1,4,3,7,8,2]} else {[5,6,2,7,8,3]};
+        for (k,legend) in labels.into_iter().enumerate() {
+            let group=k/3;let slot=k%3;
+            let xx=x+(group as f32-0.5)*key_width*0.51+(slot as f32-1.)*key_width*0.157;
+            g.keycap(xx,10.11,z-2.28,(key_width*0.064).clamp(0.34,0.62),0.32,legend);
+            // Individual small back-lit status apertures, not whole luminous buttons.
+            if (side<0.&&legend==3)||(side>0.&&legend==2) {
+                g.cuboid([xx,10.13,z-1.71],[0.21,0.047,0.065],if side<0.{accent}else{warm});
             }
         }
         for n in [-1.,1.] {
-            g.round_y(x+n*wing*0.73,z-1.65,10.15,10.62,0.46,dark);
-            g.cuboid([x+n*wing*0.73,10.66,z-1.65],[0.07,0.055,0.30],white);
+            g.encoder(x+n*wing*0.73,z-3.23,9.88,0.49);
+            // Tapered mounting screws along the visible instrument bezel.
+            g.round_y(x+n*(screen_half+0.25),z+0.75,10.95,11.04,0.12,brushed);
         }
         // A darker multi-function side console, switch guards and knobs.
         g.chamfer([side*(w-5.25),8.7,l-6.4],[2.1,1.05,3.8],0.47,cockpit_shell);
-        g.display([side*(w-5.25),9.85,l-6.4],[1.75,3.1],-0.24,0.,0.53);
+        g.display([side*(w-5.25),9.85,l-6.15],[1.63,2.65],-0.24,0.,if side<0.{0.52}else{0.53});
         for row in 0..3 {
             let zz=l-8.3+row as f32*0.76;
-            g.round_y(side*(w-7.2),zz,9.46,9.95,0.22,brushed);
-            g.cuboid([side*(w-7.2),10.04,zz],[0.045,0.045,0.16],cockpit_bezel);
+            g.encoder(side*(w-7.2),zz,9.37,0.27);
         }
+        // A distinct switch strip on the lower instrument bay; protective
+        // guard on one lever, realistic small bat switches elsewhere.
+        let xx=side*(w-4.8);
+        g.chamfer([xx,9.05,l-9.12],[1.72,0.30,0.73],0.18,cockpit_bezel);
+        for i in 0..3 {g.toggle(xx+(i as f32-1.)*0.93,l-9.12,9.37,i==2&&side>0.);}
         // Armature joining the instrument console to the windshield sill.
         g.beam([side*(w-2.6),8.6,l-1.8],[side*(w-1.95),14.1,l-1.8],0.55,0.55,cockpit_shell);
     }

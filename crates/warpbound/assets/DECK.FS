@@ -18,21 +18,28 @@ float barSDF(vec2 p,vec2 c,vec2 halfSize) {
     vec2 d=abs(p-c)-halfSize;
     return length(max(d,vec2(0.)))+min(max(d.x,d.y),0.);
 }
+// Rounded-stroke numeric instrument type, avoiding the toy-like segmented font.
+float stroke(vec2 p,vec2 a,vec2 b) {
+    vec2 u=p-a,v=b-a; return length(u-v*clamp(dot(u,v)/max(dot(v,v),.00001),0.,1.));
+}
 float digitMask(vec2 p,int d) {
     if (p.x<0.||p.x>1.||p.y<0.||p.y>1.) return 0.;
-    int bits=0;
-    if(d==0)bits=63;else if(d==1)bits=6;else if(d==2)bits=91;
-    else if(d==3)bits=79;else if(d==4)bits=102;else if(d==5)bits=109;
-    else if(d==6)bits=125;else if(d==7)bits=7;else if(d==8)bits=127;else bits=111;
-    float dist=1.;
-    if((bits&1)!=0)dist=min(dist,barSDF(p,vec2(.5,.91),vec2(.34,.038)));
-    if((bits&2)!=0)dist=min(dist,barSDF(p,vec2(.86,.72),vec2(.040,.145)));
-    if((bits&4)!=0)dist=min(dist,barSDF(p,vec2(.86,.28),vec2(.040,.145)));
-    if((bits&8)!=0)dist=min(dist,barSDF(p,vec2(.5,.09),vec2(.34,.038)));
-    if((bits&16)!=0)dist=min(dist,barSDF(p,vec2(.14,.28),vec2(.040,.145)));
-    if((bits&32)!=0)dist=min(dist,barSDF(p,vec2(.14,.72),vec2(.040,.145)));
-    if((bits&64)!=0)dist=min(dist,barSDF(p,vec2(.5,.50),vec2(.34,.038)));
-    return 1.-smoothstep(.002,.028,dist);
+    p=(p-vec2(.5,.5))*vec2(1.,1.1); float t=2.;
+    vec2 tl=vec2(-.25,.43),tr=vec2(.25,.43),bl=vec2(-.25,-.43),br=vec2(.25,-.43);
+    vec2 ml=vec2(-.26,0.),mr=vec2(.26,0.);
+    float top=stroke(p,tl,tr),bot=stroke(p,bl,br),mid=stroke(p,ml,mr);
+    float ul=stroke(p,tl,ml),ur=stroke(p,tr,mr),ll=stroke(p,ml,bl),lr=stroke(p,mr,br);
+    if(d==0) {t=abs(length(p/vec2(.30,.47))-1.)*.30;}
+    else if(d==1) {t=min(stroke(p,vec2(-.19,.27),vec2(.04,.43)),min(stroke(p,vec2(.04,.43),vec2(.04,-.43)),bot));}
+    else if(d==2) {t=min(min(top,ur),min(stroke(p,mr,bl),bot));}
+    else if(d==3) {t=min(min(top,bot),min(mid,min(ur,lr)));}
+    else if(d==4) {t=min(stroke(p,tl,vec2(-.31,-.09)),min(stroke(p,vec2(-.31,-.09),vec2(.36,-.09)),stroke(p,tr,br)));}
+    else if(d==5) {t=min(min(top,ul),min(mid,min(lr,bot)));}
+    else if(d==6) {t=min(min(top,ul),min(ll,min(mid,min(lr,bot))));}
+    else if(d==7) {t=min(top,stroke(p,tr,vec2(-.13,-.43)));}
+    else if(d==8) {float upper=abs(length((p-vec2(0.,.23))/vec2(.25,.22))-1.)*.23;float lower=abs(length((p+vec2(0.,.23))/vec2(.29,.23))-1.)*.24;t=min(upper,lower);}
+    else {t=min(min(top,ul),min(ur,min(mid,lr)));t=min(t,bot);}
+    return 1.-smoothstep(.044,.076,t);
 }
 float number3(vec2 p,float value) {
     p.x*=3.;
@@ -51,6 +58,14 @@ float number4(vec2 p,float value) {
     return digitMask(vec2(fract(p.x),p.y),d);
 }
 
+float naturalNumber(vec2 p,float value,int places) {
+    p.x*=float(places); int slot=int(floor(p.x));
+    if(slot<0||slot>=places)return 0.;
+    int v=int(floor(clamp(value,0.,9999.)+.5));
+    int div=1;for(int j=0;j<3;j++){if(j<places-1-slot)div*=10;}
+    if(slot<places-1&&v<div)return 0.;
+    return digitMask(vec2(fract(p.x),p.y),(v/div)%10);
+}
 uvec2 glyphBits(int g) {
     if(g==65) return uvec2(589284910u,17u);
     if(g==68) return uvec2(588826174u,30u);
@@ -66,6 +81,16 @@ uvec2 glyphBits(int g) {
     if(g==85) return uvec2(588826161u,14u);
     if(g==47) return uvec2(545392673u,16u);
     if(g==37) return uvec2(646056761u,19u);
+    if(g==67) return uvec2(587743790u,14u);
+    if(g==73) return uvec2(138547342u,14u);
+    if(g==75) return uvec2(625758801u,17u);
+    if(g==78) return uvec2(588896049u,17u);
+    if(g==79) return uvec2(588826158u,14u);
+    if(g==82) return uvec2(625952318u,17u);
+    if(g==86) return uvec2(353945137u,4u);
+    if(g==87) return uvec2(727369265u,10u);
+    if(g==88) return uvec2(581052977u,17u);
+    if(g==89) return uvec2(138553905u,4u);
     if(g==32) return uvec2(0u,0u);
     return uvec2(0u);
 }
@@ -179,68 +204,98 @@ void main() {
     } else if (code > .45 && code < .55) {
         // Dark functional displays: fine graphs and occasional small status
         // pixels over anti-reflective glass, not solid glowing tablet faces.
-        if (code > .505) {
-            // Glass instrument panels use true per-vertex UVs. Restrained
-            // backlit mission instruments, attitude bands and radar arcs.
+        if (code > .541) {
+            // Printed legends on recessed rubber keycaps, not glowing cubes.
+            int key=int(floor(vColor.b*32.+.5));
+            ivec4 chars=ivec4(32);
+            if(key==1)chars=ivec4(78,65,86,32);
+            else if(key==2)chars=ivec4(83,89,83,32);
+            else if(key==3)chars=ivec4(65,80,32,32);
+            else if(key==4)chars=ivec4(72,68,71,32);
+            else if(key==5)chars=ivec4(70,85,69,76);
+            else if(key==6)chars=ivec4(72,85,76,76);
+            else if(key==7)chars=ivec4(82,69,70,32);
+            else if(key==8)chars=ivec4(80,87,82,32);
+            float mark=label4((vColor.rg-vec2(.12,.28))/vec2(.82,.43),chars);
+            col=vec3(.035,.041,.046)*(1.+.16*f)+vec3(.53,.55,.49)*mark+highlight*.20;
+        } else if (code > .505) {
+            // Conventional avionics hierarchy: off-white type, selected amber
+            // and muted green states, black glass and actual read-only telemetry.
+            // No decorative radar contacts, random curves or fictitious attitude.
             vec2 q=vColor.rg;
-            vec2 d=(q-.5)*vec2(1.0,1.30);
-            float frame=step(.018,q.x)*step(q.x,.982)*step(.025,q.y)*step(q.y,.975);
-            float fineGrid=(1.-smoothstep(.008,.017,abs(fract(q.x*12.)-.5)))
-                         +(1.-smoothstep(.008,.017,abs(fract(q.y*7.)-.5)));
-            float tick=step(.84,fract(q.x*22.))*step(q.y,.09);
-            float bars=step(fract(q.y*11.),.40)*step(.08,q.x)*step(q.x,.30+.18*sin(floor(q.y*11.)*2.3));
-            float telemetryMask=0.;
-            vec3 telemetryInk=vec3(.31,.77,.63);
-            vec3 ink=vec3(.004,.012,.017) + vec3(.026,.075,.072)*fineGrid*.25;
-            if (code < .515) {
-                float horizon=.52+.022*sin(q.x*4.5);
-                float hud=1.-smoothstep(.003,.010,abs(q.y-horizon));
-                float ladder=(1.-smoothstep(.012,.038,abs(fract(q.y*9.)-.5)))*step(abs(q.x-.5),.18);
-                float tape=(step(q.x,.08)+step(.92,q.x))*(1.-smoothstep(.006,.04,abs(fract(q.y*18.)-.5)));
-                ink += vec3(.16,.46,.37)*(hud+ladder*.8+tape*.65)+vec3(.018,.035,.058)*step(.5,q.y);
-                telemetryMask=number4((q-vec2(.06,.66))/vec2(.32,.18),light.w);
-                float legends=max(label4((q-vec2(.06,.87))/vec2(.21,.070),ivec4(83,80,68,32)),
-                    label4((q-vec2(.29,.86))/vec2(.16,.065),ivec4(77,47,83,32)));
-                ink+=vec3(.45,.59,.62)*legends;
-                telemetryInk=vec3(.77,.89,.87);
-            } else if (code < .525) {
-                float rr=length(d);
-                float circles=1.-smoothstep(.004,.015,abs(fract(rr*7.)-.5));
-                circles*=1.-smoothstep(.38,.42,rr);
-                float aim=atan(d.y,d.x);
-                float spokes=(1.-smoothstep(.010,.04,abs(sin(aim*4.))))*step(rr,.41);
-                float sweep=pow(max(0.,dot(normalize(d+vec2(.0001)),vec2(.83,.55))),28.)*step(rr,.40);
-                // No fabricated traffic blips. Show the actual ship heading.
-                ink += vec3(.12,.46,.40)*(circles*.60+spokes*.35+sweep*.25);
-                telemetryMask=number3((q-vec2(.34,.73))/vec2(.32,.15),mod(objX.w+360.,360.));
-                ink+=vec3(.45,.59,.62)*label4((q-vec2(.37,.88))/vec2(.25,.075),ivec4(72,68,71,32));
-                telemetryInk=vec3(.70,.84,.78);
-            } else if (code < .535) {
-                float curve=1.-smoothstep(.005,.015,abs(q.y-(.62+.04*sin(q.x*15.)+.025*sin(q.x*40.))))*step(.40,q.x);
-                // The display's two vertical bars are real local ship
-                // telemetry, read-only: fuel fraction and hull fraction.
-                float fuel=step(.76,q.x)*step(q.x,.83)*step(q.y,clamp(upSpin.w,0.,1.))*step(fract(q.y*14.),.55);
-                float hull=step(.87,q.x)*step(q.x,.94)*step(q.y,clamp(forwardType.w,0.,1.))*step(fract(q.y*14.),.55);
-                ink += vec3(.11,.41,.34)*(bars*.38+curve*.52)+vec3(.40,.29,.11)*fuel*.68+vec3(.12,.48,.37)*hull*.68;
-                float left=number3((q-vec2(.07,.65))/vec2(.30,.17),upSpin.w*100.);
-                float right=number3((q-vec2(.40,.65))/vec2(.30,.17),forwardType.w*100.);
-                ink+=vec3(.48,.60,.61)*max(label4((q-vec2(.07,.85))/vec2(.28,.065),ivec4(70,85,69,76)),
-                    label4((q-vec2(.40,.85))/vec2(.28,.065),ivec4(72,85,76,76)));
-                telemetryMask=max(left,right);
-                telemetryInk=vec3(.83,.80,.50);
+            float edgeDist=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
+            float frame=smoothstep(.014,.025,edgeDist);
+            vec3 grey=vec3(.47,.56,.57),white=vec3(.78,.83,.79),amber=vec3(.83,.59,.29),green=vec3(.36,.66,.53);
+            vec3 ink=vec3(.008,.013,.018);
+            float heading=mod(objX.w+360.,360.);
+            float speed=max(light.w,0.);
+            float rule=(1.-smoothstep(.002,.006,abs(q.y-.76)))*step(.05,q.x)*step(q.x,.95);
+            if(code<.515) {
+                float lbl=label4((q-vec2(.07,.86))/vec2(.21,.067),ivec4(83,80,68,32));
+                lbl=max(lbl,label4((q-vec2(.72,.86))/vec2(.18,.067),ivec4(77,47,83,32)));
+                float digits=naturalNumber((q-vec2(.16,.43))/vec2(.48,.235),speed,3);
+                ink+=grey*(lbl+rule*.28)+white*digits;
+                // Small laminated lines and a data unit adjacent to the value.
+                ink+=grey*label4((q-vec2(.69,.45))/vec2(.22,.070),ivec4(77,47,83,32));
+                ink+=grey*label4((q-vec2(.07,.31))/vec2(.19,.055),ivec4(83,80,68,32));
+                // A scaled indicated-speed tape and the actual value marker.
+                float scale=clamp(speed/550.,0.,1.);
+                vec2 b=(q-vec2(.10,.19))/vec2(.80,.075);
+                float inBar=step(0.,b.x)*step(b.x,1.)*step(0.,b.y)*step(b.y,1.);
+                ink+=inBar*(vec3(.045,.055,.061)+green*.50*step(b.x,scale));
+                float ticks=step(abs(fract((q.x-.10)/.08)-.5),.045)*step(.11,q.y)*step(q.y,.16)*step(.10,q.x)*step(q.x,.90);
+                ink+=ticks*grey*.70;
+                for(int k=0;k<=5;k++){
+                    float xpos=.10+float(k)*.16;
+                    ink+=grey*.80*naturalNumber((q-vec2(xpos-.036,.055))/vec2(.072,.041),float(k)*110.,3);
+                }
+                ink+=amber*(1.-smoothstep(.006,.013,abs(q.x-(.10+.80*scale))))*step(.16,q.y)*step(q.y,.29);
+            } else if(code<.525) {
+                // Heading rose represents heading only; fixed aircraft symbol.
+                float lbl=label4((q-vec2(.07,.87))/vec2(.24,.065),ivec4(72,68,71,32));
+                ink+=grey*lbl+grey*.25*rule;
+                ink+=white*number3((q-vec2(.38,.79))/vec2(.38,.13),heading);
+                vec2 d=(q-vec2(.50,.35))*vec2(1.0,1.70);
+                float rad=length(d),ang=atan(d.x,d.y)+radians(heading);
+                float ticks=(1.-smoothstep(.028,.067,abs(sin(ang*18.))))*step(.27,rad)*step(rad,.33);
+                float mainTicks=(1.-smoothstep(.021,.055,abs(sin(ang*4.))))*step(.24,rad)*step(rad,.34);
+                float circle=(1.-smoothstep(.003,.009,abs(rad-.35)));
+                float stem=(1.-smoothstep(.006,.012,abs(d.x)))*step(-.07,d.y)*step(d.y,.17);
+                float wings=(1.-smoothstep(.006,.013,abs(d.y+.015)))*step(abs(d.x),.12);
+                ink+=grey*(circle*.4+ticks*.5+mainTicks*.9)+white*max(stem,wings);
+                ink+=amber*(1.-smoothstep(.007,.015,abs(d.x)))*step(.34,d.y)*step(d.y,.39);
+                // Cardinal letters rotate with the true heading.
+                for(int i=0;i<4;i++) {
+                    float a=float(i)*1.5707963-radians(heading);
+                    vec2 c=vec2(.50,.35)+vec2(sin(a)*.205,cos(a)*.121);
+                    int g=i==0?78:(i==1?69:(i==2?83:87));
+                    ink+=grey*labelPixel((q-c+vec2(.016,.025))/vec2(.032,.050),g);
+                }
+            } else if(code<.535) {
+                float fuel=clamp(upSpin.w,0.,1.),integrity=clamp(forwardType.w,0.,1.);
+                for(int r=0;r<2;r++) {
+                    float y=.65-float(r)*.42;
+                    float val=r==0?fuel:integrity;
+                    ivec4 label=r==0?ivec4(70,85,69,76):ivec4(72,85,76,76);
+                    ink+=grey*label4((q-vec2(.065,y+.21))/vec2(.23,.065),label);
+                    ink+=white*naturalNumber((q-vec2(.68,y+.16))/vec2(.21,.14),val*100.,3);
+                    ink+=grey*labelPixel((q-vec2(.91,y+.19))/vec2(.036,.058),37);
+                    vec2 b=(q-vec2(.07,y))/vec2(.86,.093);
+                    float inside=step(0.,b.x)*step(b.x,1.)*step(0.,b.y)*step(b.y,1.);
+                    float split=step(.11,fract(b.x*20.));
+                    vec3 state=val<.20?amber:green;
+                    ink+=inside*(vec3(.035,.045,.052)+state*.68*step(b.x,val)*split);
+                }
             } else {
-                // Overhead autopilot ETA readout; four digits in seconds.
-                telemetryMask=number4((q-vec2(.40,.16))/vec2(.42,.68),tint.w);
-                float status=step(.04,q.x)*step(q.x,.25)*step(.26,q.y)*step(q.y,.74);
-                ink=vec3(.006,.014,.018)+vec3(.027,.16,.09)*status;
-                ink+=vec3(.50,.78,.62)*label4((q-vec2(.065,.34))/vec2(.18,.38),ivec4(65,80,32,32));
-                ink+=vec3(.56,.53,.37)*label4((q-vec2(.25,.30))/vec2(.15,.39),ivec4(69,84,65,32));
-                ink+=vec3(.56,.53,.37)*label4((q-vec2(.85,.30))/vec2(.11,.39),ivec4(83,32,32,32));
-                telemetryInk=vec3(.82,.71,.36);
+                float lbl=label4((q-vec2(.055,.29))/vec2(.19,.44),ivec4(65,80,32,32));
+                ink+=green*lbl;
+                ink+=grey*label4((q-vec2(.25,.29))/vec2(.18,.44),ivec4(69,84,65,32));
+                ink+=white*naturalNumber((q-vec2(.48,.21))/vec2(.37,.56),tint.w,4);
+                ink+=grey*label4((q-vec2(.89,.29))/vec2(.08,.44),ivec4(83,32,32,32));
             }
-            ink+=vec3(.39,.30,.12)*tick*.7;
-            ink=mix(ink,telemetryInk,telemetryMask*.92);
-            col=mix(vec3(.006,.010,.014),ink*.63,frame)+vec3(.015)*pow(1.-ndv,3.)+highlight*.13;
+            // Anti-reflective glass: subtle diagonal reflection and soft edge seal.
+            float refl=exp(-pow((q.x-q.y*.68-.18)*9.,2.))*.012+pow(1.-ndv,4.)*.021;
+            col=mix(vec3(.003,.006,.009),ink*.74,frame)+vec3(.75,.82,.92)*refl+highlight*.07;
         } else {
         vec2 grid = uv*vec2(.52,.64);
         float row = 1.0-smoothstep(.014,.07,abs(fract(grid.y)-.5));
