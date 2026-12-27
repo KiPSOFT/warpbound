@@ -350,20 +350,40 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     }
     // Flight deck: a real curved console assembly and clear central footwell.
     let wing = (w*0.30).min(10.0);
+    let cockpit_shell=[0.19,0.235,0.27,0.33];
+    let cockpit_bezel=[0.085,0.108,0.123,0.36];
+    let brushed=[0.44,0.46,0.47,0.31];
+    let cushion=[0.14,0.165,0.18,0.44];
+    let seat_shell=[0.20,0.22,0.245,0.33];
+    let warm=[0.85,0.69,0.41,0.60];
     let screen_half = (wing*0.79).min(6.4);
     let central_z=l-4.1;
-    g.chamfer([0.,9.25,central_z],[4.5,1.55,2.9],0.82,console);
-    g.angled([0.,11.1,central_z],[4.4,0.35,2.95],-0.54,0.,dark);
+    g.chamfer([0.,9.25,central_z],[4.5,1.55,2.9],0.82,cockpit_shell);
+    g.angled([0.,11.1,central_z],[4.4,0.35,2.95],-0.54,0.,cockpit_bezel);
     g.display([0.,11.45,central_z],[3.9,2.52],-0.54,0.,0.52);
+    // Raised anti-glare brow and three inset annunciators above the MFD.
+    g.chamfer([0.,13.13,l-2.05],[4.6,0.34,0.84],0.23,cockpit_bezel);
+    for i in 0..3 {
+        let x=-2.65+i as f32*2.65;
+        g.chamfer([x,12.85,l-2.60],[1.16,0.22,0.28],0.13,dark);
+        g.cuboid([x,12.92,l-2.90],[0.67,0.08,0.055],if i==1 {warm}else{accent});
+    }
     // Two canted multifunction MFDs wrap around the pilot. Supports only
     // at the sides to leave a tactile footwell below the main display.
     for side in [-1.,1.] {
         let x=side*(wing+4.1);
         let z=l-4.9;
         let yaw=-side*0.20;
-        g.chamfer([x,4.4,l-3.3],[wing*0.77,4.3,2.0],0.92,console);
-        g.angled([x,9.1,z],[wing,1.45,3.7],-0.35,yaw,console);
-        g.angled([x,11.1,z+1.0],[screen_half+0.48,0.45,2.75],-0.66,yaw,dark);
+        g.chamfer([x,4.4,l-3.3],[wing*0.77,4.3,2.0],0.92,cockpit_shell);
+        g.chamfer([x,4.4,l-5.27],[wing*0.59,3.32,0.18],0.14,trim);
+        // Recessed access seams and vented electronics below the console.
+        for k in 0..7 {
+            g.cuboid([x-wing*0.47+k as f32*wing*0.94/6.,4.45,l-5.48],[0.12,2.08,0.065],cockpit_bezel);
+        }
+        g.angled([x,9.1,z],[wing,1.45,3.7],-0.35,yaw,cockpit_shell);
+        g.angled([x,11.1,z+1.0],[screen_half+0.48,0.45,2.75],-0.66,yaw,cockpit_bezel);
+        // The upper black glare shield stops short of the windshield.
+        g.angled([x,13.72,z+3.1],[screen_half+0.50,0.27,0.65],-0.25,yaw,cockpit_bezel);
         g.display([x,11.5,z+1.0],[screen_half,2.41],-0.66,yaw,if side<0.{0.51}else{0.53});
         // Bezel bolts, recessed tactile keypad, rotary encoders.
         let key_width=wing*1.65;
@@ -378,8 +398,30 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
             g.round_y(x+n*wing*0.73,z-1.65,10.15,10.62,0.46,dark);
             g.cuboid([x+n*wing*0.73,10.66,z-1.65],[0.07,0.055,0.30],white);
         }
-        g.chamfer([side*(w-5.25),8.7,l-6.4],[2.1,1.05,3.8],0.47,console);
+        // A darker multi-function side console, switch guards and knobs.
+        g.chamfer([side*(w-5.25),8.7,l-6.4],[2.1,1.05,3.8],0.47,cockpit_shell);
         g.display([side*(w-5.25),9.85,l-6.4],[1.75,3.1],-0.24,0.,0.53);
+        for row in 0..3 {
+            let zz=l-8.3+row as f32*0.76;
+            g.round_y(side*(w-7.2),zz,9.46,9.95,0.22,brushed);
+            g.cuboid([side*(w-7.2),10.04,zz],[0.045,0.045,0.16],cockpit_bezel);
+        }
+        // Armature joining the instrument console to the windshield sill.
+        g.beam([side*(w-2.6),8.6,l-1.8],[side*(w-1.95),14.1,l-1.8],0.55,0.55,cockpit_shell);
+    }
+    let overhead_width=(w*0.47).min(11.7);
+    g.chamfer([0.,25.95,l-2.65],[overhead_width,1.02,1.35],0.58,cockpit_shell);
+    // Flat near-vertical recessed panel facing back to the pilot.
+    g.angled([0.,25.45,l-3.81],[overhead_width-0.62,0.22,0.72],-1.35,0.,cockpit_bezel);
+    g.display([0.,25.48,l-4.01],[overhead_width-0.92,0.55],-1.35,0.,0.54);
+    for side in [-1.,1.] {
+        let cx=side*(overhead_width+1.4);
+        g.chamfer([cx,25.80,l-3.15],[1.0,0.85,1.05],0.38,cockpit_bezel);
+        for i in 0..3 {
+            g.cuboid([cx-0.58+i as f32*0.56,25.75,l-4.23],[0.16,0.17,0.065],if i==1{warm}else{accent});
+        }
+        g.chamfer([side*4.8,29.45,l-5.1],[0.86,0.39,1.67],0.25,cockpit_bezel);
+        g.chamfer([side*4.8,28.98,l-5.1],[0.55,0.085,1.35],0.06,white);
     }
     // Recessed central pedestal, pedal plates and instrument cross beam.
     g.chamfer([0.,1.0,l-1.8],[3.9,0.8,2.3],0.38,trim);
@@ -396,16 +438,16 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         g.chamfer([side*1.8,2.1,sz],[0.65,1.42,2.55],0.36,console);
     }
     g.chamfer([0.,3.3,sz],[3.0,1.0,2.35],0.55,console);
-    g.cushion([0.,4.3,sz],[2.62,0.77,2.0],dark);
+    g.cushion([0.,4.3,sz],[2.62,0.77,2.0],cushion);
     // Seat angled back from the pilot, with fabric cushion and shell layers.
-    g.slope([0.,8.0,sz-2.1],[2.85,3.75,0.72],0.19,console);
-    g.slope([0.,8.0,sz-2.43],[2.45,3.42,0.32],0.19,panel);
-    g.cushion([0.,8.0,sz-1.72],[2.21,3.05,0.65],dark);
-    g.cushion([0.,12.3,sz-3.05],[1.64,1.24,0.82],console);
-    g.cushion([0.,12.3,sz-2.28],[1.39,1.03,0.52],dark);
+    g.slope([0.,8.0,sz-2.1],[2.85,3.75,0.72],0.19,seat_shell);
+    g.slope([0.,8.0,sz-2.43],[2.45,3.42,0.32],0.19,seat_shell);
+    g.cushion([0.,8.0,sz-1.72],[2.21,3.05,0.65],cushion);
+    g.cushion([0.,12.3,sz-3.05],[1.64,1.24,0.82],seat_shell);
+    g.cushion([0.,12.3,sz-2.28],[1.39,1.03,0.52],cushion);
     for side in [-1.,1.] {
-        g.slope([side*2.47,7.8,sz-1.73],[0.53,2.6,0.67],0.19,dark);
-        g.chamfer([side*2.7,5.0,sz],[0.73,0.58,2.04],0.43,dark);
+        g.cushion([side*2.47,7.8,sz-1.73],[0.53,2.6,0.67],cushion);
+        g.cushion([side*2.7,5.0,sz],[0.73,0.58,2.04],cushion);
         g.chamfer([side*3.35,4.9,sz-0.80],[0.5,1.65,0.67],0.32,trim);
         g.chamfer([side*3.45,6.6,sz+0.10],[0.83,0.49,2.1],0.32,console);
         g.chamfer([side*3.45,7.03,sz-0.10],[0.73,0.20,1.73],0.17,dark);
@@ -422,7 +464,10 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         // Visible rear seat strut and fasteners.
         g.slope([side*1.90,8.0,sz-2.85],[0.18,2.9,0.13],0.19,trim);
         for y in [6.,9.8] {
-            g.cuboid([side*1.90,y,sz-3.05],[0.19,0.18,0.10],dark);
+            g.chamfer([side*1.90,y,sz-3.05],[0.19,0.18,0.10],0.05,brushed);
+        }
+        for j in 0..5 {
+            g.cuboid([side*1.39,7.1+j as f32*0.47,sz-2.93],[0.07,0.14,0.045],cockpit_bezel);
         }
     }
     g.chamfer([0.,8.7,sz-2.94],[0.61,0.25,0.13],0.10,console);

@@ -656,9 +656,9 @@ impl World {
                 row(cam.up, spin),
                 row(cam.forward, kind),
                 row(rel, radius),
-                row(light, 0.),
-                row(tint, 0.),
-                row(axes[0], 0.),
+                row(light, if pipeline == 10 {pilot.vel.len().min(9999.)} else {0.}),
+                row(tint, if pipeline == 10 {pilot.autopilot.as_ref().map_or(0.,|ap|ap.total_eta_sec).clamp(0.,9999.)} else {0.}),
+                row(axes[0], if pipeline == 10 {pilot.basis.heading_deg()} else {0.}),
                 row(axes[1], 0.),
                 row(axes[2], 0.),
             ] {
@@ -1736,6 +1736,8 @@ mod tests {
                 let mut flight = Simulation::new();
                 flight.pilot.ship.class = *class;
                 flight.start_autopilot("merkez", Some("yorunge_pazari"), None).unwrap();
+                for _ in 0..24 { flight.step(0.05); }
+                assert!(crate::crew_deck::DeckWalk::available(&flight.pilot));
                 let name = class.spec().id;
                 let first = render(&flight, &format!("crew_deck_{name}"));
                 let walked = render(&flight, &format!("crew_deck_{name}_walked"));
