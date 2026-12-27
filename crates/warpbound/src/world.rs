@@ -267,7 +267,8 @@ impl World {
             "capsule",
             "rock0",
             "rock1",
-            "rock2"
+            "rock2",
+            "comet_nucleus"
         );
         meshes.insert("quad", Mesh::quad(d));
         for class in yorunge_core::ships::ShipClass::all() {
@@ -708,16 +709,17 @@ impl World {
             Some(CelestialKind::MeteorOutburst) => Sky::MeteorShower,
             _ => sys.sky,
         };
+        let timed_comet = sim.comet_observation_geometry();
         let (comet_dir, away, comet_scale) = if sky == Sky::Comet {
-            let angle = if let Some((CelestialKind::CometPassage, phase, _)) = celestial {
-                (seed % 4096) as f64 / 4096. * std::f64::consts::TAU + (phase-0.5)*1.4
-            } else { time * 0.014 + 0.24 + 0.12 * (seed as f64).sin() };
-            let radial = Vec3::new(angle.sin(), 0.12, angle.cos()).norm();
-            let primary = star.map_or(Vec3::ZERO, |s| s.pos);
-            let nucleus = primary.add(radial.scale(68000.));
-            (nucleus.sub(eye).norm(), radial, (68000./nucleus.dist(eye).max(1000.)).clamp(0.65,2.8))
+            let (nucleus, radial) = timed_comet.unwrap_or_else(|| {
+                let angle=time*0.014+0.24+0.12*(seed as f64).sin();
+                let radial=Vec3::new(angle.sin(),0.12,angle.cos()).norm();
+                let primary=star.map_or(Vec3::ZERO,|s|s.pos);
+                (primary.add(radial.scale(68000.)),radial)
+            });
+            (nucleus.sub(eye).norm(),radial,(68000./nucleus.dist(eye).max(1000.)).clamp(0.65,2.8))
         } else {
-            (y, z, 1.)
+            (y,z,1.)
         };
         add(
             5,
@@ -872,6 +874,19 @@ impl World {
             }
             return;
         }
+        if let Some((nucleus,radial)) = timed_comet {
+            let distance=nucleus.dist(eye);
+            if distance<120000. {
+                let elapsed=celestial.map_or(0.,|v|v.2);
+                let (sn,cs)=(elapsed*0.003).sin_cos();
+                let side=Vec3::new(cs,0.,sn);
+                let dir=radial.scale(-1.);
+                // Smooth bilobed comet with a genuine textured dirty-ice
+                // material, not an angular asteroid or a resource node.
+                add(0,"comet_nucleus",nucleus,105.,elapsed*0.003,22.,dir,
+                    Vec3::new(0.58,0.58,0.55),[side,y,Vec3::new(-sn,0.,cs)]);
+            }
+        }
         let mut stars = Vec::new();
         for b in &sys.bodies {
             if !matches!(b.kind, BodyKind::Planet | BodyKind::Moon | BodyKind::Star) {
@@ -917,20 +932,23 @@ impl World {
                 light,
                 color,
                 [Vec3::new(effect, if sun { celestial.and_then(|(k,phase,_)| (k==CelestialKind::SolarFlareDisplay)
-                    .then_some((phase*std::f64::consts::PI).sin().max(0.))).unwrap_or(0.) } else {0.},0.), axes.up, axes.forward],
+                    .then_some((phase*std::f64::consts::PI).sin().max(0.))).unwrap_or(0.) } else {
+                    celestial.and_then(|(k,_,elapsed)|(k==CelestialKind::MeteorOutburst).then_some(elapsed)).unwrap_or(0.)
+                }, if effect==4. && celestial.is_some_and(|e|e.0==CelestialKind::MeteorOutburst){1.}else{0.}), axes.up, axes.forward],
             );
             if effect == 4. && eye.dist(b.pos) < b.radius * 4. {
                 // Unlit by combustion: reflected sunlight only. The approaching
                 // stream is cosmetic and has no collision or mining targets.
                 for i in 0..32 {
                     let j = i as f64;
-                    let phase = (j * 0.618034 + time * 0.014).fract();
+                    let event_time=celestial.and_then(|(k,_,e)|(k==CelestialKind::MeteorOutburst).then_some(e)).unwrap_or(time);
+                    let phase = (j * 0.618034 + event_time * (0.009+0.008*(j*5.9).sin().abs())).fract();
                     let dir =
                         Vec3::new((j * 2.4).sin(), 0.42 * (j * 11.).cos(), (j * 2.4).cos()).norm();
                     let pos = b
                         .pos
                         .add(dir.scale(b.radius * (1.04 + 0.65 * (1. - phase))));
-                    let size = (0.38 + 0.11 * (j * 7.).sin()) * (phase * 12.).min(1.);
+                    let size = (0.24 + 0.22 * (j * 7.).sin().abs()) * (phase * 12.).min(1.);
                     if pos.dist(eye) < 1500. && size > 0.01 {
                         let (sn, cs) = (j + time * 0.52).sin_cos();
                         add(
@@ -1136,6 +1154,39 @@ impl World {
                 color,
                 [Vec3::new(flare,ratio,0.),y,z],
             );
+            // Actual curved magnetic prominence in 3D. Footpoints remain
+            // fixed to the stellar surface; foreground planets and the
+            // star itself depth-occlude it naturally from any viewpoint.
+            if flare>0.012 && b.pos.dist(eye)<b.radius*25. {
+                let normal=Vec3::new(0.78,0.31,0.44).norm();
+                let tangent=y.cross(normal).norm();
+                let binormal=normal.cross(tangent).norm();
+                let elapsed=celestial.map_or(0.,|e|e.2);
+                for strand in 0..3 {
+                    let f=strand as f64;
+                    let spread=0.20+f*0.12;
+                    let height=(0.18+0.096*f)*flare;
+                    let point=|u:f64| {
+                        let angle=(u-0.5)*2.*spread;
+                        let tilt=(f-1.)*0.044+0.024*(u*std::f64::consts::PI*2.+f).sin();
+                        let arc=normal.scale(angle.cos()).add(tangent.scale(angle.sin())).add(binormal.scale(tilt)).norm();
+                        let envelope=(u*std::f64::consts::PI).sin().max(0.);
+                        let r=1.003+height*envelope.powf(1.08)*(1.+0.047*(u*18.+f).sin());
+                        b.pos.add(arc.scale(b.radius*r))
+                    };
+                    const SEGMENTS:usize=18;
+                    for j in 0..SEGMENTS {
+                        let u=j as f64/SEGMENTS as f64;
+                        let v=(j+1) as f64/SEGMENTS as f64;
+                        let a=point(u);
+                        let delta=point(v).sub(a);
+                        let width=b.radius*(0.018+0.003*f)*flare.sqrt();
+                        let intensity=flare*(1.16-0.21*f);
+                        add(8,"quad",a,width,elapsed*0.15+f*2.7,5.,normal,
+                            color,[delta,Vec3::new(intensity,u,1./SEGMENTS as f64),zero]);
+                    }
+                }
+            }
         }
 
         // True 3D depth-tested volumetric VFX: engine plumes, damaged ship smoke, and sparks.
@@ -1485,6 +1536,17 @@ impl World {
                 [zero, params, zero],
             );
         }
+        // Thin sunlit coma occupies actual space around the comet nucleus.
+        // At long range the sky shader draws the tails; at close range
+        // this depth-tested layer reveals the irregular, illuminated dust.
+        if let Some((nucleus,away))=timed_comet {
+            let distance=nucleus.dist(eye);
+            let opacity=(1.-((distance-5000.)/36000.).clamp(0.,1.)).powf(1.3);
+            if opacity>0.005 {
+                add(8,"quad",nucleus.add(away.scale(115.)),1050.,celestial.map_or(0.,|v|v.2)*0.0003,4.,
+                    away.scale(-1.),Vec3::new(0.76,0.73,0.64),[away,Vec3::new(opacity,0.,0.),zero]);
+            }
+        }
         // Submit additive engine plumes, nozzle glows, and spark streaks.
         for (pos, radius, spin, kind, tint, axis, params) in add_vfx {
             add(
@@ -1718,6 +1780,12 @@ mod tests {
             if name.starts_with("crew_deck_") {
                 assert!(world.commands.contains(&(10, crate::crew_deck::Layout::for_ship(sim.pilot.ship.spec().id).mesh)));
             }
+            if name=="celestial_comet_passage_during" {
+                assert!(world.commands.contains(&(0,"comet_nucleus")));
+            }
+            if name=="celestial_solar_flare_display_during" {
+                assert!(world.commands.iter().any(|(pipeline,mesh)|*pipeline==8 && *mesh=="quad"));
+            }
             let snapshot_dir = std::env::var("WARPBOUND_FRAMES").ok().or_else(|| {
                 match name {
                     "external_poyraz" | "external_siper" | "external_atlas" | "external_kesif" => {
@@ -1781,7 +1849,11 @@ mod tests {
                 let shader_seed=(seed%4096) as f64;
                 let meteor=Vec3::new(shader_seed.sin(),0.37,shader_seed.cos());
                 s.pilot.pos=if kind=="solar_flare_display" {
-                    star.pos.add(Vec3::new(0.,0.,1.).scale(star.radius*3.7))
+                    {
+                        let n=Vec3::new(0.78,0.31,0.44).norm();
+                        let t=Vec3::new(0.,1.,0.).cross(n).norm();
+                        star.pos.add(n.cross(t).norm().scale(star.radius*3.7))
+                    }
                 } else if kind=="comet_passage" {
                     // Close, side-on observation: the actual angular size and
                     // projected dust/ion tails emerge naturally from the view.
@@ -1799,6 +1871,14 @@ mod tests {
                 let during=render(&s,&format!("celestial_{kind}_during"));
                 let changed=baseline.iter().zip(&during).filter(|(a,b)|a.abs_diff(**b)>4).count();
                 assert!(changed>80,"{kind}: only {changed} changed channels");
+                if kind=="comet_passage" {
+                    // Show the real nucleus at a close but wholly visual
+                    // observation range, rather than zooming a 2D image.
+                    let (head,away)=s.comet_observation_geometry().unwrap();
+                    s.pilot.pos=head.add(away.cross(Vec3::new(0.,1.,0.)).norm().scale(920.));
+                    s.pilot.basis=Basis::from_forward(head.sub(s.pilot.pos));
+                    render(&s,"celestial_comet_close");
+                }
             }
             return;
         }

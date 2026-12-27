@@ -126,6 +126,43 @@ void shade() {
     return;
   }
 
+  if (kind == 5) {
+    // Depth-tested world-space coronal plasma filament. The segment is
+    // one piece of a curved magnetic loop; its phase continues across
+    // neighboring pieces instead of repeated glowing beads.
+    float x=vUv.x;
+    float u=vUv.y;
+    float f=uObjY.x;
+    float phase=uObjY.y+u*uObjY.z;
+    float ripple=.016*sin(phase*88.+uSpin*.70)+.010*sin(phase*177.+uSpin);
+    float shifted=x-ripple;
+    float thread=exp(-shifted*shifted*37.);
+    float sheath=exp(-x*x*5.6)*(1.-smoothstep(.72,1.,abs(x)));
+    float knot=.55+.45*sin(phase*29.-uSpin*1.80+sin(phase*83.));
+    float thinning=.46+.54*vnoise(vec2(phase*95.,uSpin*0.28));
+    float endBlend=.80+.20*sin(clamp(u,0.,1.)*3.14159);
+    vec3 chromo=mix(vec3(.72,.17,.04),vec3(.98,.56,.25),clamp(knot,.0,1.));
+    vec3 core=mix(vec3(.95,.36,.10),vec3(1.,.88,.62),clamp(knot*.80,.0,1.));
+    vec3 col=(sheath*.20*chromo+thread*(.80+.48*knot)*core)*f*thinning*endBlend;
+    result=vec4(col,0.);
+    return;
+  }
+
+  if (kind == 4) {
+    // Optical column density of tenuous dusty gas, lit from the actual
+    // star. Unlike a glowing cartoon disk, the density is asymmetric
+    // and diffuse, vanishing at the outer edge.
+    vec2 sunV=normalize(vec2(dot(uSunDir,uCamRight),dot(uSunDir,uCamUp))+vec2(.0001));
+    vec2 perp=vec2(-sunV.y,sunV.x);
+    float along=dot(vUv,sunV), side=dot(vUv,perp);
+    float d=length(vec2(along*.92,side*1.28));
+    float grain=fbm(vUv*12.+vec2(uSpin*3.,uSpin*1.2));
+    float density=exp(-d*d*4.6)*(1.-smoothstep(.46,.98,d))*(.35+.65*grain);
+    float scattering=.52+.48*clamp(.5+.5*along,0.,1.);
+    result=vec4(uTint*density*scattering*uObjY.x*.28,0.);
+    return;
+  }
+
   // kind == 3: Volumetric FBM-billowed damaged ship smoke (alpha-blended)
   float d = length(vUv);
   if (d >= 1.0) discard;

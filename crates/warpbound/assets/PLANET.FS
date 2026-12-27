@@ -80,35 +80,36 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float reach = 0.036 + 0.17 * eruption;
         float fire = 0.68 * exp(-h / reach) + 0.36 * exp(-h * 5.8);
         fire *= 1.0 - smoothstep(0.42,0.62,h);
-        // Coronal loops originate and return to the photosphere. Model
-        // arched, filamented plasma rather than enlarging the orange halo.
-        float outburst = objX.x;
+        // A diffuse local corona enhancement backs the actual world-space
+        // prominence meshes submitted separately by the renderer.
+        float outburst=objX.x;
         vec3 centerRay=normalize(uObjPos);
         vec3 magnetic=vec3(.78,.31,.44);
         vec3 projected=magnetic-centerRay*dot(magnetic,centerRay);
         vec3 axis=normalize(projected+vec3(.0001));
-        vec3 tangent=normalize(cross(centerRay,axis));
-        float angular=atan(dot(radial,tangent),dot(radial,axis));
-        float burst=0.;
-        for (int i=0;i<3;i++) {
-            float k=float(i);
-            float spread=.18+.11*k;
-            float az=(angular+(.10*k-.10))/spread;
-            float arch=1.0-az*az;
-            float wobble=.014*sin(az*9.+k*2.0)+.009*sin(az*19.+k);
-            float height=.055+(.24+.11*k)*max(0.,arch)*outburst+wobble*max(0.,arch);
-            float strandNoise=noise(radial*120.+vec3(h*88.,uTime*.13+k,0.0));
-            float filament=exp(-abs(h-height)/(.004+.004*k));
-            filament+=.37*exp(-abs(h-height-.015*arch)/(.003+.002*k));
-            float gate=1.-smoothstep(.86,1.0,abs(az));
-            burst+=filament*gate*(.33+.67*strandNoise)*(.83-.15*k);
-        }
-        float plume=pow(max(0.,dot(radial,axis)),15.);
+        float plume=pow(max(0.,dot(radial,axis)),12.);
         float local=outburst*plume*(.36+.64*threads);
-        fire += local*.48*exp(-h/(.10+.31*outburst))*(1.-smoothstep(.53,.98,h));
+        fire+=local*.56*exp(-h/(.10+.31*outburst))*(1.-smoothstep(.53,.98,h));
         vec3 corona=uStarColor*vec3(1.0,.88,.76)*fire;
-        corona+=outburst*burst*mix(vec3(.79,.22,.065),vec3(1.,.77,.42),clamp(burst*.62,0.,1.))*1.22;
         result=vec4(corona,0.);
+        return;
+      }
+
+      if (uPlanetType == 22) {
+        // A comet is exceptionally dark, porous organic-rich rubble and ice.
+        // Retain real dark hemispheres instead of treating it as a gray
+        // shiny asteroid. Fine crust, pits and dirty ice catch the sun.
+        float v1=fbm(p*12.8),v2=fbm(p*58.0);
+        float crevice=1.-smoothstep(.009,.075,abs(v1+.13*v2-.52));
+        float ice=smoothstep(.62,.79,fbm(p*23.5+.25*v1))*smoothstep(.36,.72,v2);
+        vec3 coal=mix(vec3(.12,.105,.09),vec3(.30,.28,.25),v1);
+        vec3 crust=mix(coal,vec3(.55,.56,.55),ice*.60);
+        crust*=1.-.38*crevice;
+        float day=max(0.,dot(n,l));
+        float reflected=pow(max(0.,dot(n,normalize(l+v))),12.)*ice*.12;
+        vec3 lit=crust*(.05+1.1*day)+vec3(.64,.69,.71)*reflected;
+        lit+=vec3(.07,.09,.11)*pow(1.-clamp(dot(n,v),0.,1.),3.)*day*.21;
+        result=vec4(lit,1.);
         return;
       }
 
@@ -203,21 +204,33 @@ layout(set=0,binding=2) uniform sampler texSampler;
         atmoColor = vec3(1.0, 0.46, 0.18);
         specStrength = 0.15;
       } else if (uPlanetType == 5) {
-        // 5. Terran (Anayurt): sapphire oceans, green/mountain continents, polar caps, drifting clouds
-        float h = fbm(p * 3.2) + (grain - 0.49) * 0.12;
-        float detail = fbm(p * 11.0);
-        float isLand = smoothstep(0.495, 0.525, h);
-        vec3 ocean = mix(vec3(0.015, 0.075, 0.24), vec3(0.04, 0.62, 0.71), smoothstep(0.38, 0.51, h));
-        vec3 land = mix(vec3(0.16, 0.44, 0.24), vec3(0.62, 0.54, 0.34), smoothstep(0.54, 0.68, h + (detail - 0.5) * 0.16));
-        land = mix(land, vec3(0.76, 0.74, 0.70), smoothstep(0.72, 0.84, h + detail * 0.12));
-        albedo = mix(ocean, land, isLand);
-        useN = normalize(mix(n, bumpN, isLand * 0.85));
-        float polar = smoothstep(0.75, 0.88, abs(p.y) + (h - 0.5) * 0.18);
-        albedo = mix(albedo, vec3(0.92, 0.96, 1.0), polar);
-        float clouds = smoothstep(0.52, 0.74, fbm(p * 5.8 + vec3(grain * 0.9) + vec3(uTime * 0.012, 0.0, uTime * 0.004)));
-        albedo = mix(albedo, vec3(0.96, 0.98, 1.0), clouds * 0.68);
-        specStrength = mix(0.55, 0.06, isLand) * (1.0 - clouds * 0.75);
-        atmoColor = vec3(0.36, 0.78, 1.0);
+        // Terran surface: deep ocean, terrain biomes, smaller coastal
+        // shallows and separate moving cloud wisps. Keep the same procedural
+        // world silhouette; change material/exposure rather than geography.
+        float h=fbm(p*3.2)+(grain-.49)*.12;
+        float detail=fbm(p*11.0);
+        float terrain=h+(detail-.5)*.07;
+        float isLand=smoothstep(.495,.525,h);
+        float coast=exp(-abs(h-.495)*38.);
+        vec3 ocean=mix(vec3(.035,.09,.185),vec3(.095,.30,.38),coast*.75);
+        float dry=smoothstep(.48,.78,terrain+.13*noise(p*25.));
+        vec3 vegetated=mix(vec3(.10,.22,.12),vec3(.24,.34,.17),detail);
+        vec3 soil=mix(vec3(.35,.28,.18),vec3(.57,.49,.36),detail);
+        vec3 land=mix(vegetated,soil,dry);
+        land=mix(land,vec3(.73,.71,.65),smoothstep(.72,.86,h+detail*.12));
+        albedo=mix(ocean,land,isLand);
+        useN=normalize(mix(n,bumpN,isLand*.74));
+        float polar=smoothstep(.75,.88,abs(p.y)+(h-.5)*.18);
+        albedo=mix(albedo,vec3(.86,.90,.94),polar);
+        vec3 cloudP=p*7.4+vec3(uTime*.012,0.,uTime*.004);
+        vec3 wind=vec3(noise(cloudP*1.4),noise(cloudP*1.7+3.),noise(cloudP*1.9-3.))-.5;
+        float veil=fbm(cloudP+wind*.66);
+        float cloudDetail=fbm(cloudP*3.8+wind*.7);
+        float clouds=smoothstep(.47,.72,veil*.73+cloudDetail*.27);
+        albedo=mix(albedo,vec3(.83,.87,.90),clouds*.86);
+        specStrength=mix(.32,.045,isLand)*(1.-clouds*.86);
+        atmoColor=vec3(.23,.51,.80);
+        atmoStrength=.70;
       } else if (uPlanetType == 6) {
         // 6. Ocean World: deep global sea with turquoise coral archipelagos & cyclone clouds
         float h = fbm(p * 4.2);
@@ -390,7 +403,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
       } else if (objX.x == 4.0) {
         // Brief luminous ablation tracks confined to the atmospheric disc.
         for (int i=0; i<6; ++i) {
-          float seq = float(i)*1.618+uTime*.64;
+          float meteorTime=objX.z>0.5?objX.y:uTime;
+          float seq = float(i)*1.618+meteorTime*(objX.z>0.5?.47+.09*float(i):.64);
           float age = fract(seq);
           vec3 shift = vec3(float(i),floor(seq),7.8);
           float a = 6.283185*hash(shift);
@@ -401,7 +415,9 @@ layout(set=0,binding=2) uniform sampler texSampler;
           float y = dot(delta,cross(start,track));
           float flash = smoothstep(.0,.16,age)*(1.-smoothstep(.6,.96,age));
           float streak = exp(-abs(y)*340.-max(0.,x)*24.+min(0.,x)*270.);
-          finalColor += vec3(1.,.77,.48)*flash*streak*smoothstep(.85,.97,dot(start,p));
+          float variation=.58+.42*hash(shift+4.0);
+          finalColor += mix(vec3(.79,.65,.47),vec3(.87,.83,.72),variation)
+              *flash*streak*smoothstep(.85,.97,dot(start,p));
         }
       }
       result = vec4(finalColor, 1.0);

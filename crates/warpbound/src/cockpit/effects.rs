@@ -236,6 +236,28 @@ pub fn targets(
         };
         (safe.center() + u * safe.size() * 0.48, false)
     };
+    // Celestial observations are not combat targets. An unobtrusive
+    // lilac pointer tells the pilot where to look; no weapon/nav selection.
+    if let Some((kind,point))=s.celestial_observation_point() {
+        use yorunge_core::celestial::CelestialKind::*;
+        let (pt,visible)=project(point);
+        let color=Color32::from_rgb(163,169,213);
+        let title=match kind {
+            CometPassage=>tr(en,"Kuyruklu yıldız","Comet"),
+            MeteorOutburst=>tr(en,"Meteoroit akışı","Meteoroid stream"),
+            SolarFlareDisplay=>tr(en,"Korona parlaması","Solar corona display"),
+        };
+        let blocked=kind!=SolarFlareDisplay && occluded(sys,eye,point);
+        if visible && !blocked {
+            let at=pt+vec2(0.,24.);
+            text(p,at,format!("◇ {title}"),11.,color);
+        } else if !visible {
+            let u=(pt-safe.center()).normalized();
+            let side=u.rot90()*5.;
+            p.add(Shape::convex_polygon(vec![pt+u*8.,pt-u*5.+side,pt-u*5.-side],color,Stroke::NONE));
+            text(p,pt-u*22.,title,10.,color);
+        }
+    }
     let beam = |start, end, alpha: f64, color: Color32| {
         let a = alpha.clamp(0., 1.) as f32;
         if a > 0.01 {

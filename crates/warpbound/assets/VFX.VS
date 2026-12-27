@@ -27,7 +27,7 @@ void main() {
   vec3 worldPos;
   vec2 extra = vec2(0.0);
 
-  if (kind == 0 || kind == 2) {
+  if (kind == 0 || kind == 2 || kind == 5) {
     // Axis-locked camera-facing volumetric beam (engine plume or spark streak)
     vec3 axisVec = uObjX;
     float segLen = length(axisVec);

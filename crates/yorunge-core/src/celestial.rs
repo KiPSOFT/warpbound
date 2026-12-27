@@ -1,6 +1,6 @@
 // Temporary and cosmetic, server-selected sky observations. The same event
 // uses the server's clock on both guest and authenticated clients.
-use crate::{json::Json, Simulation};
+use crate::{json::Json, math::Vec3, universe::BodyKind, Simulation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CelestialKind { CometPassage, MeteorOutburst, SolarFlareDisplay }
@@ -35,6 +35,32 @@ impl CelestialEvent {
 impl Simulation {
     // Progress is shared across clients; a later arrival observes the same
     // passage rather than a comet starting over. A stale event expires locally.
+    pub fn comet_observation_geometry(&self) -> Option<(Vec3, Vec3)> {
+        let (kind, phase, _) = self.local_celestial_event()?;
+        if kind != CelestialKind::CometPassage { return None; }
+        let system = self.universe.system(&self.pilot.system_id)?;
+        let star = system.bodies.iter().find(|b| b.kind == BodyKind::Star)?;
+        let seed = system.id.bytes().fold(2166136261u32,|h,b|(h^u32::from(b)).wrapping_mul(16777619));
+        let angle = (seed%4096) as f64/4096.*std::f64::consts::TAU + (phase-0.5)*1.4;
+        let away = Vec3::new(angle.sin(),0.12,angle.cos()).norm();
+        Some((star.pos.add(away.scale(68000.)),away))
+    }
+    // Pure observation bearing: never stored as a mineable/navigation body,
+    // never accepted by targeting or combat. The sky and HUD share geometry.
+    pub fn celestial_observation_point(&self) -> Option<(CelestialKind, Vec3)> {
+        let (kind, _, _) = self.local_celestial_event()?;
+        let system = self.universe.system(&self.pilot.system_id)?;
+        let point=match kind {
+            CelestialKind::CometPassage=>self.comet_observation_geometry()?.0,
+            CelestialKind::SolarFlareDisplay=>system.bodies.iter().find(|b|b.kind==BodyKind::Star)?.pos,
+            CelestialKind::MeteorOutburst=>{
+                let seed=system.id.bytes().fold(2166136261u32,|h,b|(h^u32::from(b)).wrapping_mul(16777619));
+                let f=(seed%4096) as f64;
+                self.pilot.pos.add(Vec3::new(f.sin(),0.37,f.cos()).norm().scale(95000.))
+            }
+        };
+        Some((kind,point))
+    }
     pub fn local_celestial_event(&self) -> Option<(CelestialKind, f64, f64)> {
         let e = self.celestial_event.as_ref()?;
         let now = e.server_time + (self.time_sec-e.local_time).max(0.);
@@ -53,10 +79,14 @@ mod tests {
         let mut s=Simulation::new();
         s.apply_server_sync(&parse_json(r#"{"server_unix":1900,"active_event":{"started_unix":1000,"expires_unix":4600,"sky_event":{"system_id":"merkez","kind":"comet_passage"}}}"#).unwrap());
         assert_eq!(s.local_celestial_event(),Some((CelestialKind::CometPassage,0.25,900.)));
+        let (nucleus,away)=s.comet_observation_geometry().unwrap();
+        assert_eq!(s.celestial_observation_point().unwrap().1,nucleus);
+        assert!((away.len()-1.).abs()<1e-10);
         s.time_sec=100.;
         assert_eq!(s.local_celestial_event().unwrap().2,1000.);
         s.pilot.system_id="kusak".into();
         assert!(s.local_celestial_event().is_none());
+        assert!(s.celestial_observation_point().is_none());
         s.pilot.system_id="merkez".into();
         s.time_sec=2701.;
         assert!(s.local_celestial_event().is_none());
