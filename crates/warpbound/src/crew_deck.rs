@@ -233,6 +233,13 @@ impl Geometry {
         self.facet(&points,[0.32,0.32,0.29,0.31]);
         self.cuboid([x,y+0.095,z],[r*0.70,0.008,0.027],[0.04,0.043,0.041,0.36]);
     }
+    fn fit_control(&mut self, first: usize, center: [f32;3], scale: [f32;3]) {
+        for v in &mut self.vertices[first..] {
+            for axis in 0..3 { v[axis]=center[axis]+(v[axis]-center[axis])*scale[axis]; }
+            let n=Vec3::new((v[3]/scale[0]) as f64,(v[4]/scale[1]) as f64,(v[5]/scale[2]) as f64).norm();
+            v[3]=n.x as f32;v[4]=n.y as f32;v[5]=n.z as f32;
+        }
+    }
     // An avionics line-replaceable unit: separate mounting plate, inner
     // gasket, recessed glass, edge keys on their own removable faceplate,
     // and flush fasteners. Controls remain read-only scenery in walk mode.
@@ -240,11 +247,11 @@ impl Geometry {
         let first=self.vertices.len();
         let [w,h]=half;
         let chassis=[0.12,0.128,0.13,0.33];
-        let panel=[0.19,0.195,0.182,0.355];
-        let metal_edge=[0.29,0.29,0.265,0.31];
+        let panel=[0.104,0.115,0.125,0.355];
+        let metal_edge=[0.18,0.196,0.205,0.31];
         let gasket=[0.045,0.05,0.049,0.438];
-        let rim=(w*0.19).clamp(0.6,0.90);
-        let gw=w-rim-0.23; let gh=h-0.32;
+        let rim=(w*0.13).clamp(0.42,0.66);
+        let gw=w-rim-0.15; let gh=h-0.25;
         self.chamfer([0.,0.,0.],[w+0.19,0.33,h+0.19],0.16,chassis);
         self.chamfer([0.,0.31,0.],[w,0.14,h],0.11,panel);
         // A black gasket seats the display against the surround.
@@ -258,7 +265,7 @@ impl Geometry {
             let bx=side*(w-rim*0.48);
             for index in 0..3 {
                 let legend=keys[if side<0. {index}else{index+3}];
-                self.keycap(bx,0.435,(1.-index as f32)*h*0.52,(rim*0.34).max(0.22),0.32,legend);
+                self.keycap(bx,0.435,(1.-index as f32)*h*0.35,(rim*0.48).max(0.24),0.35,legend);
             }
             self.screw_head(bx, -h+0.22,0.47,0.105);
             self.screw_head(bx,  h-0.22,0.47,0.105);
@@ -271,6 +278,7 @@ impl Geometry {
     // Label vertices carry UV and a compact legend selector, independently
     // from the physical cap and its mounting hardware.
     fn keycap(&mut self,x:f32,y:f32,z:f32,w:f32,d:f32,legend:u8) {
+        let first=self.vertices.len();
         let pocket=[0.055,0.065,0.072,0.36];
         let rubber=[0.12,0.135,0.145,0.438];
         // A tapered injection-moulded actuator needs four broad side
@@ -293,8 +301,10 @@ impl Geometry {
                 0.,1.,0.,u,v,legend as f32/32.,0.545]);
         }
         self.indices.extend([base,base+2,base+1,base,base+3,base+2]);
+        self.fit_control(first,[x,y,z],[0.58,0.42,0.58]);
     }
     fn toggle(&mut self,x:f32,z:f32,y:f32,guarded:bool) {
+        let first=self.vertices.len();
         let socket=[0.07,0.08,0.09,0.36];let metal=[0.46,0.47,0.47,0.31];
         let black=[0.12,0.13,0.14,0.438];
         self.chamfer([x,y,z],[0.43,0.09,0.33],0.08,socket);
@@ -305,8 +315,10 @@ impl Geometry {
             let guard=[0.40,0.18,0.12,0.31];
             for d in [-1.,1.] { self.chamfer([x+d*0.34,y+0.29,z],[0.075,0.31,0.38],0.06,guard); }
         }
+        self.fit_control(first,[x,y,z],[0.61,0.55,0.61]);
     }
     fn encoder(&mut self,x:f32,z:f32,y:f32,r:f32) {
+        let first=self.vertices.len();
         let socket=[0.08,0.095,0.105,0.36];
         let metal=[0.37,0.39,0.40,0.31];
         let grip=[0.15,0.165,0.18,0.438];
@@ -327,6 +339,7 @@ impl Geometry {
         for k in (0..32).rev() { top.push(point(k,y+0.58)); }
         self.facet(&top,grip);
         self.cuboid([x,y+0.60,z+(r-0.11)*0.45],[0.055,0.025,(r-0.09)*0.43],[0.77,0.78,0.70,0.12]);
+        self.fit_control(first,[x,y,z],[0.62,0.46,0.62]);
     }
     fn round_y(&mut self, x:f32,z:f32,ymin:f32,ymax:f32,r:f32,color:[f32;4]) {
         for i in 0..16 {
@@ -393,7 +406,12 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     g.cuboid([0.,31.,0.],[w,1.,l],wall);
     g.cuboid([0.,15.,-l],[w,15.,1.],wall);
     g.cuboid([0.,5.,l],[w,5.,1.],wall);
-    g.cuboid([0.,27.,l],[w,4.,1.],wall);
+    let forward_trim=[0.16,0.183,0.20,0.33];
+    g.cuboid([0.,28.4,l],[w,2.6,1.],forward_trim);
+    // A continuous dark load-bearing windscreen frame rather than paired
+    // decorative floating bars. Cabin ribs remain intact behind the bridge.
+    g.chamfer([0.,25.55,l-1.03],[w-1.1,0.39,0.63],0.19,forward_trim);
+    g.chamfer([0.,10.4,l-1.10],[w-1.2,0.43,0.63],0.22,forward_trim);
     // Clear central sight line; the windshield load is carried by the side frames.
     let spacing=2.*l/layout.bays as f32;
     for side in [-1.,1.] {
@@ -407,10 +425,11 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         }
         for i in 0..=layout.bays {
             let z=-l+spacing*i as f32;
+            let rib=if i==layout.bays {forward_trim}else{trim};
             // Structural skeleton with a bevelled bend into overhead ribs.
-            g.beam([side*(w-2.3),0.5,z],[side*(w-2.3),22.5,z],1.35,1.6,trim);
-            g.beam([side*(w-2.3),22.5,z],[side*(w-8.0),29.2,z],1.35,1.6,trim);
-            g.beam([side*(w-8.),29.2,z],[0.,29.2,z],0.95,1.6,trim);
+            g.beam([side*(w-2.3),0.5,z],[side*(w-2.3),22.5,z],1.35,1.6,rib);
+            g.beam([side*(w-2.3),22.5,z],[side*(w-8.0),29.2,z],1.35,1.6,rib);
+            g.beam([side*(w-8.),29.2,z],[0.,29.2,z],0.95,1.6,rib);
             g.chamfer([side*(w-4.0),1.0,z],[2.5,1.0,1.65],0.35,trim);
             g.chamfer([side*(w-5.),26.7,z],[1.25,1.62,0.40],0.23,console);
         }
@@ -469,22 +488,21 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         }
         // Wide front windshield, with a deep sill, angled braces and
         // lowered pillars rather than a huge central obstruction.
-        g.chamfer([side*(w*0.5),10.4,l-1.2],[w*0.46,0.48,0.65],0.22,trim);
-        g.chamfer([side*(w*0.5),24.3,l-1.2],[w*0.46,0.48,0.65],0.22,trim);
-        g.beam([side*(w-1.9),10.4,l-1.8],[side*(w-5.0),24.3,l-1.8],0.82,0.7,trim);
-        g.chamfer([side*(w-1.6),17.2,l-1.2],[0.60,7.0,0.8],0.26,dark);
+        g.beam([side*(w-1.9),10.4,l-1.55],[side*(w-5.0),25.55,l-1.55],0.58,0.66,forward_trim);
+        g.beam([side*(w-1.9),10.4,l-2.15],[side*(w-5.0),25.55,l-2.15],0.12,0.08,dark);
+        g.chamfer([side*(w-1.45),17.8,l-1.2],[0.49,7.4,0.7],0.23,dark);
     }
     // Flight deck: a real curved console assembly and clear central footwell.
     let wing = (w*0.30).min(10.0);
-    let cockpit_shell=[0.27,0.275,0.255,0.33];
-    let cockpit_bezel=[0.095,0.104,0.103,0.36];
-    let brushed=[0.44,0.46,0.47,0.31];
+    let cockpit_shell=[0.145,0.167,0.179,0.33];
+    let cockpit_bezel=[0.061,0.073,0.084,0.36];
+    let brushed=[0.33,0.36,0.38,0.31];
     let cushion=[0.14,0.165,0.18,0.44];
     let seat_shell=[0.20,0.22,0.245,0.33];
-    let screen_half = (wing*0.82).min(6.65);
-    let central_z=l-4.05;
-    g.chamfer([0.,9.8,central_z],[4.5,1.85,3.05],0.68,cockpit_shell);
-    g.avionics_unit([0.,11.9,central_z],[4.12,2.55],-0.80,0.,0.52,[1,4,3,7,8,2]);
+    let screen_half = (wing*0.91).min(7.1);
+    let central_z=l-3.80;
+    g.chamfer([0.,9.8,central_z],[4.5,1.45,2.9],0.63,cockpit_shell);
+    g.avionics_unit([0.,11.9,central_z],[4.23,2.65],-0.91,0.,0.52,[1,4,3,7,8,2]);
     // Separate flight-mode annunciator and dimmer panel. No decorative
     // warning lamps: only the autopilot indicator is illuminated here.
     g.chamfer([0.,13.9,l-2.1],[3.85,0.21,0.68],0.15,cockpit_bezel);
@@ -497,8 +515,8 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     for side in [-1.,1.] {
         let x=side*(wing+4.1);
         let z=l-4.9;
-        let yaw=-side*0.18;
-        g.chamfer([x,4.4,l-3.3],[wing*0.77,4.3,2.0],0.64,cockpit_shell);
+        let yaw=-side*0.24;
+        g.chamfer([x,4.4,l-3.3],[wing*0.77,4.3,2.0],0.84,cockpit_shell);
         g.chamfer([x,4.3,l-5.32],[wing*0.61,3.1,0.13],0.12,trim);
         // Two access plates with small screw heads and grouped lower vents.
         for side2 in [-1.,1.] {
@@ -507,7 +525,7 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
                 g.cuboid([x+side2*wing*0.32+(k as f32-2.)*wing*0.085,4.0,l-5.49],[0.075,0.72,0.04],cockpit_bezel);
             }
         }
-        g.angled([x,9.35,z],[wing,1.37,3.82],-0.29,yaw,cockpit_shell);
+        g.angled([x,9.35,z],[wing,1.07,3.82],-0.29,yaw,cockpit_shell);
         // A replaceable lower front equipment plate and rubber edging break
         // up the empty bulk of the main cabinet below the control shelf.
         g.cuboid([x,8.22,z-3.98],[wing*0.82,0.37,0.055],[0.105,0.113,0.103,0.36]);
@@ -517,7 +535,7 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         }
         // Taller, inset displays like aircraft LCD modules. All legends
         // and keys are oriented with the screen, unlike surface stickers.
-        g.avionics_unit([x,11.98,z+1.12],[screen_half,2.77],-0.82,yaw,
+        g.avionics_unit([x,11.98,z+1.12],[screen_half,2.67],-0.91,yaw,
             if side<0.{0.51}else{0.53},
             if side<0.{[9,4,3,1,7,8]}else{[5,6,2,7,8,3]});
         // Dedicated lower flight/systems control bank. Its slightly sloped
@@ -525,7 +543,7 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         let first=g.vertices.len();
         let strip=wing*0.86;
         g.chamfer([0.,0.,0.],[strip,0.23,1.06],0.15,[0.085,0.091,0.087,0.36]);
-        g.chamfer([0.,0.22,0.],[strip-0.12,0.06,0.93],0.045,[0.18,0.185,0.166,0.33]);
+        g.chamfer([0.,0.22,0.],[strip-0.12,0.06,0.93],0.045,[0.075,0.087,0.096,0.33]);
         // Deliberately different controls for different jobs: large ribbed
         // rotary knobs, recessed pushkeys, and guarded mechanical toggles.
         for direction in [-1.,1.] {
@@ -533,35 +551,34 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
             g.screw_head(direction*strip*0.93,0.78,0.29,0.09);
         }
         let cap_width=(strip*0.10).clamp(0.34,0.50);
-        let labels=if side<0.{[4,3,1]}else{[5,6,2]};
+        let labels=if side<0.{[4,3,1,9,7,8]}else{[5,6,2,1,7,8]};
+        // Compact paired rows of finger-sized buttons with actual separation;
+        // extra empty panel space is intentional, not a row of oversized pads.
         for (index,legend) in labels.into_iter().enumerate() {
-            g.keycap(-strip*0.48+index as f32*strip*0.31,0.28,0.25,cap_width,0.38,legend);
+            let col=(index%3) as f32;
+            let row=(index/3) as f32;
+            g.keycap(-strip*0.40+col*strip*0.19,0.28,-0.30+row*0.58,cap_width,0.38,legend);
         }
-        g.toggle(strip*0.49,-0.05,0.28,side>0.);
+        g.toggle(strip*0.34,-0.24,0.28,false);
+        g.toggle(strip*0.49,0.30,0.28,side>0.);
+        g.cuboid([0.,0.29,-0.88],[strip-0.26,0.018,0.018],[0.34,0.23,0.12,0.31]);
         g.panel_transform(first,[x,9.77,z-2.30],-0.15,yaw);
-        // Small auxiliary diagnostics and protected switch bank at each side.
-        g.chamfer([side*(w-5.25),8.7,l-6.4],[2.1,1.05,3.8],0.47,cockpit_shell);
-        g.display([side*(w-5.25),9.85,l-6.15],[1.63,2.65],-0.24,0.,if side<0.{0.52}else{0.53});
-        for row in 0..3 {
-            let zz=l-8.3+row as f32*0.76;
-            g.encoder(side*(w-7.2),zz,9.37,0.27);
+        // Compact side switch bank, separated from the main LCD assemblies.
+        // The former duplicate secondary displays intersected the front rack.
+        let xx=side*(w-3.9);
+        g.chamfer([xx,9.1,l-12.6],[1.38,0.26,1.48],0.19,cockpit_bezel);
+        for i in 0..3 {
+            g.toggle(xx+(i as f32-1.)*0.71,l-12.6,9.4,i==2&&side>0.);
+            g.keycap(xx+(i as f32-1.)*0.71,9.4,l-13.55,0.28,0.29,if side<0.{[1,3,4][i]}else{[5,6,2][i]});
         }
-        let xx=side*(w-4.8);
-        g.chamfer([xx,9.05,l-9.12],[1.72,0.30,0.73],0.18,cockpit_bezel);
-        for i in 0..3 {g.toggle(xx+(i as f32-1.)*0.93,l-9.12,9.37,i==2&&side>0.);}
         g.beam([side*(w-2.6),8.6,l-1.8],[side*(w-1.95),14.1,l-1.8],0.55,0.55,cockpit_shell);
     }
-    let overhead_width=(w*0.36).min(8.9);
-    g.chamfer([0.,25.95,l-2.65],[overhead_width,1.02,1.35],0.58,cockpit_shell);
+    let overhead_width=(w*0.27).min(6.9);
+    g.chamfer([0.,25.95,l-2.77],[overhead_width,0.68,1.0],0.41,cockpit_shell);
     // Flat near-vertical recessed panel facing back to the pilot.
-    g.angled([0.,25.45,l-3.81],[overhead_width-0.62,0.22,0.72],-1.35,0.,cockpit_bezel);
-    g.display([0.,25.48,l-4.01],[overhead_width-0.92,0.55],-1.35,0.,0.54);
+    g.angled([0.,25.45,l-3.81],[overhead_width-0.36,0.16,0.53],-1.35,0.,cockpit_bezel);
+    g.display([0.,25.48,l-4.01],[overhead_width-0.64,0.43],-1.35,0.,0.54);
     for side in [-1.,1.] {
-        let cx=side*(overhead_width+1.4);
-        g.chamfer([cx,25.80,l-3.15],[1.0,0.85,1.05],0.38,cockpit_bezel);
-        for i in 0..3 {
-            g.cuboid([cx-0.58+i as f32*0.56,25.75,l-4.23],[0.16,0.17,0.065],[0.12,0.14,0.13,0.36]);
-        }
         g.chamfer([side*4.8,29.45,l-5.1],[0.86,0.39,1.67],0.25,cockpit_bezel);
         g.chamfer([side*4.8,28.98,l-5.1],[0.55,0.085,1.35],0.06,white);
     }

@@ -151,7 +151,7 @@ void main() {
     float weave=(.5+.5*sin(uv.x*38.0))* (.5+.5*sin(uv.y*37.0));
     base*=mix(1.,mix(.91,1.09,micro)*mix(.94,1.05,beaten),cockpit*metallic);
     base*=mix(1.,.78+.36*weave,cockpit*fabric);
-    vec3 irradiance = mix(vec3(.095,.105,.13),vec3(.067,.075,.084),cockpit);
+    vec3 irradiance = mix(vec3(.095,.105,.13),vec3(.034,.045,.056),cockpit);
     vec3 highlight = vec3(0.0);
     float atten=0.0, spec=0.0;
     for (int side=0; side<2; side++) {
@@ -160,7 +160,7 @@ void main() {
             vec3 lamp=vec3(side==0 ? -5.5 : 5.5,29.0,z);
             vec3 delta=lamp-p;
             vec3 l=normalize(delta);
-            float power=mix(2.25,1.36,cockpit)/(1.0+dot(delta,delta)*.010);
+            float power=mix(2.25,0.92,cockpit)/(1.0+dot(delta,delta)*.010);
             float nl=max(dot(n,l),0.0);
             float sh=pow(max(dot(n,normalize(l+eye)),0.0),code>.26 && code<.36 ? 36.0 : 19.0);
             irradiance += vec3(1.0,.91,.79)*nl*power;
@@ -177,7 +177,7 @@ void main() {
             vec3 task=vec3(side==0?-4.8:4.8,28.95,halfLength-5.1);
             vec3 delta=task-p;
             vec3 l=normalize(delta);
-            float power=3.1/(1.+dot(delta,delta)*.019);
+            float power=2.1/(1.+dot(delta,delta)*.019);
             irradiance+=vec3(.89,.94,1.)*max(0.,dot(n,l))*power*cockpit;
         }
         float spill=exp(-abs(p.y-10.5)*.52)*exp(-abs(p.z-(halfLength-5.2))*.20);
@@ -204,7 +204,7 @@ void main() {
         contact*=1.-.58*seatShade;
     }
     vec3 col=(base*irradiance+highlight+vec3(.31,.38,.45)*rim)*contact;
-    col+=cockpit*metallic*vec3(.035,.046,.06)*pow(1.-ndv,2.6);
+    col+=cockpit*metallic*vec3(.017,.023,.03)*pow(1.-ndv,2.6);
     if (code > .17 && code < .24) {
         vec2 tile = abs(fract(p.xz/8.0)-.5);
         col *= 1.0-.64*smoothstep(.453,.498,max(tile.x,tile.y));
@@ -229,142 +229,159 @@ void main() {
             else if(key==7)chars=ivec4(82,69,70,32);
             else if(key==8)chars=ivec4(80,87,82,32);
             else if(key==9)chars=ivec4(83,80,68,32);
-            float mark=label4((vColor.rg-vec2(.09,.19))/vec2(.86,.61),chars);
+            float mark=label4((vColor.rg-vec2(.18,.26))/vec2(.76,.48),chars);
             col=vec3(.035,.041,.046)*(1.+.16*f)+vec3(.53,.55,.49)*mark+highlight*.20;
         } else if (code > .505) {
-            // Conventional avionics hierarchy: off-white type, selected amber
-            // and muted green states, black glass and actual read-only telemetry.
-            // No decorative radar contacts, random curves or fictitious attitude.
+            // Mission-oriented multifunction display. Neutral LCD black,
+            // fine warm-white symbology and restrained amber reference marks.
+            // The flight display uses the actual inertial basis; there is no
+            // fabricated horizon terrain or decorative sensor contact.
             vec2 q=vColor.rg;
             float edgeDist=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
-            float frame=smoothstep(.014,.025,edgeDist);
-            vec3 grey=vec3(.47,.56,.57),white=vec3(.78,.83,.79),amber=vec3(.83,.59,.29),green=vec3(.36,.66,.53);
-            vec3 ink=vec3(.008,.013,.018);
+            float frame=smoothstep(.009,.018,edgeDist);
+            vec3 grey=vec3(.32,.43,.46),white=vec3(.79,.83,.80),amber=vec3(.94,.63,.26),green=vec3(.36,.71,.58);
+            vec3 ink=vec3(.003,.008,.014);
             float heading=mod(objX.w+360.,360.);
             float speed=max(light.w,0.);
-            float rule=(1.-smoothstep(.002,.006,abs(q.y-.76)))*step(.05,q.x)*step(q.x,.95);
+            float lineTop=(1.-smoothstep(.001,.004,abs(q.y-.825)))*step(.035,q.x)*step(q.x,.965);
+            ink+=grey*.45*lineTop;
             if(code<.515) {
-                // Primary flight display: a real attitude reference derived
-                // from the same pilot basis as the flight HUD, not guessed
-                // animation. Speed scale and true heading readout surround it.
+                // Primary display: speed tape, inertial attitude ladder,
+                // heading tape and measured signed pitch. Clear glass, no
+                // large cartoon blue/brown circle.
                 float pitch=objY.w, roll=objZ.w;
+                vec2 att=(q-vec2(.59,.47))*vec2(1.,1.22);
                 float cs=cos(roll),sn=sin(roll);
-                vec2 att=(q-vec2(.60,.475))*vec2(1.,1.34);
-                vec2 rotated=vec2(att.x*cs-att.y*sn,att.x*sn+att.y*cs);
+                vec2 rot=vec2(att.x*cs-att.y*sn,att.x*sn+att.y*cs);
+                float field=step(.285,q.x)*step(q.x,.925)*step(.16,q.y)*step(q.y,.77);
+                float dy=rot.y+clamp(pitch/90.,-1.,1.)*.30;
+                // Sparse pitch grid, each tick is indexed to actual pitch.
+                for(int i=-4;i<=4;i++){
+                    float y=dy-float(i)*.058;
+                    float len=i==0?.24:(i%2==0?.125:.067);
+                    float tick=(1.-smoothstep(.0015,.0045,abs(y)))*step(abs(rot.x),len);
+                    if(i!=0)tick*=step(.037,abs(rot.x));
+                    ink+=field*tick*(i==0?white:grey)*(i==0?.90:.77);
+                    if(i!=0&&i%2==0){
+                        float a=abs(float(i))*10.;
+                        ink+=field*grey*.7*naturalNumber((rot-vec2(len+.014,float(i)*.058-clamp(pitch/90.,-1.,1.)*.30-.018))/vec2(.053,.035),a,2);
+                    }
+                }
+                // Fixed flight reference, graduated bank scale.
+                ink+=amber*(1.-smoothstep(.002,.005,abs(att.y)))*step(.020,abs(att.x))*step(abs(att.x),.102);
+                ink+=amber*(1.-smoothstep(.002,.006,abs(length(att)-.015)));
                 float r=length(att);
-                float face=1.-smoothstep(.28,.286,r);
-                float horizon=clamp(pitch/90.,-1.,1.)*.24;
-                float relative_y=rotated.y+horizon;
-                vec3 sky=vec3(.033,.093,.134), ground=vec3(.085,.062,.040);
-                ink=mix(ink,mix(ground,sky,smoothstep(-.005,.005,relative_y)),face);
-                float hline=(1.-smoothstep(.002,.006,abs(relative_y)))*step(abs(rotated.x),.26)*face;
-                ink+=white*hline*.78;
-                for(int i=-2;i<=2;i++) {
-                    if(i!=0) {
-                        float y=relative_y-float(i)*.058;
-                        float l=abs(i)==2?.10:.072;
-                        ink+=face*white*(1.-smoothstep(.002,.006,abs(y)))*step(abs(rotated.x),l)*.57;
-                    }
-                }
-                // Fixed reference symbol, roll bezel and short bank indexes.
-                float symbol=(1.-smoothstep(.003,.007,abs(att.y)))*step(.022,abs(att.x))*step(abs(att.x),.12);
-                symbol=max(symbol,(1.-smoothstep(.004,.009,abs(length(att)-.016))));
-                ink+=amber*symbol;
-                ink+=grey*.45*(1.-smoothstep(.003,.007,abs(r-.293)));
                 float ang=atan(att.x,att.y);
-                ink+=grey*.55*(1.-smoothstep(.025,.06,abs(sin(ang*6.))))*step(.29,r)*step(r,.32);
-                // Indicated speed tape, graduated around actual speed.
-                vec2 rail=(q-vec2(.045,.17))/vec2(.23,.57);
-                float inRail=step(0.,rail.x)*step(rail.x,1.)*step(0.,rail.y)*step(rail.y,1.);
-                ink+=inRail*vec3(.029,.043,.047);
-                float baseSpeed=floor(speed/50.)*50.;
-                for(int i=-3;i<=3;i++) {
-                    float val=baseSpeed+float(i)*50.;
-                    float y=.455+(val-speed)/250.*.46;
-                    if(val>=0. && y>.18 && y<.73) {
-                        ink+=grey*.68*(1.-smoothstep(.002,.005,abs(q.y-y)))*step(.22,q.x)*step(q.x,.274);
-                        ink+=grey*.66*naturalNumber((q-vec2(.058,y-.021))/vec2(.135,.043),val,3);
+                ink+=grey*.70*(1.-smoothstep(.002,.005,abs(r-.276)))*step(.09,att.y);
+                ink+=white*.65*(1.-smoothstep(.016,.04,abs(sin(ang*9.))))*step(.255,r)*step(r,.29)*step(.10,att.y);
+                ink+=amber*(1.-smoothstep(.004,.010,abs(sin(ang-roll))))*step(.278,r)*step(r,.31)*step(.11,att.y);
+                // Velocity readout and actual rolling scale at left.
+                float rail=step(.045,q.x)*step(q.x,.243)*step(.17,q.y)*step(q.y,.77);
+                ink+=rail*vec3(.012,.022,.028);
+                float baseSpeed=floor(speed/25.)*25.;
+                for(int i=-4;i<=4;i++){
+                    float val=baseSpeed+float(i)*25.;
+                    float y=.47+(val-speed)/150.*.50;
+                    if(val>=0. && y>.18 && y<.76){
+                        ink+=grey*(1.-smoothstep(.001,.004,abs(q.y-y)))*step(i%2==0?.18:.21,q.x)*step(q.x,.243);
+                        if(i%2==0)ink+=white*.86*naturalNumber((q-vec2(.05,y-.018))/vec2(.12,.036),val,4);
                     }
                 }
-                float box=1.-smoothstep(0.,.005,barSDF(q,vec2(.155,.455),vec2(.138,.052)));
-                ink=mix(ink,vec3(.009,.016,.020),box);
-                float border=(1.-smoothstep(.002,.005,abs(barSDF(q,vec2(.155,.455),vec2(.138,.052)))));
-                ink+=white*.73*border;
-                ink+=white*naturalNumber((q-vec2(.038,.419))/vec2(.232,.072),speed,4);
-                ink+=grey*label4((q-vec2(.07,.865))/vec2(.17,.062),ivec4(83,80,68,32));
-                ink+=grey*label4((q-vec2(.07,.785))/vec2(.17,.052),ivec4(77,47,83,32));
-                ink+=grey*label4((q-vec2(.37,.865))/vec2(.18,.062),ivec4(65,84,84,32));
-                ink+=grey*label4((q-vec2(.70,.865))/vec2(.15,.061),ivec4(72,68,71,32));
-                ink+=white*number3((q-vec2(.83,.85))/vec2(.14,.085),heading);
-                ink+=grey*.31*(1.-smoothstep(.002,.006,abs(q.y-.81)))*step(.04,q.x)*step(q.x,.96);
-                // Flight mode and ETA have a dedicated overhead display.
-                // Keep the lower edge of this document-style face quiet.
+                float box=barSDF(q,vec2(.143,.47),vec2(.109,.043));
+                ink=mix(ink,vec3(.003,.010,.015),1.-smoothstep(0.,.003,box));
+                ink+=amber*(1.-smoothstep(.0015,.004,abs(box)));
+                ink+=white*naturalNumber((q-vec2(.053,.441))/vec2(.175,.057),speed,4);
+                ink+=grey*label4((q-vec2(.045,.872))/vec2(.14,.046),ivec4(83,80,68,32));
+                ink+=grey*label4((q-vec2(.43,.872))/vec2(.19,.046),ivec4(65,84,84,32));
+                ink+=grey*label4((q-vec2(.72,.872))/vec2(.12,.046),ivec4(72,68,71,32));
+                ink+=amber*number3((q-vec2(.855,.86))/vec2(.11,.059),heading);
+                ink+=grey*label4((q-vec2(.047,.095))/vec2(.14,.042),ivec4(77,47,83,32));
+                ink+=grey*label4((q-vec2(.35,.095))/vec2(.17,.042),ivec4(80,73,84,32));
+                ink+=white*naturalNumber((q-vec2(.58,.08))/vec2(.12,.06),abs(pitch),3);
+                ink+=white*(1.-smoothstep(.001,.004,abs(q.y-.11)))*step(.55,q.x)*step(q.x,.57)*step(pitch,0.);
+                ink+=grey*.35*(1.-smoothstep(.001,.004,abs(q.y-.155)))*step(.05,q.x)*step(q.x,.95);
             } else if(code<.525) {
-                // Heading rose represents heading only; fixed aircraft symbol.
-                float lbl=label4((q-vec2(.07,.87))/vec2(.24,.065),ivec4(72,68,71,32));
-                ink+=grey*lbl+grey*.25*rule;
-                ink+=white*number3((q-vec2(.38,.79))/vec2(.38,.13),heading);
-                vec2 d=(q-vec2(.50,.35))*vec2(1.0,1.70);
+                // Dedicated navigation compass, not an invented radar plot.
+                // Rotating true heading rose, graduated bearing and ownship.
+                ink+=grey*label4((q-vec2(.055,.872))/vec2(.18,.049),ivec4(78,65,86,32));
+                ink+=grey*label4((q-vec2(.64,.872))/vec2(.13,.049),ivec4(72,68,71,32));
+                ink+=white*number3((q-vec2(.80,.86))/vec2(.15,.063),heading);
+                vec2 d=(q-vec2(.5,.425))*vec2(1.,1.27);
                 float rad=length(d),ang=atan(d.x,d.y)+radians(heading);
-                float ticks=(1.-smoothstep(.028,.067,abs(sin(ang*18.))))*step(.27,rad)*step(rad,.33);
-                float mainTicks=(1.-smoothstep(.021,.055,abs(sin(ang*4.))))*step(.24,rad)*step(rad,.34);
-                float circle=(1.-smoothstep(.003,.009,abs(rad-.35)));
-                float stem=(1.-smoothstep(.006,.012,abs(d.x)))*step(-.07,d.y)*step(d.y,.17);
-                float wings=(1.-smoothstep(.006,.013,abs(d.y+.015)))*step(abs(d.x),.12);
-                ink+=grey*(circle*.4+ticks*.5+mainTicks*.9)+white*max(stem,wings);
-                ink+=amber*(1.-smoothstep(.007,.015,abs(d.x)))*step(.34,d.y)*step(d.y,.39);
-                // Cardinal letters rotate with the true heading.
-                for(int i=0;i<4;i++) {
-                    float a=float(i)*1.5707963-radians(heading);
-                    vec2 c=vec2(.50,.35)+vec2(sin(a)*.205,cos(a)*.121);
-                    int g=i==0?78:(i==1?69:(i==2?83:87));
-                    ink+=grey*labelPixel((q-c+vec2(.016,.025))/vec2(.032,.050),g);
+                for(int i=1;i<=3;i++){
+                    float rr=.30*float(i)/3.;
+                    ink+=grey*.38*(1.-smoothstep(.0015,.004,abs(rad-rr)));
                 }
+                float ticks=(1.-smoothstep(.015,.040,abs(sin(ang*36.))))*step(.315,rad)*step(rad,.34);
+                float major=(1.-smoothstep(.022,.05,abs(sin(ang*6.))))*step(.30,rad)*step(rad,.35);
+                ink+=grey*(ticks*.64+major*.98);
+                ink+=grey*.52*(1.-smoothstep(.0015,.004,abs(rad-.35)));
+                float own=(1.-smoothstep(.002,.005,stroke(d,vec2(0.,.044),vec2(-.035,-.020))));
+                own=max(own,1.-smoothstep(.002,.005,stroke(d,vec2(0.,.044),vec2(.035,-.020))));
+                own=max(own,1.-smoothstep(.002,.005,abs(d.y+.020)))*step(abs(d.x),.041);
+                ink+=amber*own;
+                ink+=amber*(1.-smoothstep(.003,.006,abs(d.x)))*step(.34,d.y)*step(d.y,.38);
+                for(int i=0;i<12;i++){
+                    float a=float(i)*.5235988-radians(heading);
+                    vec2 c=vec2(.5,.425)+vec2(sin(a)*.26,cos(a)*.204);
+                    if(i%3==0){
+                        int g=i==0?78:(i==3?69:(i==6?83:87));
+                        ink+=white*labelPixel((q-c+vec2(.014,.019))/vec2(.028,.038),g);
+                    }else{
+                        ink+=grey*.83*naturalNumber((q-c+vec2(.026,.016))/vec2(.052,.032),float(i)*30.,3);
+                    }
+                }
+                ink+=grey*label4((q-vec2(.075,.075))/vec2(.16,.045),ivec4(72,68,71,32));
+                ink+=amber*number3((q-vec2(.29,.065))/vec2(.14,.062),heading);
+                ink+=grey*label4((q-vec2(.60,.075))/vec2(.16,.045),ivec4(83,80,68,32));
+                ink+=white*naturalNumber((q-vec2(.78,.067))/vec2(.17,.060),speed,4);
             } else if(code<.535) {
-                // System status page modeled on aircraft system displays:
-                // exact percent quantities, ruled scales, thresholds and
-                // continuous pointers (no blocky video-game progress tiles).
-                float fuel=clamp(upSpin.w,0.,1.),integrity=clamp(forwardType.w,0.,1.);
-                ink+=grey*label4((q-vec2(.07,.865))/vec2(.22,.068),ivec4(83,89,83,32));
-                ink+=grey*label4((q-vec2(.68,.865))/vec2(.26,.068),ivec4(83,84,65,84));
-                ink+=rule*grey*.35;
-                for(int r=0;r<2;r++) {
-                    float y=.55-float(r)*.37;
-                    float val=r==0?fuel:integrity;
-                    ivec4 label=r==0?ivec4(70,85,69,76):ivec4(72,85,76,76);
-                    vec3 state=val<.12?vec3(.69,.20,.15):(val<.25?amber:green);
-                    ink+=grey*label4((q-vec2(.065,y+.13))/vec2(.24,.063),label);
-                    ink+=white*naturalNumber((q-vec2(.72,y+.10))/vec2(.16,.12),val*100.,3);
-                    ink+=grey*labelPixel((q-vec2(.90,y+.13))/vec2(.038,.057),37);
-                    vec2 b=(q-vec2(.08,y))/vec2(.84,.067);
+                // Systems page: independent gauge channels with reserve
+                // thresholds, tiny indexes and measured numerical readouts.
+                float fuel=clamp(upSpin.w,0.,1.), integrity=clamp(forwardType.w,0.,1.);
+                ink+=grey*label4((q-vec2(.045,.872))/vec2(.16,.048),ivec4(83,89,83,32));
+                ink+=grey*label4((q-vec2(.75,.872))/vec2(.20,.048),ivec4(83,84,65,84));
+                float divider=(1.-smoothstep(.001,.004,abs(q.x-.5)))*step(.21,q.y)*step(q.y,.80);
+                ink+=grey*.36*divider;
+                for(int i=0;i<2;i++){
+                    float x=.25+float(i)*.5;
+                    float val=i==0?fuel:integrity;
+                    ivec4 label=i==0?ivec4(70,85,69,76):ivec4(72,85,76,76);
+                    vec3 state=val<.12?vec3(.80,.24,.17):(val<.25?amber:green);
+                    ink+=grey*label4((q-vec2(x-.145,.70))/vec2(.29,.055),label);
+                    vec2 d=(q-vec2(x,.415))*vec2(1.,1.10);
+                    float rr=length(d);
+                    float angle=atan(d.x,d.y);
+                    float progress=clamp((angle+2.25)/4.50,0.,1.);
+                    float arc=step(abs(angle),2.25);
+                    ink+=grey*.45*arc*(1.-smoothstep(.003,.006,abs(rr-.176)));
+                    ink+=state*.90*arc*step(progress,val)*(1.-smoothstep(.005,.010,abs(rr-.164)));
+                    ink+=grey*.9*arc*(1.-smoothstep(.022,.052,abs(sin((angle+2.25)*13.96))))*step(.177,rr)*step(rr,.197);
+                    float mark=val*4.50-2.25;
+                    ink+=white*(1.-smoothstep(.008,.025,abs(angle-mark)))*step(.13,rr)*step(rr,.185);
+                    ink+=white*naturalNumber((q-vec2(x-.103,.373))/vec2(.18,.09),val*100.,3);
+                    ink+=grey*labelPixel((q-vec2(x+.080,.383))/vec2(.032,.056),37);
+                    ink+=grey*naturalNumber((q-vec2(x-.17,.264))/vec2(.05,.036),0.,1);
+                    ink+=grey*naturalNumber((q-vec2(x+.105,.264))/vec2(.08,.036),100.,3);
+                    // Measured normalized status, drawn as a fine linear strip.
+                    vec2 b=(q-vec2(x-.17,.157))/vec2(.34,.024);
                     float inside=step(0.,b.x)*step(b.x,1.)*step(0.,b.y)*step(b.y,1.);
-                    ink+=inside*(vec3(.038,.050,.052)+state*.60*step(b.x,val));
-                    float border=(1.-smoothstep(.0015,.0035,abs(barSDF(b,vec2(.5),vec2(.50)))))*step(-.001,b.x)*step(b.x,1.001);
-                    ink+=grey*.23*border;
-                    float pointer=abs(q.x-(.08+.84*val))+(q.y-y-.087)*.40;
-                    ink+=white*(1.-smoothstep(.014,.020,pointer))*step(y+.069,q.y)*step(q.y,y+.105);
-                    for(int i=0;i<=4;i++) {
-                        float tick=.08+float(i)*.21;
-                        ink+=grey*.68*(1.-smoothstep(.002,.004,abs(q.x-tick)))*step(y-.024,q.y)*step(q.y,y);
-                    }
-                    for(int i=0;i<=2;i++){
-                        float tick=.08+float(i)*.42;
-                        ink+=grey*.60*naturalNumber((q-vec2(tick-.032,y-.063))/vec2(.068,.031),float(i)*50.,3);
-                    }
-                    // A low-state mark, useful only when its threshold is met.
-                    ink+=state*.6*(1.-smoothstep(.003,.007,abs(q.x-.289)))*step(y,q.y)*step(q.y,y+.067);
+                    ink+=inside*(vec3(.035,.048,.052)+state*.64*step(b.x,val));
+                    ink+=amber*(1.-smoothstep(.001,.003,abs(b.x-.25)))*inside;
+                    ink+=grey*label4((q-vec2(x-.15,.087))/vec2(.18,.036),ivec4(76,73,77,32));
+                    ink+=grey*naturalNumber((q-vec2(x+.035,.080))/vec2(.09,.05),25.,2);
                 }
             } else {
-                float lbl=label4((q-vec2(.055,.29))/vec2(.19,.44),ivec4(65,80,32,32));
-                ink+=green*lbl;
-                ink+=grey*label4((q-vec2(.25,.29))/vec2(.18,.44),ivec4(69,84,65,32));
-                ink+=white*naturalNumber((q-vec2(.48,.21))/vec2(.37,.56),tint.w,4);
-                ink+=grey*label4((q-vec2(.89,.29))/vec2(.08,.44),ivec4(83,32,32,32));
+                // Small annunciator strip: real autopilot mode and ETA.
+                ink+=green*label4((q-vec2(.065,.32))/vec2(.14,.32),ivec4(65,80,32,32));
+                ink+=grey*label4((q-vec2(.27,.32))/vec2(.17,.32),ivec4(69,84,65,32));
+                ink+=white*naturalNumber((q-vec2(.61,.24))/vec2(.24,.48),tint.w,4);
+                ink+=grey*label4((q-vec2(.91,.32))/vec2(.07,.32),ivec4(83,32,32,32));
             }
             // Anti-reflective glass: subtle diagonal reflection and soft edge seal.
             float refl=exp(-pow((q.x-q.y*.68-.18)*9.,2.))*.010+pow(1.-ndv,4.)*.029;
             refl+=.009*smoothstep(.73,1.,q.y);
-            col=mix(vec3(.003,.006,.009),ink*.82,frame)+vec3(.75,.82,.92)*refl+highlight*.07;
+            col=mix(vec3(.003,.006,.009),ink*.88,frame)+vec3(.75,.82,.92)*refl+highlight*.07;
         } else {
         vec2 grid = uv*vec2(.52,.64);
         float row = 1.0-smoothstep(.014,.07,abs(fract(grid.y)-.5));

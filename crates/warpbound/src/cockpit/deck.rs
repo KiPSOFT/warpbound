@@ -12,33 +12,22 @@ const PANEL_GREEN: Color32 = Color32::from_rgb(108, 177, 141);
 const PANEL_AMBER: Color32 = Color32::from_rgb(219, 167, 89);
 const PANEL_DIM: Color32 = Color32::from_rgb(91, 110, 111);
 fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, full_scale: f32, label: &str, number: String, color: Color32) {
-    // Analogue instrument, not a decorative digital circle: moulded collar,
-    // graduated face, jeweled needle/pivot, and small digital value window.
-    p.circle_filled(c+vec2(0.,1.8*k),47.*k,Color32::from_rgb(2,4,5));
-    p.circle_filled(c,45.5*k,Color32::from_rgb(68,70,64));
-    p.circle_filled(c,43.4*k,Color32::from_rgb(22,27,27));
-    p.circle_filled(c,40.8*k,Color32::from_rgb(11,16,17));
-    p.circle_stroke(c,40.5*k,Stroke::new(0.7*k,Color32::from_rgb(85,89,82)));
+    // LCD gauge: thin ruled arc and a numeric value, not a raised toy dial.
+    let face=Color32::from_rgb(7,13,17);
+    p.circle_filled(c,41.*k,face);
     for i in 0..=40 {
         let f=i as f32/40.;
         let dir=Vec2::angled(PI*(0.78+1.44*f));
         let major=i%10==0;
-        line(p,c+dir*(if major{33.}else{36.})*k,c+dir*39.*k,(if major{1.25}else{0.65})*k,if major {PANEL_INK}else{PANEL_DIM});
-        if major {
-            text(p,c+dir*27.*k,format!("{:.0}",full_scale*f),7.0*k,PANEL_INK);
-        }
+        let tick=if f<=ratio.clamp(0.,1.) {color}else{PANEL_DIM.gamma_multiply(0.75)};
+        line(p,c+dir*(if major{32.5}else{35.5})*k,c+dir*39.*k,(if major{1.05}else{0.60})*k,tick);
+        if major {text(p,c+dir*25.5*k,format!("{:.0}",full_scale*f),7.0*k,PANEL_DIM);}
     }
     let dir=Vec2::angled(PI*(0.78+1.44*ratio.clamp(0.,1.)));
     let perp=vec2(-dir.y,dir.x);
-    let root=c+dir*3.*k;
-    p.add(Shape::convex_polygon(vec![root+perp*1.35*k,root-perp*1.35*k,c+dir*36.2*k],color,Stroke::NONE));
-    p.circle_filled(c,4.5*k,Color32::from_rgb(47,50,47));
-    p.circle_filled(c-vec2(0.4,0.4)*k,2.2*k,Color32::from_rgb(81,87,78));
-    let value=Rect::from_center_size(c+vec2(0.,25.*k),vec2(46.,18.)*k);
-    p.rect_filled(value,1.,Color32::from_rgb(3,7,8));
-    p.rect_stroke(value,1.,Stroke::new(0.65*k,Color32::from_rgb(50,58,55)),StrokeKind::Inside);
-    text(p,value.center(),number,12.5*k,WHITE);
-    text(p,c-vec2(0.,13.5*k),label,8.5*k,PANEL_DIM);
+    p.add(Shape::convex_polygon(vec![c+dir*36.*k+perp*2.*k,c+dir*36.*k-perp*2.*k,c+dir*29.*k],color,Stroke::NONE));
+    text(p,c,number,17.0*k,WHITE);
+    text(p,c+vec2(0.,16.)*k,label,8.5*k,PANEL_INK);
 }
 fn screw(p:&Painter,c:Pos2,k:f32){
     p.circle_filled(c+vec2(0.,0.7*k),2.9*k,Color32::from_rgb(5,7,8));
@@ -505,53 +494,33 @@ impl Interface {
         line(p,lever.left_top()+vec2(1.,0.)*k,lever.right_top()-vec2(1.,0.)*k,0.8*k,PANEL_INK);
         label(-333.,-37.,tr(self.en,"İTİŞ","THR").into(),9.,PANEL_DIM);
         label(-333.,49.,format!("{:+.0}%",throttle*100.),9.,WHITE);
-        let horizon = pos(-220., 9.);
-        p.circle_filled(horizon, 46. * k, Color32::from_rgb(67,70,65));
-        p.circle_filled(horizon, 44. * k, Color32::from_rgb(13,17,17));
-        p.circle_filled(horizon, 42. * k, Color32::from_rgb(28, 54, 67));
-        let roll = (a.basis.right.y.atan2(a.basis.up.y)) as f32;
-        let right = Vec2::angled(roll);
-        let down = vec2(-right.y, right.x);
-        let pitch = a.basis.pitch_deg() as f32;
-        let mut ground = vec![];
-        let d = (pitch / 55.).clamp(-0.999, 0.999).asin();
-        for i in 0..=40 {
-            let t = d + (PI - 2. * d) * i as f32 / 40.;
-            ground.push(horizon + (right * t.cos() + down * t.sin()) * 42. * k);
+        // Inertial pitch/bank display drawn as thin instrument symbology.
+        // Space has no blue sky/earth horizon; represent the pilot basis only.
+        let horizon=pos(-220.,9.);
+        let field=Rect::from_center_size(horizon,vec2(94.,83.)*k);
+        p.rect_filled(field,1.,Color32::from_rgb(7,13,17));
+        let clipped=p.with_clip_rect(field);
+        let roll=a.basis.right.y.atan2(a.basis.up.y) as f32;
+        let right=Vec2::angled(roll);
+        let down=vec2(-right.y,right.x);
+        let pitch=a.basis.pitch_deg() as f32;
+        for i in -9i32..=9 {
+            let mark=i as f32*10.;
+            let y=(mark-pitch)*0.93*k;
+            if y.abs()>46.*k {continue;}
+            let c=horizon+down*y;
+            let len=(if i==0 {39.} else if i%2==0 {21.} else {12.})*k;
+            for side in [-1.,1.] {
+                line(&clipped,c+right*side*4.*k,c+right*side*len,if i==0 {1.0*k}else{0.65*k},if i==0 {PANEL_INK}else{PANEL_DIM});
+            }
+            if i!=0 && i%2==0 {text(&clipped,c+right*(len+9.*k),format!("{}",i*10),7.*k,PANEL_DIM);}
         }
-        p.add(Shape::convex_polygon(
-            ground,
-            Color32::from_rgb(79, 61, 42),
-            Stroke::new(k, DIM),
-        ));
-        for i in -2..=2 {
-            let c = horizon + down * i as f32 * 9. * k;
-            line(p, c - right * 10. * k, c + right * 10. * k, k, WHITE);
+        for side in [-1.,1.] {
+            line(p,horizon+vec2(side*17.,0.)*k,horizon+vec2(side*4.,0.)*k,1.05*k,PANEL_AMBER);
         }
-        for sign in [-1., 1.] {
-            line(
-                p,
-                horizon + vec2(sign * 16., 0.) * k,
-                horizon + vec2(sign * 5., 0.) * k,
-                2. * k,
-                GOLD,
-            );
-            line(
-                p,
-                horizon + vec2(sign * 5., 0.) * k,
-                horizon + vec2(0., 4.) * k,
-                2. * k,
-                GOLD,
-            );
-        }
-        label(
-            -220.,
-            -28.,
-            format!("{:03.0}°", a.basis.heading_deg()),
-            11.,
-            CYAN,
-        );
-        label(-220., 46., format!("{pitch:+.0}°"), 11., WHITE);
+        p.circle_stroke(horizon,3.1*k,Stroke::new(0.9*k,PANEL_AMBER));
+        label(-220.,-39.,format!("{:03.0}°",a.basis.heading_deg()),10.,PANEL_AMBER);
+        label(-220.,53.,format!("{pitch:+.0}°"),9.,PANEL_INK);
         let lamps = [
             ("FLY", !self.docked && a.autopilot.is_none()),
             ("AUTO", a.autopilot.is_some()),
@@ -566,42 +535,35 @@ impl Interface {
             ("FUEL", fuel < 0.25),
         ];
         for (i, (name, on)) in lamps.into_iter().enumerate() {
-            let x = ((i % 4) as f32 - 1.5) * 54.;
-            let y = -56. + (i / 4) as f32 * 21.;
-            let tile = Rect::from_center_size(pos(x, y), vec2(51., 17.) * k);
-            // Physical annunciator plate with inset lens and one tiny status
-            // aperture. Flight/auto are normal green, not an alarm; amber for
-            // warp/boost, red only for the actual low-fuel warning.
-            let active=if name=="FUEL" {RED} else if matches!(name,"WARP"|"BST") {PANEL_AMBER} else {PANEL_GREEN};
-            p.rect_filled(tile.translate(vec2(0.,1.3*k)),2.,Color32::from_rgb(1,3,3));
-            p.rect_filled(tile,2.,Color32::from_rgb(37,44,44));
-            p.rect_stroke(tile,2.,Stroke::new(0.7*k,Color32::from_rgb(66,73,71)),StrokeKind::Inside);
-            let inset=tile.shrink(2.1*k);
-            p.rect_filled(inset,1.,Color32::from_rgb(12,17,19));
-            let lamp=Rect::from_center_size(pos2(inset.left()+4.*k,inset.center().y),vec2(3.1,7.5)*k);
-            p.rect_filled(lamp,1.,if on {active}else{Color32::from_rgb(40,48,46)});
-            label(x+3.,y,name.into(),9.7,if on {PANEL_INK}else{PANEL_DIM});
+            let x=((i%4) as f32-1.5)*46.;
+            let y=-57.+(i/4) as f32*15.;
+            // Tiny backlit annunciation strip; not a set of oversized keys.
+            let active=if name=="FUEL" {RED}else if matches!(name,"WARP"|"BST"){PANEL_AMBER}else{PANEL_GREEN};
+            let lamp=Rect::from_center_size(pos(x-17.,y),vec2(2.7,6.0)*k);
+            p.rect_filled(lamp,0.4,if on {active}else{Color32::from_rgb(29,36,37)});
+            label(x+2.,y,name.into(),8.1,if on {PANEL_INK}else{PANEL_DIM.gamma_multiply(0.73)});
         }
+        line(p,pos(-98.,-33.),pos(98.,-33.),0.6*k,PANEL_DIM.gamma_multiply(0.48));
         let radar = pos(0., 14.);
         for f in [0.35, 0.68, 1.] {
             p.add(Shape::ellipse_stroke(
                 radar,
-                vec2(94., 30.) * k * f,
+                vec2(98., 37.) * k * f,
                 Stroke::new(1_f32, PANEL_DIM.gamma_multiply(0.55)),
             ));
         }
         for x in [-55., 55.] {
-            line(p, radar, pos(x, -16.), 1., PANEL_DIM.gamma_multiply(0.65));
+            line(p, radar, pos(x, -23.), 1., PANEL_DIM.gamma_multiply(0.65));
         }
         let blip = |point: Vec3, c| {
             let v = a.basis.world_to_local(point.sub(a.pos));
             if v.len() > 15000. {
                 return;
             }
-            let base = radar + vec2(v.x as f32 * 90., -v.z as f32 * 29.) * (k / 15000.);
+            let base = radar + vec2(v.x as f32 * 94., -v.z as f32 * 35.) * (k / 15000.);
             let end = base - vec2(0., v.y as f32 * 28. * k / 15000.);
             line(p, base, end, 1., c);
-            p.circle_filled(end, 2.6 * k, c);
+            p.circle_filled(end, 1.8 * k, c);
         };
         for st in &sys.stations {
             blip(st.pos, GOLD);
