@@ -658,7 +658,7 @@ impl World {
                 row(cam.forward, kind),
                 row(rel, radius),
                 row(light, if pipeline == 10 {pilot.vel.len().min(9999.)} else {0.}),
-                row(tint, if pipeline == 10 {pilot.autopilot.as_ref().map_or(0.,|ap|ap.total_eta_sec).clamp(0.,9999.)} else {0.}),
+                row(tint, if pipeline == 10 {pilot.autopilot.as_ref().map_or(-1.,|ap|ap.total_eta_sec.clamp(0.,9999.))} else {0.}),
                 row(axes[0], if pipeline == 10 {pilot.basis.heading_deg()} else {0.}),
                 row(axes[1], if pipeline == 10 {pilot.basis.pitch_deg()} else {0.}),
                 row(axes[2], if pipeline == 10 {pilot.basis.right.y.atan2(pilot.basis.up.y)} else {0.}),
@@ -1614,7 +1614,12 @@ mod tests {
             world.orbit = name.starts_with("external").then(Default::default);
             world.deck_walk = name.starts_with("crew_deck_").then(|| {
                 let mut w = crate::crew_deck::DeckWalk::new(&sim.pilot);
-                if name.ends_with("_walked") || name.contains("_front") {
+                if name.ends_with("_side_monitor") {
+                    w.pos=Vec3::new(w.layout.half_width-9.,16.5,w.layout.half_length*(1.-1./w.layout.bays as f64));
+                    w.touch_start(0.,0.);
+                    w.look(-std::f64::consts::FRAC_PI_2/0.006,0.93/0.006);
+                    w.button(false);
+                } else if name.ends_with("_walked") || name.contains("_front") {
                     for _ in 0..if name.contains("_front") { 12 } else { 27 } { w.step(1.,0.,0.05); }
                     if name.ends_with("_front_angle") { for _ in 0..7 { w.step(0.,1.,0.05); } }
                     w.touch_start(0.,0.);
@@ -1802,6 +1807,7 @@ mod tests {
                     _ if name.starts_with("construction_") => {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
+                    _ if name.ends_with("_side_monitor") => std::env::var("WARPBOUND_SIDE_MONITOR_FRAMES").ok(),
                     _ if name.starts_with("crew_deck_") => std::env::var("WARPBOUND_DECK_FRAMES").ok(),
                     _ if name.starts_with("celestial_") => std::env::var("WARPBOUND_CELESTIAL_FRAMES").ok(),
                     _ => None,
@@ -1816,6 +1822,21 @@ mod tests {
             rgb
         };
 
+        if std::env::var_os("WARPBOUND_SIDE_MONITOR_FRAMES").is_some() {
+            for class in yorunge_core::ships::ShipClass::all() {
+                let mut flight=Simulation::new();
+                flight.pilot.ship.class=*class;
+                // Demonstrate real changing data and the new free-flight deck.
+                flight.pilot.fuel=flight.pilot.ship.max_fuel()*0.74;
+                flight.pilot.hull=flight.pilot.ship.max_hull()*0.92;
+                let name=class.spec().id;
+                let manual=render(&flight,&format!("crew_deck_{name}_side_monitor"));
+                flight.start_autopilot("merkez",Some("yorunge_pazari"),None).unwrap();
+                let automatic=render(&flight,&format!("crew_deck_{name}_ap_side_monitor"));
+                assert_ne!(manual,automatic);
+            }
+            return;
+        }
         if std::env::var_os("WARPBOUND_DECK_FRAMES").is_some() {
             for class in yorunge_core::ships::ShipClass::all() {
                 let mut flight = Simulation::new();

@@ -373,23 +373,53 @@ void main() {
                 }
             } else {
                 // Small annunciator strip: real autopilot mode and ETA.
-                ink+=green*label4((q-vec2(.065,.32))/vec2(.14,.32),ivec4(65,80,32,32));
-                ink+=grey*label4((q-vec2(.27,.32))/vec2(.17,.32),ivec4(69,84,65,32));
-                ink+=white*naturalNumber((q-vec2(.61,.24))/vec2(.24,.48),tint.w,4);
-                ink+=grey*label4((q-vec2(.91,.32))/vec2(.07,.32),ivec4(83,32,32,32));
+                bool ap=tint.w>=0.;
+                ink+=(ap?green:grey)*label4((q-vec2(.065,.32))/vec2(.14,.32),ap?ivec4(65,80,32,32):ivec4(70,76,84,32));
+                ink+=grey*label4((q-vec2(.27,.32))/vec2(.17,.32),ap?ivec4(69,84,65,32):ivec4(83,80,68,32));
+                ink+=white*naturalNumber((q-vec2(.61,.24))/vec2(.24,.48),ap?tint.w:light.w,4);
+                ink+=grey*label4((q-vec2(.87,.32))/vec2(.12,.32),ap?ivec4(83,32,32,32):ivec4(77,47,83,32));
             }
             // Anti-reflective glass: subtle diagonal reflection and soft edge seal.
             float refl=exp(-pow((q.x-q.y*.68-.18)*9.,2.))*.010+pow(1.-ndv,4.)*.029;
             refl+=.009*smoothstep(.73,1.,q.y);
             col=mix(vec3(.003,.006,.009),ink*.88,frame)+vec3(.75,.82,.92)*refl+highlight*.07;
         } else {
-        vec2 grid = uv*vec2(.52,.64);
-        float row = 1.0-smoothstep(.014,.07,abs(fract(grid.y)-.5));
-        float trace = 1.0-smoothstep(.02,.075,abs(fract(grid.y*.58)-(.52+.18*sin(grid.x*3.0)+.08*sin(grid.x*9.0))));
-        float blocks = step(.57,fract(grid.x*.73))*step(.68,fract(grid.y*.9));
-        vec3 phosphor = mix(vec3(.08,.38,.40),vec3(.48,.42,.17),blocks);
-        col = vec3(.011,.020,.028)+phosphor*(.07*row+.34*trace+.12*blocks)
-             + vec3(.15,.20,.24)*spec*atten*.23+vec3(.02)*pow(1.0-ndv,3.0);
+            // Recessed deck monitor: all values come from the same uniform
+            // payload as the main cockpit. No imaginary waveform/heatmaps.
+            vec2 q=vColor.rg;
+            vec3 ink=vec3(.003,.008,.013),dim=vec3(.37,.48,.51),white=vec3(.78,.83,.80);
+            vec3 amber=vec3(.87,.59,.28),green=vec3(.31,.67,.53);
+            float autoMode=step(0.,tint.w);
+            ink+=dim*label4((q-vec2(.052,.865))/vec2(.16,.072),ivec4(83,89,83,32));
+            ink+=white*label4((q-vec2(.21,.865))/vec2(.16,.072),ivec4(77,79,78,32));
+            ink+=mix(dim,green,autoMode)*label4((q-vec2(.78,.865))/vec2(.17,.072),autoMode>.5?ivec4(65,80,32,32):ivec4(70,76,84,32));
+            for(int row=0;row<2;row++){
+                float y=.59-float(row)*.25;
+                float value=row==0?clamp(upSpin.w,0.,1.):clamp(forwardType.w,0.,1.);
+                ivec4 name=row==0?ivec4(70,85,69,76):ivec4(72,85,76,76);
+                vec3 state=value<.12?vec3(.8,.26,.18):value<.25?amber:green;
+                ink+=dim*label4((q-vec2(.063,y+.10))/vec2(.20,.065),name);
+                ink+=white*naturalNumber((q-vec2(.78,y+.09))/vec2(.13,.086),value*100.,3);
+                ink+=dim*labelPixel((q-vec2(.915,y+.10))/vec2(.033,.060),37);
+                vec2 gauge=(q-vec2(.065,y))/vec2(.87,.055);
+                float inside=step(0.,gauge.x)*step(gauge.x,1.)*step(0.,gauge.y)*step(gauge.y,1.);
+                ink+=inside*(vec3(.03,.05,.06)+state*.7*step(gauge.x,value));
+                for(int j=0;j<=4;j++){
+                    float x=.065+float(j)*.2175;
+                    ink+=dim*.7*(1.-smoothstep(.001,.004,abs(q.x-x)))*step(y-.025,q.y)*step(q.y,y);
+                }
+                ink+=white*(1.-smoothstep(.002,.006,abs(q.x-(.065+value*.87))))*step(y-.006,q.y)*step(q.y,y+.061);
+            }
+            ink+=dim*.65*(1.-smoothstep(.001,.003,abs(q.y-.825)))*step(.04,q.x)*step(q.x,.96);
+            ink+=dim*.45*(1.-smoothstep(.001,.003,abs(q.y-.245)))*step(.04,q.x)*step(q.x,.96);
+            ink+=dim*label4((q-vec2(.065,.145))/vec2(.13,.056),ivec4(72,68,71,32));
+            ink+=white*number3((q-vec2(.205,.135))/vec2(.15,.080),mod(objX.w+360.,360.));
+            ink+=dim*label4((q-vec2(.43,.145))/vec2(.14,.056),autoMode>.5?ivec4(69,84,65,32):ivec4(83,80,68,32));
+            ink+=white*naturalNumber((q-vec2(.60,.135))/vec2(.22,.080),autoMode>.5?tint.w:light.w,4);
+            ink+=dim*label4((q-vec2(.83,.145))/vec2(.11,.056),autoMode>.5?ivec4(83,32,32,32):ivec4(77,47,83,32));
+            float edge=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
+            float refl=exp(-pow((q.x-q.y*.68-.18)*9.,2.))*.008;
+            col=mix(vec3(.003,.006,.009),ink*.88,smoothstep(.008,.02,edge))+vec3(.75,.82,.92)*refl;
         }
     } else if (code > .55 && code < .65) {
         col = base*.52 + tint.rgb*.17;

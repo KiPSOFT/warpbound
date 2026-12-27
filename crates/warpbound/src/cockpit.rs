@@ -670,17 +670,23 @@ impl Interface {
             self.mouse_blocked = false;
             self.pad_touches.read(ctx);
             let pilot = &s.pilot;
-            let (name, eta) = pilot.autopilot.as_ref()
-                .map(|ap| (if en { english::message(&ap.target_name) } else { ap.target_name.clone() }, ap.total_eta_sec))
-                .unwrap_or_default();
+            let status = pilot.autopilot.as_ref().map(|ap| {
+                let name=if en {english::message(&ap.target_name)}else{ap.target_name.clone()};
+                format!("{name} · {:.0}s",ap.total_eta_sec)
+            }).unwrap_or_else(||format!("{:.0} m/s",pilot.vel.len()));
+            let mode=if pilot.autopilot.is_some() {
+                tr(en,"GÜVERTE · OTOPİLOT","CREW DECK · AUTOPILOT")
+            }else{
+                tr(en,"GÜVERTE · SERBEST UÇUŞ","CREW DECK · FREE FLIGHT")
+            };
             let mut exit = false;
             let top = Area::new("walk_status".into()).anchor(Align2::CENTER_TOP, [0., 8.])
                 .show(ctx, |ui| {
                     panel().show(ui, |ui| {
                         ui.set_max_width((rect.width() - 24.).min(620.));
                         ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(CYAN, tr(en, "GÜVERTE · OTOPİLOT", "CREW DECK · AUTOPILOT"));
-                            ui.label(format!("{name} · {eta:.0}s"));
+                            ui.colored_label(CYAN, mode);
+                            ui.label(&status);
                             exit = if mobile.compact || self.touch_ui {
                                 mobile::label_button(ui, tr(en, "Kokpite dön", "Return to cockpit"), 144., GOLD).clicked()
                             } else {
@@ -1742,6 +1748,9 @@ impl Interface {
                                 command = Some(json!({"cmd":cmd}));
                             }
                         };
+                        if DeckWalk::available(pilot) {
+                            action(tr(en, "Güvertede yürü  B", "Walk deck  B"), "walk_deck");
+                        }
                         if let Some(ap) = &pilot.autopilot {
                             if matches!(
                                 ap.stage,
@@ -1756,9 +1765,6 @@ impl Interface {
                                     },
                                     "toggle_autopilot_turbo",
                                 );
-                            }
-                            if DeckWalk::available(pilot) {
-                                action(tr(en, "Güvertede yürü  B", "Walk deck  B"), "walk_deck");
                             }
                             action(
                                 tr(en, "Otopilotu iptal et", "Cancel autopilot"),

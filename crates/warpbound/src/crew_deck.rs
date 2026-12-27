@@ -40,7 +40,7 @@ pub struct DeckWalk {
 impl DeckWalk {
     pub fn available(pilot: &PilotState) -> bool {
         pilot.docked_station_id.is_none()
-            && pilot.autopilot.as_ref().is_some_and(|ap| ap.stage != AutopilotStage::Docking)
+            && !pilot.autopilot.as_ref().is_some_and(|ap| ap.stage == AutopilotStage::Docking)
     }
     pub fn new(pilot: &PilotState) -> Self {
         let layout = Layout::for_ship(pilot.ship.spec().id);
@@ -274,6 +274,30 @@ impl Geometry {
         self.chamfer([0.,0.31,h+0.18],[w+0.06,0.34,0.36],0.21,[0.115,0.125,0.125,0.438]);
         self.panel_transform(first,center,pitch,yaw);
     }
+    // Side-deck monitoring terminal. Same physical scale as the bridge:
+    // recessed glass, grouped low-profile keys, and a separate service cover.
+    // A single UV quad draws actual pilot telemetry without a texture atlas.
+    fn monitor_terminal(&mut self,center:[f32;3],side:f32) {
+        let first=self.vertices.len();
+        let chassis=[0.126,0.145,0.155,0.33];
+        let bezel=[0.066,0.077,0.085,0.36];
+        let gasket=[0.023,0.031,0.036,0.438];
+        self.chamfer([0.,0.,0.],[3.93,0.20,2.38],0.18,chassis);
+        self.chamfer([0.,0.21,0.38],[3.64,0.11,1.78],0.12,bezel);
+        self.cuboid([0.,0.34,0.38],[3.42,0.065,1.60],gasket);
+        self.display([0.,0.195,0.38],[3.27,1.47],0.,0.,0.50);
+        for x in [-3.53,3.53] {for z in [-1.23,1.99] {
+            self.cuboid([x,0.345,z],[0.075,0.025,0.075],[0.31,0.33,0.32,0.31]);
+        }}
+        // Six small, flush actuator caps, spaced as two groups of three.
+        for (i,label) in [1,4,9,5,6,2].into_iter().enumerate(){
+            let x=(i%3) as f32*0.46 + if i<3 {-2.52}else{1.60};
+            self.keycap(x,0.22,-1.83,0.26,0.29,label);
+        }
+        // Narrow, engraved accent line divides the glass from its keys.
+        self.cuboid([0.,0.32,-1.43],[3.48,0.012,0.014],[0.30,0.23,0.15,0.31]);
+        self.panel_transform(first,center,-0.21,side*std::f32::consts::FRAC_PI_2);
+    }
     // Real recessed switch pocket, rubber actuator and etched key legend.
     // Label vertices carry UV and a compact legend selector, independently
     // from the physical cap and its mounting hardware.
@@ -399,7 +423,6 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     let console = [0.28,0.30,0.32,0.31];
     let accent = [layout.accent[0]*0.60,layout.accent[1]*0.60,layout.accent[2]*0.60,0.60];
     let white = [0.70,0.72,0.74,0.70];
-    let screen = [0.13,0.20,0.21,0.50];
     let hazard = [0.42,0.33,0.18,0.80];
     // Interlocking deck panels, enclosed overhead, aft bulkhead.
     g.cuboid([0.,-1.,0.],[w,1.,l],floor);
@@ -466,14 +489,20 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
                 g.chamfer([side*(w-1.35),8.6,z],[0.6,2.0,5.4],0.30,dark);
             } else {
             g.chamfer([side*(w-3.1),5.2,z],[2.65,4.7,5.1],0.62,console);
-            g.chamfer([side*(w-3.0),9.5,z],[2.85,0.75,5.35],0.42,trim);
-            g.chamfer([side*(w-3.0),10.2,z],[2.25,0.22,3.6],0.16,screen);
-            g.chamfer([side*(w-5.95),6.3,z],[0.15,2.65,3.65],0.1,wall);
-            for n in 0..6 {
-                let zz=z-2.9+n as f32;
-                g.cuboid([side*(w-6.12),7.3,zz],[0.10,0.13,0.31],dark);
-                g.cuboid([side*(w-5.6),10.5,zz],[0.24,0.13,0.24],if n%3==0 {accent}else{dark});
+            // Cant the glass toward the aisle and tuck it inside the window
+            // sill rather than hiding its top row under the structural rail.
+            g.chamfer([side*(w-3.7),9.5,z],[3.55,0.54,5.35],0.33,[0.18,0.20,0.21,0.33]);
+            g.monitor_terminal([side*(w-4.5),10.42,z],side);
+            // Flush service cover with a fine intake grille, not six big blocks.
+            g.chamfer([side*(w-5.91),6.3,z],[0.12,2.65,3.65],0.10,[0.23,0.25,0.26,0.33]);
+            g.cuboid([side*(w-6.04),7.27,z],[0.035,0.26,2.71],[0.078,0.085,0.09,0.36]);
+            for n in 0..18 {
+                let zz=z-2.55+n as f32*0.30;
+                g.cuboid([side*(w-6.06),7.27,zz],[0.038,0.18,0.045],dark);
             }
+            for zz in [-3.3,3.3] { for yy in [4.0,8.57] {
+                g.cuboid([side*(w-6.06),yy,z+zz],[0.04,0.07,0.07],[0.34,0.35,0.35,0.31]);
+            }}
             }
             // Floor maintenance trench with repeated dark grating, flush
             // with the deck so it does not create invisible obstacles.
@@ -669,7 +698,8 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
         }
     }
     g.chamfer([9.1,12.5,-l+1.6],[1.4,2.3,0.55],0.35,console);
-    g.cuboid([9.1,13.1,-l+2.2],[1.,0.92,0.10],screen);
+    g.chamfer([9.1,13.1,-l+2.19],[1.03,0.94,0.10],0.05,[0.055,0.064,0.069,0.36]);
+    g.display([9.1,13.1,-l+2.13],[0.89,0.78],-std::f32::consts::FRAC_PI_2,std::f32::consts::PI,0.50);
     g.cuboid([0.,0.11,-l+5.],[7.5,0.11,0.55],hazard);
     g.bytes()
 }
@@ -680,7 +710,7 @@ mod tests {
     #[test]
     fn walking_does_not_interrupt_autopilot_and_ends_at_docking() {
         let mut s = yorunge_core::Simulation::new();
-        assert!(!DeckWalk::available(&s.pilot));
+        assert!(DeckWalk::available(&s.pilot));
         s.start_autopilot("merkez", Some("yorunge_pazari"), None).unwrap();
         let mut walk = DeckWalk::new(&s.pilot);
         assert!(DeckWalk::available(&s.pilot));
@@ -695,8 +725,30 @@ mod tests {
         if let Some(ap) = &mut s.pilot.autopilot { ap.stage = AutopilotStage::Docking; }
         assert!(!DeckWalk::available(&s.pilot));
         s.pilot.autopilot = None;
+        assert!(DeckWalk::available(&s.pilot));
+        s.pilot.docked_station_id=Some("merkez_limani".into());
         assert!(!DeckWalk::available(&s.pilot));
     }
+    #[test]
+    fn manual_flight_walk_has_no_autopilot_or_thrust_side_effect() {
+        let mut s=yorunge_core::Simulation::new();
+        assert!(DeckWalk::available(&s.pilot));
+        assert!(s.pilot.autopilot.is_none());
+        let mut walk=DeckWalk::new(&s.pilot);
+        let origin=s.pilot.pos;
+        let walk_origin=walk.pos;
+        let fuel=s.pilot.fuel;
+        for _ in 0..40 {
+            walk.step(1.,0.,0.05);
+            s.set_input(0.,0.,0.,0.,0.);
+            s.step(0.05);
+        }
+        assert!(walk.pos.dist(walk_origin)>10.);
+        assert_eq!(s.pilot.pos,origin);
+        assert_eq!(s.pilot.fuel,fuel);
+        assert!(s.pilot.autopilot.is_none());
+    }
+
     #[test]
     fn each_ship_has_bounded_deck_and_independent_walk_camera() {
         let mut sim = yorunge_core::Simulation::new();
