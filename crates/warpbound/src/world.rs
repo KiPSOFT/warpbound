@@ -660,8 +660,8 @@ impl World {
                 row(light, if pipeline == 10 {pilot.vel.len().min(9999.)} else {0.}),
                 row(tint, if pipeline == 10 {pilot.autopilot.as_ref().map_or(0.,|ap|ap.total_eta_sec).clamp(0.,9999.)} else {0.}),
                 row(axes[0], if pipeline == 10 {pilot.basis.heading_deg()} else {0.}),
-                row(axes[1], 0.),
-                row(axes[2], 0.),
+                row(axes[1], if pipeline == 10 {pilot.basis.pitch_deg()} else {0.}),
+                row(axes[2], if pipeline == 10 {pilot.basis.right.y.atan2(pilot.basis.up.y)} else {0.}),
             ] {
                 for f in block {
                     self.bytes.extend_from_slice(&(f as f32).to_le_bytes());

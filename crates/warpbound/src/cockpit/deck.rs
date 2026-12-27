@@ -11,41 +11,67 @@ const PANEL_INK: Color32 = Color32::from_rgb(192, 204, 200);
 const PANEL_GREEN: Color32 = Color32::from_rgb(108, 177, 141);
 const PANEL_AMBER: Color32 = Color32::from_rgb(219, 167, 89);
 const PANEL_DIM: Color32 = Color32::from_rgb(91, 110, 111);
-fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, label: &str, number: String, color: Color32) {
-    p.circle_filled(c+vec2(0.,1.1*k),46.5*k,Color32::from_rgb(2,4,5));
-    p.circle_filled(c,44.5*k,Color32::from_rgb(34,39,40));
-    p.circle_filled(c,41.5*k,Color32::from_rgb(10,15,17));
-    p.circle_stroke(c,40.5*k,Stroke::new(k,Color32::from_rgb(72,78,78)));
+fn dial(p: &Painter, c: Pos2, k: f32, ratio: f32, full_scale: f32, label: &str, number: String, color: Color32) {
+    // Analogue instrument, not a decorative digital circle: moulded collar,
+    // graduated face, jeweled needle/pivot, and small digital value window.
+    p.circle_filled(c+vec2(0.,1.8*k),47.*k,Color32::from_rgb(2,4,5));
+    p.circle_filled(c,45.5*k,Color32::from_rgb(68,70,64));
+    p.circle_filled(c,43.4*k,Color32::from_rgb(22,27,27));
+    p.circle_filled(c,40.8*k,Color32::from_rgb(11,16,17));
+    p.circle_stroke(c,40.5*k,Stroke::new(0.7*k,Color32::from_rgb(85,89,82)));
     for i in 0..=40 {
-        let f=i as f32/40.;let dir=Vec2::angled(PI*(0.78+1.44*f));
+        let f=i as f32/40.;
+        let dir=Vec2::angled(PI*(0.78+1.44*f));
         let major=i%10==0;
-        line(p,c+dir*(if major{32.}else{35.})*k,c+dir*39.*k,(if major{1.4}else{0.8})*k,if major {PANEL_INK}else{PANEL_DIM});
+        line(p,c+dir*(if major{33.}else{36.})*k,c+dir*39.*k,(if major{1.25}else{0.65})*k,if major {PANEL_INK}else{PANEL_DIM});
+        if major {
+            text(p,c+dir*27.*k,format!("{:.0}",full_scale*f),7.0*k,PANEL_INK);
+        }
     }
     let dir=Vec2::angled(PI*(0.78+1.44*ratio.clamp(0.,1.)));
-    line(p,c+dir*25.*k,c+dir*39.*k,2.*k,color);
-    text(p,c-vec2(0.,2.*k),number,20.*k,WHITE);
-    text(p,c+vec2(0.,15.*k),label,10.*k,PANEL_DIM);
+    let perp=vec2(-dir.y,dir.x);
+    let root=c+dir*3.*k;
+    p.add(Shape::convex_polygon(vec![root+perp*1.35*k,root-perp*1.35*k,c+dir*36.2*k],color,Stroke::NONE));
+    p.circle_filled(c,4.5*k,Color32::from_rgb(47,50,47));
+    p.circle_filled(c-vec2(0.4,0.4)*k,2.2*k,Color32::from_rgb(81,87,78));
+    let value=Rect::from_center_size(c+vec2(0.,25.*k),vec2(46.,18.)*k);
+    p.rect_filled(value,1.,Color32::from_rgb(3,7,8));
+    p.rect_stroke(value,1.,Stroke::new(0.65*k,Color32::from_rgb(50,58,55)),StrokeKind::Inside);
+    text(p,value.center(),number,12.5*k,WHITE);
+    text(p,c-vec2(0.,13.5*k),label,8.5*k,PANEL_DIM);
+}
+fn screw(p:&Painter,c:Pos2,k:f32){
+    p.circle_filled(c+vec2(0.,0.7*k),2.9*k,Color32::from_rgb(5,7,8));
+    p.circle_filled(c,2.2*k,Color32::from_rgb(87,90,80));
+    p.circle_filled(c-vec2(0.34,0.34)*k,1.5*k,Color32::from_rgb(113,112,100));
+    line(p,c-vec2(1.35,0.65)*k,c+vec2(1.35,0.65)*k,0.85*k,Color32::from_rgb(25,29,27));
+}
+fn module_shape(p:&Painter,r:Rect,chamfer:f32,fill:Color32,stroke:Stroke){
+    let x=r.left(); let y=r.top(); let w=r.width();let h=r.height();let c=chamfer;
+    p.add(Shape::convex_polygon(
+        vec![pos2(x+c,y),pos2(x+w-c,y),pos2(x+w,y+c),pos2(x+w,y+h-c),
+            pos2(x+w-c,y+h),pos2(x+c,y+h),pos2(x,y+h-c),pos2(x,y+c)],
+        fill,stroke));
 }
 fn bezel(p: &Painter, r: Rect, k: f32) {
-    let nut=Color32::from_rgb(117,121,117);
-    p.rect_filled(r.translate(vec2(0.,2.5*k)),5.,Color32::from_rgb(1,3,4));
-    p.rect_filled(r,5.,Color32::from_rgb(39,45,46));
-    p.rect_stroke(r,5.,Stroke::new(k,Color32::from_rgb(83,90,87)),StrokeKind::Inside);
-    let recess=r.shrink(4.5*k);
-    p.rect_filled(recess,3.,Color32::from_rgb(4,6,7));
-    let glass=r.shrink(8.5*k);
-    p.rect_filled(glass,2.,Color32::from_rgb(11,17,19));
-    p.rect_stroke(glass,2.,Stroke::new(k*0.7,Color32::from_rgb(49,59,58)),StrokeKind::Inside);
-    // Diffuse reflection, no decorative grid. Clip it to the actual glass.
+    // Fitted aluminium rack module under a black gasket and an inset glass
+    // face. Bevels are lit only on their upper edge. Individual screws make
+    // separate units visually serviceable rather than floating HUD cards.
+    module_shape(p,r.translate(vec2(0.,2.1*k)),6.*k,Color32::from_rgb(2,4,5),Stroke::NONE);
+    module_shape(p,r,6.*k,Color32::from_rgb(64,65,57),Stroke::new(0.8*k,Color32::from_rgb(95,94,83)));
+    module_shape(p,r.shrink(2.5*k),4.*k,Color32::from_rgb(29,33,32),Stroke::new(0.65*k,Color32::from_rgb(17,21,20)));
+    line(p,r.left_top()+vec2(8.,1.)*k,r.right_top()+vec2(-8.,1.)*k,0.9*k,Color32::from_rgb(135,132,117));
+    module_shape(p,r.shrink(7.5*k),2.6*k,Color32::from_rgb(3,6,7),Stroke::new(0.65*k,Color32::from_rgb(13,18,19)));
+    let glass=r.shrink(10.5*k);
+    p.rect_filled(glass,1.,Color32::from_rgb(9,15,16));
     for i in 0..8 {
         let f=i as f32/8.;
-        let y=glass.top()+f*glass.height()*0.25;
-        p.rect_filled(Rect::from_min_max(pos2(glass.left()+k,y),pos2(glass.right()-k,y+glass.height()*0.032)),0.,Color32::from_rgba_unmultiplied(170,184,188,(7.-i as f32*0.68).max(0.) as u8));
+        let y=glass.top()+f*glass.height()*0.22;
+        p.rect_filled(Rect::from_min_max(pos2(glass.left()+k,y),pos2(glass.right()-k,y+glass.height()*0.027)),0.,Color32::from_rgba_unmultiplied(157,168,166,(8.-i as f32*0.8).max(0.) as u8));
     }
-    for x in [r.left()+3.3*k,r.right()-3.3*k] {for y in [r.top()+3.3*k,r.bottom()-3.3*k] {
-        let c=pos2(x,y);p.circle_filled(c,2.1*k,Color32::from_rgb(14,18,19));p.circle_filled(c,1.45*k,nut);
-        line(p,c-vec2(0.72,0.72)*k,c+vec2(0.72,0.72)*k,0.65*k,Color32::from_rgb(24,28,28));
-    }}
+    for x in [r.left()+5.5*k,r.right()-5.5*k]{
+        for y in [r.top()+5.5*k,r.bottom()-5.5*k]{ screw(p,pos2(x,y),k); }
+    }
 }
 impl Interface {
     pub(super) fn paint(
@@ -393,13 +419,24 @@ impl Interface {
             self.metal.id(),
             bar,
             Rect::from_min_max(pos2(0., 0.38), pos2(1., 0.62)),
-            Color32::from_gray(110),
+            Color32::from_gray(138),
         );
-        line(p, bar.left_top(), bar.right_top(), 2., Color32::from_rgb(94,99,94));
+        p.rect_filled(Rect::from_min_max(bar.left_top(),pos2(bar.right(),bar.top()+5.*k)),0.,Color32::from_rgb(45,47,42));
+        line(p,bar.left_top()+vec2(0.,5.*k),bar.right_top()+vec2(0.,5.*k),1.2*k,Color32::from_rgb(103,102,91));
+        line(p,bar.left_bottom()-vec2(0.,3.*k),bar.right_bottom()-vec2(0.,3.*k),1.4*k,Color32::from_rgb(7,10,10));
         let base = bar.center();
         let pos = |x, y| base + vec2(x, y) * k;
         let label = |x, y, t: String, size, c| text(p, pos(x, y), t, size * k, c);
         let cyan = if boost { PANEL_AMBER } else { PANEL_GREEN };
+        // Single dark mounting fascia, with screw heads and seams beneath
+        // the avionics faceplates rather than three independent cards.
+        let rack=Rect::from_center_size(base,vec2(1043.,164.)*k);
+        module_shape(p,rack,9.*k,Color32::from_rgb(18,22,21),
+            Stroke::new(1.0*k,Color32::from_rgb(69,69,60)));
+        for x in [-520.,-125.,125.,520.] {
+            line(p,pos(x,-75.),pos(x,75.),0.8*k,Color32::from_rgb(76,76,66));
+            for y in [-78.,78.] {screw(p,pos(x,y),k);}
+        }
         for x in [-318., 318., 0.] {
             bezel(
                 p,
@@ -444,22 +481,34 @@ impl Interface {
             pos(-434., 9.),
             k,
             (speed / spec.max_speed) as f32,
+            spec.max_speed as f32,
             "m/s",
             format!("{speed:.0}"),
             cyan,
         );
         let throttle = s.input.thrust_fwd;
-        for i in 0..13 {
-            let on = (i as f64 / 13.) < throttle.abs();
-            p.rect_filled(
-                Rect::from_center_size(pos(-333., 34. - 5. * i as f32), vec2(36., 3.) * k),
-                1.,
-                if on { cyan } else { Color32::from_rgb(36,45,44) },
-            );
+        // Graduated push/pull thrust lever travel; marker follows real input.
+        let slot=Rect::from_center_size(pos(-333.,9.),vec2(20.,64.)*k);
+        p.rect_filled(slot.expand(2.0*k),2.,Color32::from_rgb(40,47,45));
+        p.rect_filled(slot,1.,Color32::from_rgb(3,7,8));
+        for i in 0..=8 {
+            let yy=slot.top()+slot.height()*i as f32/8.;
+            let tick=(if i%4==0 {8.}else{4.})*k;
+            line(p,pos2(slot.right()+2.*k,yy),pos2(slot.right()+2.*k+tick,yy),0.7*k,PANEL_DIM);
         }
-        label(-333., 47., format!("{:+.0}%", throttle * 100.), 10., WHITE);
+        line(p,pos2(slot.left(),slot.center().y),pos2(slot.right(),slot.center().y),1.1*k,PANEL_INK);
+        let yy=slot.center().y-slot.height()*0.5*throttle.clamp(-1.,1.) as f32;
+        p.rect_filled(Rect::from_min_max(pos2(slot.left()+2.*k,yy.min(slot.center().y)),pos2(slot.right()-2.*k,yy.max(slot.center().y))),1.,cyan.gamma_multiply(0.62));
+        let lever=Rect::from_center_size(pos2(slot.center().x,yy),vec2(28.,5.)*k);
+        p.rect_filled(lever.translate(vec2(0.,1.1*k)),1.,Color32::BLACK);
+        p.rect_filled(lever,1.,Color32::from_rgb(147,147,127));
+        line(p,lever.left_top()+vec2(1.,0.)*k,lever.right_top()-vec2(1.,0.)*k,0.8*k,PANEL_INK);
+        label(-333.,-37.,tr(self.en,"İTİŞ","THR").into(),9.,PANEL_DIM);
+        label(-333.,49.,format!("{:+.0}%",throttle*100.),9.,WHITE);
         let horizon = pos(-220., 9.);
-        p.circle_filled(horizon, 43. * k, Color32::from_rgb(28, 54, 67));
+        p.circle_filled(horizon, 46. * k, Color32::from_rgb(67,70,65));
+        p.circle_filled(horizon, 44. * k, Color32::from_rgb(13,17,17));
+        p.circle_filled(horizon, 42. * k, Color32::from_rgb(28, 54, 67));
         let roll = (a.basis.right.y.atan2(a.basis.up.y)) as f32;
         let right = Vec2::angled(roll);
         let down = vec2(-right.y, right.x);
@@ -468,7 +517,7 @@ impl Interface {
         let d = (pitch / 55.).clamp(-0.999, 0.999).asin();
         for i in 0..=40 {
             let t = d + (PI - 2. * d) * i as f32 / 40.;
-            ground.push(horizon + (right * t.cos() + down * t.sin()) * 43. * k);
+            ground.push(horizon + (right * t.cos() + down * t.sin()) * 42. * k);
         }
         p.add(Shape::convex_polygon(
             ground,
@@ -616,10 +665,9 @@ impl Interface {
             411.,
             -54.,
             &format!(
-                "{:.0}% · {} · {}",
-                100. * a.hull / a.ship.max_hull(),
-                cargo,
-                range
+                "{} {:.0}%",
+                tr(self.en,"GÖVDE","HULL"),
+                100. * a.hull / a.ship.max_hull()
             ),
             WHITE,
         );
@@ -636,35 +684,31 @@ impl Interface {
             pos(202., 11.),
             k,
             fuel,
-            "",
+            100.,
+            tr(self.en,"YAKIT","FUEL"),
             format!("{:.0}%", fuel * 100.),
             if fuel < 0.22 { RED } else { PANEL_GREEN },
         );
-        label(
-            202.,
-            22.,
-            format!("{:.0}/{:.0}", a.fuel, a.ship.max_fuel()),
-            9.,
-            GOLD,
-        );
-        label(202., 36., tr(self.en, "YAKIT", "FUEL").into(), 9., GOLD);
+        label(202.,-38.,format!("{:.0}/{:.0}",a.fuel,a.ship.max_fuel()),8.6,PANEL_DIM);
         left(
             271.,
             -29.,
-            tr(self.en, "AMBAR MATRİSİ", "CARGO MATRIX"),
+            tr(self.en, "YÜK / KAPASİTE", "CARGO / CAPACITY"),
             DIM,
         );
-        right(490., -29., &cargo, CYAN);
-        for i in 0..12 {
-            let lit = i * a.ship.cargo_capacity() < 12 * a.cargo_used();
-            p.rect_filled(
-                Rect::from_center_size(pos(279. + i as f32 * 18.5, -15.), vec2(15., 11.) * k),
-                1.,
-                if lit {PANEL_AMBER.gamma_multiply(0.75)} else {Color32::from_rgb(32,43,42)},
-            );
+        right(490., -29., &cargo, PANEL_INK);
+        let cargo_meter=Rect::from_center_size(pos(381.,-15.),vec2(220.,7.5)*k);
+        p.rect_filled(cargo_meter,1.,Color32::from_rgb(32,42,40));
+        let loaded=(a.cargo_used() as f32/a.ship.cargo_capacity().max(1) as f32).clamp(0.,1.);
+        p.rect_filled(Rect::from_min_max(cargo_meter.left_top(),pos2(cargo_meter.left()+cargo_meter.width()*loaded,cargo_meter.bottom())),1.,PANEL_GREEN.gamma_multiply(0.77));
+        for i in 0..=4 {
+            let x=cargo_meter.left()+cargo_meter.width()*i as f32/4.;
+            line(p,pos2(x,cargo_meter.bottom()+1.2*k),pos2(x,cargo_meter.bottom()+4.2*k),0.65*k,PANEL_DIM);
         }
+        let x=cargo_meter.left()+cargo_meter.width()*loaded;
+        line(p,pos2(x,cargo_meter.top()-2.*k),pos2(x,cargo_meter.bottom()+2.*k),1.25*k,WHITE);
         left(271., 0., tr(self.en, "WARP ÇEKİRDEĞİ", "WARP CORE"), DIM);
-        right(490., 0., &range, CYAN);
+        right(490., 0., &range, PANEL_INK);
         for y in [18., 49.] {
             p.rect(
                 Rect::from_center_size(pos(381., y), vec2(220., 21.) * k),
@@ -686,9 +730,9 @@ impl Interface {
         let meter=Rect::from_center_size(pos(381.,18.),vec2(215.,7.)*k);
         p.rect_filled(meter,1.,Color32::from_rgb(30,40,41));
         if fade>0.0 {p.rect_filled(Rect::from_min_max(meter.left_top(),pos2(meter.left()+meter.width()*fade,meter.bottom())),1.,PANEL_AMBER);}
-        for j in 1..8 {let xx=meter.left()+meter.width()*j as f32/8.;line(p,pos2(xx,meter.top()),pos2(xx,meter.bottom()),0.65*k,Color32::from_rgb(11,16,18));}
+
         label(381.,18.,if fade>0. {format!("{:.0}%",fade*100.)}else{tr(self.en,"HAZIR","STANDBY").into()},9.,PANEL_INK);
-        p.circle_filled(pos(280., 49.), 3. * k, Color32::LIGHT_GREEN);
+
         left(290., 49., "LATINUM", DIM);
         p.text(
             pos(484., 49.),
