@@ -11,7 +11,7 @@ canvas { display:block; width:100vw; height:100vh; outline:none; touch-action:no
 <canvas id="game" tabindex="0"></canvas>
 <div id="loading">Warpbound yükleniyor…</div>
 <script type="module">
-import init from './warpbound.js';
+import init, { install_music } from './warpbound.js';
 function showError(message) {
   let status = document.getElementById('loading');
   if (!status) {
@@ -28,6 +28,12 @@ if (!navigator.gpu || !await navigator.gpu.requestAdapter()) {
 } else {
   await init();
   document.querySelector('canvas').focus();
+  void Promise.all(['exploration','combat'].map(async name => {
+    const r = await fetch(`./assets/music/${name}.wbs`);
+    if (!r.ok) throw new Error(`Music ${name}: HTTP ${r.status}`);
+    return new Uint8Array(await r.arrayBuffer());
+  })).then(t => { if (!install_music(...t)) throw new Error('Invalid music assets'); })
+    .catch(e => console.info('Optional music unavailable', e));
 }
 </script>
 </html>

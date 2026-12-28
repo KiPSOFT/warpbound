@@ -1,7 +1,23 @@
 // CC0 public-domain-dedicated music, streamed from independent IMA-ADPCM
 // blocks. Creator credits, licensing and source hashes: assets/music/README.md.
-const EXPLORATION: &[u8] = include_bytes!("../../assets/music/exploration.wbs");
-const COMBAT: &[u8] = include_bytes!("../../assets/music/combat.wbs");
+// Native installers stay self-contained. The browser downloads the same
+// immutable compressed data separately to stay below the Workers per-file cap.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const EXPLORATION: &[u8] = include_bytes!("../../../../web/assets/music/exploration.wbs");
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const COMBAT: &[u8] = include_bytes!("../../../../web/assets/music/combat.wbs");
+#[cfg(target_arch = "wasm32")]
+static WEB_MUSIC: std::sync::OnceLock<[Vec<u8>; 2]> = std::sync::OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn install_music(exploration: Vec<u8>, combat: Vec<u8>) -> bool {
+    if !valid_asset(&exploration) || !valid_asset(&combat) {
+        return false;
+    }
+    WEB_MUSIC.get_or_init(|| [exploration, combat]);
+    true
+}
 const HEADER: usize = 16;
 const BLOCK: usize = 256;
 const PACKET: usize = 8 + BLOCK - 1;
@@ -48,6 +64,16 @@ fn delta(code: u8, predictor: &mut i32, index: &mut i32) -> f32 {
     *index = (*index + INDEX[(code & 7) as usize]).clamp(0, 88);
     (*predictor as f32) / 32768.
 }
+fn valid_asset(bytes: &[u8]) -> bool {
+    if bytes.len() < HEADER || bytes.len() > 3_000_000 || &bytes[..4] != b"WBS3"
+        || u16::from_le_bytes([bytes[12], bytes[13]]) as usize != BLOCK
+    { return false; }
+    let rate = u32_at(bytes, 4);
+    let frames = u32_at(bytes, 8);
+    (8000..=48000).contains(&rate) && frames > 1
+        && frames.div_ceil(BLOCK) == (bytes.len() - HEADER) / PACKET
+        && (bytes.len() - HEADER) % PACKET == 0
+}
 struct Track {
     bytes: &'static [u8],
     rate: usize,
@@ -58,21 +84,8 @@ struct Track {
 }
 impl Track {
     fn new(bytes: &'static [u8]) -> Self {
-        // Build-time assets, but reject an invalid/truncated header safely.
-        let (rate, frames) = if bytes.len() >= HEADER
-            && &bytes[..4] == b"WBS3"
-            && u16::from_le_bytes([bytes[12], bytes[13]]) as usize == BLOCK
-        {
-            let rate = u32_at(bytes, 4);
-            let frames = u32_at(bytes, 8);
-            if (8000..=48000).contains(&rate)
-                && frames > 1
-                && frames.div_ceil(BLOCK) <= (bytes.len() - HEADER) / PACKET
-            {
-                (rate, frames)
-            } else {
-                (24000, 0)
-            }
+        let (rate, frames) = if valid_asset(bytes) {
+            (u32_at(bytes, 4), u32_at(bytes, 8))
         } else {
             (24000, 0)
         };
@@ -134,12 +147,30 @@ pub(super) struct Score {
 }
 impl Score {
     pub fn new(_rate: u32) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        let (journey, encounter) = (EXPLORATION, COMBAT);
+        #[cfg(target_arch = "wasm32")]
+        let (journey, encounter) = WEB_MUSIC.get()
+            .map(|a| (a[0].as_slice(), a[1].as_slice()))
+            .unwrap_or((&[], &[]));
         Self {
-            journey: Track::new(EXPLORATION),
-            encounter: Track::new(COMBAT),
+            journey: Track::new(journey),
+            encounter: Track::new(encounter),
             combat_hold: 0.,
             blend: 0.,
             opening: 0.,
+        }
+    }
+    // Check once per output buffer, never per sample or with a blocking lock.
+    // If the pilot starts before the optional downloads finish, FX still work.
+    #[cfg(target_arch = "wasm32")]
+    pub fn refresh_assets(&mut self) {
+        if self.journey.frames == 0 {
+            if let Some(assets) = WEB_MUSIC.get() {
+                self.journey = Track::new(assets[0].as_slice());
+                self.encounter = Track::new(assets[1].as_slice());
+                self.opening = 0.;
+            }
         }
     }
     pub fn combat_contact(&mut self) {
@@ -257,6 +288,8 @@ mod tests {
     }
     #[test]
     fn invalid_asset_is_silent() {
+        assert!(!valid_asset(&EXPLORATION[..EXPLORATION.len()-1]));
+        assert!(!valid_asset(b"WBS3"));
         let mut t = Track::new(b"WBS3");
         assert_eq!(t.sample(1. / 48000.), [0.; 2]);
     }

@@ -82,7 +82,7 @@ def prepare(source, start, length, fade, target, tame=False):
 
 if len(sys.argv)!=3:
     sys.exit(__doc__)
-output=Path(__file__).resolve().parent.parent/"crates"/"warpbound"/"assets"/"music"
+output=Path(__file__).resolve().parent.parent/"web"/"assets"/"music"
 for name, source, start, length, fade, target, tame in (
     ("exploration",Path(sys.argv[1]),0,45,0.35,0.195,True),
     ("combat",Path(sys.argv[2]),24,108,1.6,0.22,False),

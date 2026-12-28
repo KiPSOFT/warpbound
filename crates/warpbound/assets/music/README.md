@@ -16,6 +16,6 @@ To regenerate the game assets with local copies of these tracks, Python 3 and FF
 
     python3 scripts/encode_cc0_score.py BarrenPlanets.ogg CyberAnxiety.mp3
 
-The two 24 kHz stereo tracks total 3,724,375 bytes. The runtime streams independent 256-frame IMA-ADPCM blocks with only 4 KiB decoded music buffers and no extra run-time dependency, keeping the game's audio and download footprint small.
+The two 24 kHz stereo tracks, stored in `web/assets/music/`, are fetched separately in the browser (optional background load, so the game starts even if a download fails). Native packages embed the same files. They total 3,724,375 bytes. The runtime streams independent 256-frame IMA-ADPCM blocks with only 4 KiB decoded music buffers and no extra run-time dependency, keeping the game's audio and download footprint small.
 
 Combat music begins on real contact/aggro, crossfades over approximately 1.8 seconds, and holds for eight seconds after the last hostile contact before fading back over approximately 3.8 seconds. Exploration resumes its prior position. Docking and warp override the hold; the existing mute and music toggle remain available.

@@ -1,4 +1,4 @@
-import init from "./warpbound.js";
+import init, { install_music } from "./warpbound.js";
 
 const english = document.documentElement.lang !== "tr";
 const forceWebGl = new URLSearchParams(location.search).get("renderer") === "webgl";
@@ -119,6 +119,27 @@ function canUseWebGl2() {
   }
 }
 
+// Music is optional and fetched after WASM initialization without delaying
+// the first rendered frame. The same files are embedded in native installers.
+async function loadMusic() {
+  try {
+    root.setAttribute?.("data-warpbound-music", "loading");
+    const tracks = await Promise.all(["exploration", "combat"].map(async (name) => {
+      const url = new URL(`./assets/music/${name}.wbs`, import.meta.url);
+      const res = await fetch(url, { cache: "no-cache" });
+      if (!res.ok) throw new Error(`Music ${name}: HTTP ${res.status}`);
+      const data = new Uint8Array(await res.arrayBuffer());
+      if (data.length > 3000000) throw new Error(`Music ${name}: invalid size`);
+      return data;
+    }));
+    if (!install_music(...tracks)) throw new Error("Invalid music assets");
+    root.setAttribute?.("data-warpbound-music", "ready");
+  } catch (error) {
+    root.setAttribute?.("data-warpbound-music", "unavailable");
+    console.info(`[Warpbound] optional music unavailable: ${error?.message || error}`);
+  }
+}
+
 (async () => {
   startupStage("graphics-preflight");
   const hasWebGpu = !forceWebGl && await canUseWebGpu();
@@ -144,6 +165,7 @@ function canUseWebGl2() {
     const binary = new Request(new URL("./warpbound_bg.wasm", import.meta.url), { cache: "no-cache" });
     await init({ module_or_path: binary });
     if (canvas) canvas.focus({ preventScroll: true });
+    void loadMusic();
     // Rust removes #loading only after presenting the first frame.
   } catch (error) {
     reportFailure(error);

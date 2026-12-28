@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 
 const boot = readFileSync(new URL("../web/boot.js", import.meta.url), "utf8")
-  .replace(/^import init [^\n]+/, "")
+  .replace(/^import init\b[^\n]+/, "")
   .replaceAll("import.meta.url", '"https://warpbound.online/boot.js"');
 
 class Element extends EventTarget {
@@ -37,13 +37,15 @@ class Element extends EventTarget {
 
 async function runBoot({
   url = "https://warpbound.online/",
-  lang = "en", gpu, webgl = false, initError,
+  lang = "en", gpu, webgl = false, initError, musicError,
 } = {}) {
   let gpuRequests = 0;
   let webglRequests = 0;
   let probeReleased = 0;
   let initCalls = 0;
   let focusCalls = 0;
+  let musicInstalls = 0;
+  const musicUrls = [];
   let loading = new Element("main");
   const root = new Element("html");
   const canvas = new Element("canvas");
@@ -96,6 +98,12 @@ async function runBoot({
     },
     console: { info(...values) { logs.push(values); }, error(...values) { logs.push(values); } },
     URL, URLSearchParams, Request,
+    fetch: async (url, opts) => {
+      assert.equal(opts.cache, "no-cache");
+      musicUrls.push(String(url));
+      return { ok: !musicError, status: musicError ? 404 : 200, arrayBuffer: async () => new ArrayBuffer(16) };
+    },
+    install_music: (...tracks) => { musicInstalls++; assert.equal(tracks.length, 2); return true; },
     init: async ({ module_or_path }) => {
       initCalls++;
       assert.equal(module_or_path.url, "https://warpbound.online/warpbound_bg.wasm");
@@ -104,11 +112,13 @@ async function runBoot({
     },
   };
   await runInNewContext(boot, context);
+  // The optional music load is independent of game startup.
+  await new Promise(resolve => setImmediate(resolve));
   return {
     root, status, handlers, logs, loading,
     renderer: root.getAttribute("data-warpbound-renderer"),
     stage: root.getAttribute("data-warpbound-stage"),
-    gpuRequests, webglRequests, probeReleased, initCalls, focusCalls,
+    gpuRequests, webglRequests, probeReleased, initCalls, focusCalls, musicInstalls, musicUrls,
     retry: () => loading.querySelector("[data-warpbound-webgl-retry]"),
   };
 }
@@ -206,4 +216,19 @@ test("when the wgpu auto detector selects GL itself, reported backend suppresses
   result.handlers.get("error")({ message: "Uncaught RuntimeError: unreachable" });
   assert.match(result.status.textContent, /graphics-pipelines, webgl/);
   assert.equal(result.retry(), null);
+});
+
+test("music downloads from the module root without blocking startup; unavailable music is nonfatal", async () => {
+  const ok = await runBoot({ url: "https://warpbound.online/tr/", webgl: true });
+  assert.equal(ok.initCalls, 1);
+  assert.equal(ok.focusCalls, 1);
+  assert.equal(ok.musicInstalls, 1);
+  assert.deepEqual(ok.musicUrls, ["https://warpbound.online/assets/music/exploration.wbs", "https://warpbound.online/assets/music/combat.wbs"]);
+  assert.equal(ok.root.getAttribute("data-warpbound-music"), "ready");
+  const unavailable = await runBoot({ webgl: true, musicError: true });
+  assert.equal(unavailable.initCalls, 1);
+  assert.equal(unavailable.focusCalls, 1);
+  assert.equal(unavailable.musicInstalls, 0);
+  assert.equal(unavailable.root.getAttribute("data-warpbound-music"), "unavailable");
+  assert.equal(unavailable.status.textContent, "Loading...");
 });

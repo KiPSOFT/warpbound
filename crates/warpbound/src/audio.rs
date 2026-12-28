@@ -47,6 +47,8 @@ impl Audio {
             .build_output_stream(
                 cfg,
                 move |buffer: &mut [T], _| {
+                    #[cfg(target_arch = "wasm32")]
+                    synth.score.refresh_assets();
                     let word = controls.load(Ordering::Relaxed);
                     synth.trigger(events.load(Ordering::Relaxed), word != 0);
                     for frame in buffer.chunks_exact_mut(channels) {

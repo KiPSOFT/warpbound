@@ -42,6 +42,9 @@ jobs:
           cargo build --locked --release -p warpbound --target wasm32-unknown-unknown
           cargo install --locked wasm-bindgen-cli --version 0.2.130
           wasm-bindgen --target web --out-dir web target/wasm32-unknown-unknown/release/warpbound.wasm
+          # Fail before the deployment request if an asset exceeds 25 MiB.
+          test -z "$(find web -type f -size +26214400c -print)" || { find web -type f -size +26214400c -print; exit 1; }
+          grep -q 'export function install_music' web/warpbound.js
           npm install --prefix "$RUNNER_TEMP/cli" wrangler@4.173.1
       - name: Deploy Worker and static assets
         env:

@@ -50,7 +50,7 @@ test("all language URLs return statically localized content with reciprocal sear
 
 test("cockpit initialization uses the page language without resetting a saved root preference", async () => {
   // Exercise the production boot module before the WASM adapter selection.
-  const boot = resource("boot.js").replace(/^import init [^\n]+/, "").replaceAll("import.meta.url", '"https://warpbound.online/boot.js"');
+  const boot = resource("boot.js").replace(/^import init\b[^\n]+/, "").replaceAll("import.meta.url", '"https://warpbound.online/boot.js"');
   for (const [lang, search, stored, expected] of [
     ["en", "", null, "en"],
     ["en", "?project=one", "tr", "tr"],
