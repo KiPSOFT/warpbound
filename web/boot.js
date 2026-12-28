@@ -1,6 +1,14 @@
 import init from "./warpbound.js";
 
 const english = document.documentElement.lang !== "tr";
+const forceWebGl = new URLSearchParams(location.search).get("renderer") === "webgl";
+let renderer = forceWebGl ? "webgl" : "auto";
+let webGlAvailable = false;
+const root = document.documentElement;
+function startupStage(stage) {
+  root.setAttribute?.("data-warpbound-stage", stage);
+  console.info(`[Warpbound] startup: ${stage}`);
+}
 try {
   const languageKey = "warpbound_lang";
   if (!english) localStorage.setItem(languageKey, "tr");
@@ -20,21 +28,52 @@ function showStatus(message, showLinks = false) {
   }
   const messageNode = status.querySelector?.('[role="status"]') || status;
   messageNode.textContent = String(message);
-  if (showLinks && !status.querySelector?.('a[href*="/releases"]')) {
-    const links = document.createElement("div");
-    links.style.marginTop = "10px";
-    const gh = document.createElement("a");
-    gh.href = "https://github.com/KiPSOFT/warpbound/releases";
-    gh.target = "_blank";
-    gh.rel = "noopener";
-    gh.textContent = english ? "Desktop downloads (macOS / Windows / Linux) ↗" : "Masaüstü sürümleri (macOS / Windows / Linux) ↗";
-    links.append(gh);
-    status.append(links);
+  if (showLinks) {
+    const missingDesktop = !status.querySelector?.('a[href*="/releases"]');
+    const alreadyWebGl = root.getAttribute?.("data-warpbound-backend") === "webgl";
+    const canRetryWebGl = webGlAvailable && renderer !== "webgl" && !alreadyWebGl
+      && !status.querySelector?.("[data-warpbound-webgl-retry]");
+    if (missingDesktop || canRetryWebGl) {
+      const links = document.createElement("div");
+      links.style.marginTop = "10px";
+      if (canRetryWebGl) {
+        // A fresh canvas is needed to change context type. Offer an explicit
+        // retry instead of a reload loop; preserve language, route and params.
+        const retry = document.createElement("a");
+        const url = new URL(location.href);
+        url.searchParams.set("renderer", "webgl");
+        retry.href = url.href;
+        retry.setAttribute("data-warpbound-webgl-retry", "");
+        retry.textContent = english ? "Try WebGL2 instead" : "Bunun yerine WebGL2 ile dene";
+        retry.style.marginInlineEnd = "1em";
+        links.append(retry);
+      }
+      if (missingDesktop) {
+        const gh = document.createElement("a");
+        gh.href = "https://github.com/KiPSOFT/warpbound/releases";
+        gh.target = "_blank";
+        gh.rel = "noopener";
+        gh.textContent = english ? "Desktop downloads (macOS / Windows / Linux) ↗" : "Masaüstü sürümleri (macOS / Windows / Linux) ↗";
+        links.append(gh);
+      }
+      status.append(links);
+    }
   }
 }
 
-window.addEventListener("error", (event) => showStatus(event.message || (english ? "Unexpected error" : "Beklenmeyen hata"), true));
-window.addEventListener("unhandledrejection", (event) => showStatus(event.reason || (english ? "Unexpected error" : "Beklenmeyen hata"), true));
+function reportFailure(error) {
+  const stage = root.getAttribute?.("data-warpbound-stage") || "startup";
+  const backend = root.getAttribute?.("data-warpbound-backend") || renderer;
+  const reason = error?.message || error || (english ? "Unexpected error" : "Beklenmeyen hata");
+  console.error(`[Warpbound] error at ${stage} (${backend}):`, error);
+  const prefix = stage === "ready"
+    ? (english ? "Warpbound stopped" : "Warpbound durdu")
+    : (english ? "Warpbound could not start" : "Warpbound başlatılamadı");
+  showStatus(`${prefix} (${stage}, ${backend}): ${reason}`, true);
+}
+
+window.addEventListener("error", (event) => reportFailure(event.error || event.message));
+window.addEventListener("unhandledrejection", (event) => reportFailure(event.reason));
 
 function notifyLeave() {
   try {
@@ -59,24 +98,54 @@ window.addEventListener("beforeunload", notifyLeave);
 const canvas = document.getElementById("game");
 canvas?.addEventListener("contextmenu", (event) => event.preventDefault());
 
+async function canUseWebGpu() {
+  try {
+    // The property alone is not sufficient on Chromium/Linux.
+    return Boolean(navigator.gpu && (await navigator.gpu.requestAdapter()));
+  } catch {
+    return false;
+  }
+}
+
+function canUseWebGl2() {
+  try {
+    const gl = document.createElement("canvas").getContext("webgl2");
+    if (!gl) return false;
+    // Do not keep a temporary probe context alive through game startup.
+    try { gl.getExtension?.("WEBGL_lose_context")?.loseContext(); } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 (async () => {
-  const hasWebGpu = Boolean(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
-  const hasWebGl2 = (() => {
-    try {
-      const c = document.createElement("canvas");
-      return Boolean(c.getContext("webgl2"));
-    } catch {
-      return false;
-    }
-  })();
-  if (!hasWebGpu && !hasWebGl2) {
-    showStatus(english
-      ? "WebGPU and WebGL2 are unavailable. Update your browser or download the desktop game."
-      : "WebGPU veya WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.", true);
+  startupStage("graphics-preflight");
+  const hasWebGpu = !forceWebGl && await canUseWebGpu();
+  webGlAvailable = canUseWebGl2();
+  if (!hasWebGpu && !webGlAvailable) {
+    const message = forceWebGl
+      ? (english ? "WebGL2 is unavailable. Update your browser or download the desktop game."
+        : "WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.")
+      : (english ? "WebGPU and WebGL2 are unavailable. Update your browser or download the desktop game."
+        : "WebGPU ve WebGL2 kullanılamıyor. Güncel bir tarayıcı kullanın veya masaüstü uygulamasını indirin.");
+    startupStage("graphics-unavailable");
+    showStatus(message, true);
     return;
   }
-  // Revalidate the stable binary URL when a new game session starts.
-  const binary = new Request(new URL("./warpbound_bg.wasm", import.meta.url), { cache: "no-cache" });
-  await init({ module_or_path: binary });
-  if (canvas) canvas.focus({ preventScroll: true });
+  renderer = hasWebGpu ? "auto" : "webgl";
+  // Rust must select GL before creating the game canvas surface if the
+  // adapter request failed, even if navigator.gpu itself is present.
+  root.setAttribute?.("data-warpbound-renderer", renderer);
+  console.info(`[Warpbound] preflight: WebGPU=${hasWebGpu}, WebGL2=${webGlAvailable}, requested=${renderer}`);
+  startupStage("wasm-init");
+  try {
+    // Revalidate the stable binary URL when a new game session starts.
+    const binary = new Request(new URL("./warpbound_bg.wasm", import.meta.url), { cache: "no-cache" });
+    await init({ module_or_path: binary });
+    if (canvas) canvas.focus({ preventScroll: true });
+    // Rust removes #loading only after presenting the first frame.
+  } catch (error) {
+    reportFailure(error);
+  }
 })();

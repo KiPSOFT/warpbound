@@ -35,13 +35,121 @@ struct Renderer {
     hud: wgpu::RenderPipeline,
     vertices: wgpu::Buffer,
     data: Vec<u8>,
+    #[cfg(target_arch = "wasm32")]
+    first_frame_presented: bool,
+}
+
+// Expose startup progress in the browser console and DOM for support reports.
+#[cfg(target_arch = "wasm32")]
+fn web_startup_attribute(name: &str, value: &str) {
+    if let Some(root) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute(name, value);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_startup_stage(stage: &str) {
+    web_startup_attribute("data-warpbound-stage", stage);
+    web_sys::console::info_1(&format!("[Warpbound] startup: {stage}").into());
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn web_graphics_instance() -> wgpu::Instance {
+    let webgl_selected = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+        .and_then(|root| root.get_attribute("data-warpbound-renderer"))
+        .as_deref()
+        == Some("webgl");
+    let webgl_requested = web_sys::window()
+        .and_then(|window| window.location().search().ok())
+        .and_then(|search| web_sys::UrlSearchParams::new_with_str(&search).ok())
+        .and_then(|params| params.get("renderer"))
+        .as_deref()
+        == Some("webgl");
+    let mut descriptor = wgpu::InstanceDescriptor::default();
+    if webgl_selected || webgl_requested {
+        // A canvas cannot change context type after it has been initialized.
+        // Select GL before creating its surface, including when explicitly
+        // requested by ?renderer=webgl.
+        descriptor.backends = wgpu::Backends::GL;
+        wgpu::Instance::new(&descriptor)
+    } else {
+        // Some browsers (notably Chromium on Linux) expose navigator.gpu
+        // even when requestAdapter() returns null. Instance::default()
+        // checks only the property; wgpu's async helper checks an adapter.
+        wgpu::util::new_instance_with_webgpu_detection(&descriptor).await
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn web_required_limits(adapter_limits: wgpu::Limits, backend: wgpu::Backend) -> wgpu::Limits {
+    let mut limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter_limits);
+    if backend == wgpu::Backend::Gl {
+        // Stars, world, reticle and cockpit each render to a single color
+        // attachment. Chromium's ANGLE/SwiftShader WebGL2 can advertise fewer
+        // attachments than wgpu's downlevel default of eight (observed: six).
+        // Asking for extra unused attachments rejects an otherwise usable GPU.
+        limits.max_color_attachments = 1;
+        // Allow the most expensive single color format; the surface's
+        // concrete format is chosen after device creation.
+        limits.max_color_attachment_bytes_per_sample = wgpu::TextureFormat::MAX_TARGET_PIXEL_BYTE_COST;
+    }
+    limits
+}
+
+#[cfg(test)]
+mod web_renderer_limit_tests {
+    use super::*;
+
+    #[test]
+    fn web_renderer_limits_accept_linux_gl_with_six_color_attachments() {
+        let mut adapter = wgpu::Limits::downlevel_webgl2_defaults();
+        adapter.max_color_attachments = 6;
+        adapter.max_color_attachment_bytes_per_sample = 6 * wgpu::TextureFormat::MAX_TARGET_PIXEL_BYTE_COST;
+        assert!(!wgpu::Limits::downlevel_webgl2_defaults().check_limits(&adapter));
+        let required = web_required_limits(adapter.clone(), wgpu::Backend::Gl);
+        assert_eq!(required.max_color_attachments, 1);
+        assert_eq!(required.max_color_attachment_bytes_per_sample, wgpu::TextureFormat::MAX_TARGET_PIXEL_BYTE_COST);
+        assert!(required.check_limits(&adapter));
+        // The same request shape works on a GL adapter with one attachment.
+        adapter.max_color_attachments = 1;
+        adapter.max_color_attachment_bytes_per_sample = wgpu::TextureFormat::MAX_TARGET_PIXEL_BYTE_COST;
+        assert!(required.check_limits(&adapter));
+    }
+
+    #[test]
+    fn web_renderer_limits_keep_non_gl_requirements_and_other_gl_limits() {
+        let adapter = wgpu::Limits::default();
+        let previously_required = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.clone());
+        assert_eq!(web_required_limits(adapter.clone(), wgpu::Backend::BrowserWebGpu), previously_required);
+        let mut gl = web_required_limits(adapter, wgpu::Backend::Gl);
+        gl.max_color_attachments = previously_required.max_color_attachments;
+        gl.max_color_attachment_bytes_per_sample = previously_required.max_color_attachment_bytes_per_sample;
+        assert_eq!(gl, previously_required);
+    }
 }
 
 const STRIDE: u64 = 20;
 impl Renderer {
     async fn new(window: Arc<Window>, count: usize) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
         let instance = wgpu::Instance::default();
-        let surface = instance.create_surface(window.clone()).unwrap();
+        #[cfg(target_arch = "wasm32")]
+        let instance = {
+            web_startup_stage("graphics-backend");
+            web_graphics_instance().await
+        };
+        #[cfg(target_arch = "wasm32")]
+        web_startup_stage("graphics-surface");
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("Failed to create graphics surface");
+        #[cfg(target_arch = "wasm32")]
+        web_startup_stage("graphics-adapter");
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 compatible_surface: Some(&surface),
@@ -51,11 +159,23 @@ impl Renderer {
             .expect("No compatible graphics adapter");
         let info = adapter.get_info();
         eprintln!("{} ({:?})", info.name, info.backend);
-        let limits = if cfg!(target_arch = "wasm32") {
-            wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
-        } else {
-            wgpu::Limits::default()
-        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let backend = if info.backend == wgpu::Backend::Gl {
+                "webgl"
+            } else {
+                info.backend.to_str()
+            };
+            web_startup_attribute("data-warpbound-backend", backend);
+            web_sys::console::info_1(
+                &format!("[Warpbound] graphics backend: {backend}; adapter: {}", info.name).into(),
+            );
+            web_startup_stage("graphics-device");
+        }
+        #[cfg(target_arch = "wasm32")]
+        let limits = web_required_limits(adapter.limits(), info.backend);
+        #[cfg(not(target_arch = "wasm32"))]
+        let limits = wgpu::Limits::default();
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
@@ -65,11 +185,13 @@ impl Renderer {
                 None,
             )
             .await
-            .unwrap();
+            .expect("Failed to create graphics device");
+        #[cfg(target_arch = "wasm32")]
+        web_startup_stage("graphics-configure");
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .unwrap();
+            .expect("No supported graphics surface configuration");
         let target = if info.backend == wgpu::Backend::Gl {
             config.format
         } else {
@@ -80,6 +202,8 @@ impl Renderer {
             srgb
         };
         surface.configure(&device, &config);
+        #[cfg(target_arch = "wasm32")]
+        web_startup_stage("graphics-pipelines");
         let shader = device.create_shader_module(wgpu::include_wgsl!("stars.wgsl"));
         window.set_cursor(winit::window::CursorIcon::Crosshair);
         let make_pipeline = |label, shader: &wgpu::ShaderModule, blend| {
@@ -129,6 +253,8 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        #[cfg(target_arch = "wasm32")]
+        web_startup_stage("cockpit-world");
         Self {
             cockpit: cockpit::Cockpit::new(&window, &device, target),
             world: world::World::new(&device, &queue, &config, target),
@@ -142,6 +268,8 @@ impl Renderer {
             hud,
             vertices,
             data: Vec::with_capacity(count * STRIDE as usize),
+            #[cfg(target_arch = "wasm32")]
+            first_frame_presented: false,
         }
     }
 
@@ -256,6 +384,17 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         frame.present();
+        #[cfg(target_arch = "wasm32")]
+        if !self.first_frame_presented {
+            self.first_frame_presented = true;
+            web_startup_stage("ready");
+            if let Some(loading) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.get_element_by_id("loading"))
+            {
+                loading.remove();
+            }
+        }
         Ok(())
     }
 }
@@ -314,6 +453,10 @@ impl ApplicationHandler for App {
                 self.sim.stars.len(),
             )));
             self.last = Instant::now();
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(renderer) = &self.renderer {
+            renderer.window.request_redraw();
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -702,6 +845,15 @@ impl ApplicationHandler for App {
     }
 }
 fn main() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // WASM traps otherwise surface as only "RuntimeError: unreachable".
+        // Keep the original panic (including the Rust location) in DevTools.
+        std::panic::set_hook(Box::new(|panic| {
+            web_sys::console::error_1(&format!("[Warpbound] Rust panic: {panic}").into());
+        }));
+        web_startup_stage("wasm-main");
+    }
     let mut app = App {
         audio: Default::default(),
         tts: Default::default(),
@@ -726,6 +878,7 @@ fn main() {
     wasm_bindgen_futures::spawn_local(async move {
         use wasm_bindgen::{closure::Closure, JsCast};
         use winit::platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys};
+        web_startup_stage("window");
         let win = web_sys::window().unwrap();
         let doc = win.document().unwrap();
         let canvas = doc.get_element_by_id("game").unwrap().dyn_into().unwrap();
@@ -743,9 +896,9 @@ fn main() {
             3000,
         );
         interval_cb.forget();
-        if let Some(el) = doc.get_element_by_id("loading") {
-            el.remove();
-        }
+        // Leave the loading overlay in place until Renderer::draw actually
+        // presents a frame. A configured surface alone is not a running game.
+        web_startup_stage("first-frame");
         event_loop.spawn_app(app);
     });
 }
