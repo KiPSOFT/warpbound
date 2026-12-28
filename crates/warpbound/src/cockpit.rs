@@ -1650,7 +1650,7 @@ impl Interface {
                                 ui.label(RichText::new(if self.touch_ui {
                                     tr(en,"Otopilot: Seyir menüsü", "Autopilot: Nav menu")
                                 } else {
-                                    tr(en,"M → Otopilot", "M → Autopilot")
+                                    tr(en,"M: Otopilot", "M: Autopilot")
                                 }).size(11.5).color(GOLD));
                             }
                         });

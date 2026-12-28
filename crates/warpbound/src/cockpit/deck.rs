@@ -78,7 +78,13 @@ fn nav_pointer(r: Rect, safe: Rect, local: Vec3) -> Option<(Pos2, Vec2, bool)> {
     if !safe.is_positive() || local.len_sq() < 0.01 { return None; }
     let projected = r.center() + vec2(local.x as f32, -local.y as f32)
         * (r.height() * 0.83 / local.z.max(1.) as f32);
-    if local.z > 2.5 && safe.contains(projected) {
+    // The arrow's inset is deliberately narrower than the real viewport so
+    // its label clears the panels. Do not mistake a clearly visible station
+    // near the right or left edge for an offscreen destination.
+    let viewport = Rect::from_min_max(
+        pos2(r.left() + 38., safe.top()),
+        pos2(r.right() - 38., (safe.bottom() + 20.).min(r.bottom() - 20.)));
+    if local.z > 2.5 && viewport.contains(projected) {
         return Some((projected, Vec2::ZERO, true));
     }
     // For a destination behind the ship turn horizontally toward the shorter
@@ -129,7 +135,10 @@ fn navigation_marker(p: &Painter, r: Rect, safe: Rect, local: Vec3,
     let size = vec2(galley.size().x.max(cap.size().x) + 12., galley.size().y + cap.size().y + 8.);
     let center = if on { at + vec2(0., 24. + size.y * 0.5) }
         else { at - dir * (18. + size.x * 0.5 * dir.x.abs() + size.y * 0.5 * dir.y.abs()) };
-    let label_area = safe.shrink(2.);
+    let label_area = if on {
+        Rect::from_min_max(pos2(r.left()+38., safe.top()),
+            pos2(r.right()-38., (safe.bottom()+20.).min(r.bottom()-20.)))
+    } else { safe.shrink(2.) };
     let half = size * 0.5;
     let fit = |value: f32, min: f32, max: f32, pad: f32| {
         if min + pad > max - pad { (min + max) * 0.5 } else { value.clamp(min + pad, max - pad) }
@@ -802,6 +811,13 @@ mod nav_tests {
             assert!(safe.is_positive());
             let (_,_,on)=nav_pointer(r,safe,Vec3::new(0.,0.,1000.)).unwrap();
             assert!(on);
+            if !compact {
+                // Visible near the side of the windscreen, outside the inset
+                // arrow corridor: keep the bracket on the actual object.
+                let x=(w*0.83-w*0.5) as f64/(h*0.83) as f64*1000.;
+                let (at,_,on)=nav_pointer(r,safe,Vec3::new(x,0.,1000.)).unwrap();
+                assert!(on && at.x > safe.right());
+            }
             for (local,sx,sy) in [
                 (Vec3::new(1000.,0.,100.),1.,0.),
                 (Vec3::new(-1000.,0.,100.),-1.,0.),
