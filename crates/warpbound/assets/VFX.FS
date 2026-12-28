@@ -126,6 +126,46 @@ void shade() {
     return;
   }
 
+  if (kind == 7) {
+    // Short, intense optical flash at the breakup origin. The hot white
+    // core falls off before the broad veil; no hard transparent disc.
+    float d=length(vUv);
+    if (d >= 1.0) discard;
+    float intensity=uObjY.x;
+    float edge=1.-smoothstep(.58,1.,d);
+    float core=exp(-d*d*38.)*2.4;
+    float halo=exp(-d*d*7.5)*.69;
+    float flare=exp(-abs(vUv.y)*56.)*exp(-abs(vUv.x)*7.)*.14;
+    vec3 warm=uTint*halo+vec3(1.,.97,.91)*(core+flare);
+    vec3 col=warm*intensity*edge;
+    if (dot(col,vec3(1.)) < .002) discard;
+    result=vec4(col,0.);
+    return;
+  }
+
+  if (kind == 6) {
+    // Chaotic incandescent gas and vapor, briefly visible in vacuum.
+    // Turbulent contours cool from white to amber (or blue ion wisps).
+    float age=uObjY.y;
+    float ang=uSpin*.37+age*.54;
+    vec2 ruv=mat2(cos(ang),-sin(ang),sin(ang),cos(ang))*vUv;
+    vec2 seed=vec2(uSpin*2.21,uSpin*1.43);
+    float n1=fbm(ruv*3.4+seed+vec2(age*.55,-age*.90));
+    float n2=fbm(ruv*7.7+vec2(n1*.82,-n1*.53)-seed+vec2(age*.35,age*.41));
+    float d=length(ruv*vec2(.83,1.17)+vec2((n1-.5)*.2,(n2-.5)*.23));
+    if (d >= 1.0) discard;
+    float irregular=exp(-d*d*4.8)*(1.-smoothstep(.48,.98,d));
+    float filament=smoothstep(.28,.70,n1*.64+n2*.36+(1.-d)*.22);
+    float holes=smoothstep(.30,.57,n2+(.90-d)*.29);
+    float hot=exp(-d*d*12.)*smoothstep(.38,.75,n1+(.90-d)*.22)*pow(1.-age,2.0);
+    vec3 outer=uTint*irregular*filament*holes*(.46+uObjY.z*.24);
+    vec3 inner=mix(uTint,vec3(1.,.97,.91),.72)*hot*irregular*1.55;
+    vec3 col=(outer+inner)*uObjY.x;
+    if (dot(col,vec3(1.)) < .002) discard;
+    result=vec4(col,0.);
+    return;
+  }
+
   if (kind == 5) {
     // Depth-tested world-space coronal plasma filament. The segment is
     // one piece of a curved magnetic loop; its phase continues across

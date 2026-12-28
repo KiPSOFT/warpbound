@@ -65,7 +65,7 @@ fn bezel(p: &Painter, r: Rect, k: f32) {
 // Navigation is intentionally separate from combat markers. A selected known
 // destination remains locatable outside the camera frustum without revealing
 // hidden combat targets or changing targeting/flight physics.
-fn nav_window(r: Rect, deck: f32, compact: bool) -> Rect {
+pub(super) fn nav_window(r: Rect, deck: f32, compact: bool) -> Rect {
     let side = if compact { (r.width() * 0.17).min(65.) }
         else { (r.width() * 0.215).min(275.) };
     let top = if compact { if r.height() < 465. { 78. } else { 190. } } else { 90. };
@@ -74,7 +74,7 @@ fn nav_window(r: Rect, deck: f32, compact: bool) -> Rect {
     Rect::from_min_max(r.min + vec2(side, top), r.max - vec2(side, bottom))
 }
 
-fn nav_pointer(r: Rect, safe: Rect, local: Vec3) -> Option<(Pos2, Vec2, bool)> {
+pub(super) fn nav_pointer(r: Rect, safe: Rect, local: Vec3) -> Option<(Pos2, Vec2, bool)> {
     if !safe.is_positive() || local.len_sq() < 0.01 { return None; }
     let projected = r.center() + vec2(local.x as f32, -local.y as f32)
         * (r.height() * 0.83 / local.z.max(1.) as f32);

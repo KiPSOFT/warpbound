@@ -291,6 +291,9 @@ impl Renderer {
             ..Default::default()
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        if self.cockpit.prepare_ship_loss(sim) {
+            self.world.orbit = None;
+        }
         self.world.bay_look = self.cockpit.bay_look();
         self.world.bay_camera = self.cockpit.bay_camera();
         self.world.bay_progress = self.cockpit.bay_progress();
@@ -642,6 +645,13 @@ impl ApplicationHandler for App {
                     self.audio.start();
                 }
                 if let PhysicalKey::Code(key) = event.physical_key {
+                    if r.cockpit.ship_loss_active() || self.sim.awaiting_online_rescue {
+                        self.keys.clear();
+                        self.touches.clear();
+                        self.steer_touch = None;
+                        self.mouse.reset();
+                        return;
+                    }
                     if r.cockpit.walk().is_some() {
                         if event.state.is_pressed() && !event.repeat && matches!(key, KeyB | Escape) {
                             r.cockpit.toggle_walk(&self.sim);
@@ -765,7 +775,16 @@ impl ApplicationHandler for App {
                     }
                 }
                 self.acc = 0.;
+                let lost = r.cockpit.prepare_ship_loss(&self.sim);
+                if lost {
+                    self.keys.clear();
+                    self.touches.clear();
+                    self.steer_touch = None;
+                    self.mouse.reset();
+                    r.world.orbit = None;
+                }
                 let muted = r.cockpit.muted() || !r.window.has_focus();
+                let tts_muted = muted || lost;
                 self.audio.update(
                     &self.sim,
                     muted,
@@ -773,16 +792,16 @@ impl ApplicationHandler for App {
                     r.cockpit.entry_phase(),
                 );
                 if let Some((tr_text, en_text)) = r.cockpit.take_tts_ping() {
-                    if !muted && r.cockpit.tts() {
+                    if !tts_muted && r.cockpit.tts() {
                         self.tts
                             .speak_now(tr_text, en_text, r.cockpit.en(), self.sim.time_sec);
                     }
                 }
                 self.tts
-                    .update(&self.sim, muted, r.cockpit.tts(), r.cockpit.en());
+                    .update(&self.sim, tts_muted, r.cockpit.tts(), r.cockpit.en());
                 r.cockpit
                     .record_local_hails(&self.sim.pilot.system_id, self.tts.drain_recorded_hails());
-                if muted || !r.cockpit.tts() {
+                if tts_muted || !r.cockpit.tts() {
                     r.cockpit.clear_incoming_voice();
                 } else if self.tts.active_comms(self.sim.time_sec).is_none() {
                     if let Some((role, speaker, tr_txt, en_txt)) = r.cockpit.take_incoming_voice() {

@@ -86,6 +86,56 @@ test("scheduler matures sites with nobody online, never starts one in Merkez, an
   assert.equal(system(view).bases.filter(b => b.state === "constructing").length, 0);
 });
 
+test("loss of a base blocks fresh construction for 12h, even with a stale model decision and a different anchor", async () => {
+  const { db, sql } = fixture();
+  await ensureKragorCampaign(db);
+  const old = START - 2 * 86400;
+  await seedBase(db, 1, { created:old, ready:old+86400, active:old+86400 });
+  await seedBase(db, 2, { created:old-86400, ready:old, active:old });
+  const options = await kragorConstructionOptions(db, START, cfg, BASE_WORLD);
+  assert.ok(options.some(o => o.system_id === "sinir"));
+  // Model options were calculated before a player destroyed a years-old site.
+  // The old creation timestamp and a free anchor are not sufficient.
+  sql.prepare("UPDATE kragor_bases SET destroyed_unix=?,hp=0 WHERE id=?").run(START,id(1));
+  for (const seconds of [0, 60*60, 12*60*60-1]) {
+    assert.deepEqual(await kragorConstructionOptions(db, START+seconds, cfg, BASE_WORLD), []);
+    assert.equal(await startChosenKragorConstruction(db, START+seconds, cfg, BASE_WORLD, "sinir", options), null);
+  }
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM kragor_bases").get().n,2);
+  const eligible = await kragorConstructionOptions(db, START+12*60*60, cfg, BASE_WORLD);
+  assert.ok(eligible.some(o=>o.system_id==="sinir"));
+  const started = await startChosenKragorConstruction(db, START+12*60*60, cfg, BASE_WORLD, "sinir", eligible);
+  assert.ok(started?.id && started.id !== id(1) && started.id !== id(2));
+  assert.equal(sql.prepare("SELECT destroyed_unix FROM kragor_bases WHERE id=?").get(id(1)).destroyed_unix, START);
+  assert.equal(sql.prepare("SELECT ready_unix FROM kragor_bases WHERE id=?").get(started.id).ready_unix, START+12*60*60+86400);
+});
+
+test("a cleared or liberated system gets a full day without new construction; current sites continue", async () => {
+  for (const scenario of ["cleared", "liberated_with_site"]) {
+    const { db, sql } = fixture();
+    await ensureKragorCampaign(db);
+    await seedBase(db, 1, { created:START-3*86400, ready:START-2*86400, active:START-2*86400 });
+    const stale = await kragorConstructionOptions(db, START, cfg, BASE_WORLD);
+    assert.ok(stale.some(o=>o.system_id==="sinir"));
+    sql.prepare("UPDATE kragor_bases SET destroyed_unix=?,hp=0 WHERE id=?").run(START,id(1));
+    if (scenario === "liberated_with_site") {
+      // Simulate a surviving construction site with no active bases. The
+      // liberation timestamp is independent of base/anchor IDs and persists.
+      await seedBase(db, 2, { created:START-2*86400, ready:START+2*3600 });
+      sql.prepare("INSERT INTO kragor_control VALUES ('sinir','federation',?)").run(START);
+      await resolveKragorDeadlines(db, START+2*3600, cfg);
+      assert.equal(sql.prepare("SELECT active_unix FROM kragor_bases WHERE id=?").get(id(2)).active_unix,START+2*3600);
+    }
+    for (const seconds of [12*60*60, 86400-1]) {
+      assert.deepEqual(await kragorConstructionOptions(db, START+seconds, cfg, BASE_WORLD), []);
+      assert.equal(await startChosenKragorConstruction(db, START+seconds, cfg, BASE_WORLD, "sinir", stale), null);
+    }
+    const eligible = await kragorConstructionOptions(db, START+86400, cfg, BASE_WORLD);
+    assert.ok(eligible.some(o=>o.system_id==="sinir"));
+    assert.ok(await startChosenKragorConstruction(db, START+86400, cfg, BASE_WORLD, "sinir", eligible));
+  }
+});
+
 test("shared strikes require per-pilot detection and enforce ownership hysteresis", async () => {
   const { db } = fixture();
   await ensureKragorCampaign(db);
@@ -277,6 +327,70 @@ test("public Pano and the authenticated action entry point agree without leaking
   assert.equal(lastHit.sync.global_notices.filter(n=>n.kind==="universea_news").length,1);
   const publicEntry = await (await worker.fetch(new Request("https://fixture.test/api/pano"), env, {})).json();
   assert.equal(publicEntry.announcements.filter(n=>n.kind==="universea_news").length,1);
+});
+
+test("real rescue and initial sync preserve personal surveys; remote coordinates stay private and return on arrival", async () => {
+  const { db, sql } = fixture();
+  await ensureKragorCampaign(db);
+  const now = Math.floor(Date.now() / 1000);
+  const tokenA = "a".repeat(64), tokenB = "b".repeat(64);
+  await seedPilot(db,"Ada",tokenA);
+  await seedPilot(db,"Bora",tokenB);
+  sql.prepare(`INSERT INTO dynamic_systems(id,name,map_x,map_y,parent_system_id,lane_id,distance_ly,bodies_json,stations_json)
+    VALUES ('test_remote','Test Remote',30,0,'sinir','sinir_test_remote',8,?,'[]')`)
+    .run(JSON.stringify([{id:"test_remote_body",name:"Test body",kind:"planet",pos:[0,0,-4000],radius:1300}]));
+  sql.prepare("UPDATE pilots SET system_id='test_remote',pos_x=1,pos_y=2,pos_z=3,docked_station_id=NULL,hull=100 WHERE pilot_name='Ada'").run();
+  sql.prepare("UPDATE pilots SET system_id='test_remote',pos_x=1,pos_y=2,pos_z=3 WHERE pilot_name='Bora'").run();
+  for (const n of [1,2]) {
+    sql.prepare(`INSERT INTO kragor_bases(id,system_id,anchor_id,x,y,z,hp,created_unix,ready_unix,active_unix)
+      VALUES (?,'test_remote','test_remote_body',1,2,3,1,?,?,?)`).run(id(n),now-86401,now-1,now-1);
+    sql.prepare("INSERT INTO kragor_base_damage(base_id,damage) VALUES (?,4)").run(id(n));
+  }
+  const env={DB:db};
+  const request = async (path,body) => {
+    const r=await worker.fetch(new Request(`https://fixture.test/api/${path}`, {method:"POST",body:JSON.stringify(body)}),env,{});
+    assert.equal(r.status,200);
+    return r.json();
+  };
+  const bases = payload => payload.kragor_campaign.systems.find(s=>s.system_id==="test_remote").bases;
+  const base=(payload,n)=>bases(payload).find(b=>b.id===id(n));
+  const scanned=await request("action",{cmd:"scan_kragor_base",base_id:id(1),token:tokenA});
+  assert.ok(base(scanned.sync,1).surveyed);
+  assert.deepEqual(base(scanned.sync,1).pos,[1,2,3]);
+  assert.equal(base(scanned.sync,2).surveyed,false);
+  assert.equal(base(scanned.sync,2).pos,undefined);
+  const other=await request("sync",{token:tokenB,initial:true});
+  assert.equal(base(other,1).surveyed,false);
+  assert.equal(base(other,1).pos,undefined);
+
+  // A station-less system really sends the destroyed ship to Merkez. The
+  // surviving base's survey is server data, not erased with ship state.
+  const rescued=await request("sync",{token:tokenA,pos:[1,2,3],hull:0});
+  assert.equal(rescued.pilot.system_id,"merkez");
+  assert.equal(rescued.pilot.docked_station_id,"merkez_limani");
+  assert.ok(base(rescued,1).surveyed);
+  assert.equal(base(rescued,1).pos,undefined);
+  assert.equal(base(rescued,1).hp,1);
+  assert.equal(base(rescued,2).surveyed,false);
+  assert.equal(sql.prepare("SELECT COUNT(*) AS n FROM kragor_surveys WHERE pilot_name='Ada'").get().n,1);
+  const reconnect=await request("sync",{token:tokenA,initial:true});
+  assert.ok(base(reconnect,1).surveyed);
+  assert.equal(base(reconnect,1).pos,undefined);
+
+  // Authoritative arrival state after an ordinary return route; no new scan.
+  sql.prepare("UPDATE pilots SET system_id='test_remote',pos_x=1,pos_y=2,pos_z=3,docked_station_id=NULL,autopilot_json=NULL WHERE pilot_name='Ada'").run();
+  const arrived=await request("sync",{token:tokenA,initial:true});
+  assert.deepEqual(base(arrived,1).pos,[1,2,3]);
+  assert.ok(base(arrived,1).surveyed);
+  const attack=await request("action",{cmd:"strike_kragor_base",base_id:id(1),token:tokenA});
+  assert.equal(base(attack.sync,1).state,"destroyed");
+  assert.equal(base(attack.sync,1).surveyed,false);
+  assert.equal(base(attack.sync,1).pos,undefined);
+  const pano=await (await worker.fetch(new Request("https://fixture.test/api/pano"),env,{})).json();
+  for (const b of bases(pano)) {
+    assert.equal(Object.hasOwn(b,"surveyed"),false);
+    assert.equal(Object.hasOwn(b,"pos"),false);
+  }
 });
 
 test("the real strategic director starts only the selected eligible system; invalid output or no model never falls back", async () => {

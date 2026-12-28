@@ -221,8 +221,15 @@ pub struct Simulation {
     shield_delay: f64,
     pub drops: Vec<combat::Drop>,
     pub online_cargo: bool,
+    // A transient, process-local destruction event. Not part of pilot saves or
+    // server snapshots: revisiting a dock must not replay the loss cinematic.
+    pub ship_loss_epoch: u64,
+    pub awaiting_online_rescue: bool,
+    loss_control_until: f64,
     pub pickups: Vec<(String, Vec3)>,
     pub combat_events: [u8; 3],
+    // Cosmetic deduplication only: a previously disabled convoy dispatch cannot replay a blast.
+    seen_disabled_convoys: std::collections::VecDeque<String>,
     pub celestial_event: Option<celestial::CelestialEvent>,
     // Projected cockpit bounds (x/z and y/z); None disables assisted shots.
     aim_assist_view: Option<[f64; 4]>,
@@ -259,8 +266,12 @@ impl Simulation {
             shield_delay: 0.,
             drops: Vec::new(),
             online_cargo: false,
+            ship_loss_epoch: 0,
+            awaiting_online_rescue: false,
+            loss_control_until: 0.,
             pickups: Vec::new(),
             combat_events: [0; 3],
+            seen_disabled_convoys: std::collections::VecDeque::new(),
             celestial_event: None,
             aim_assist_view: Some([-1., 1., -1., 1.]),
             fleets: BTreeMap::new(),
@@ -353,6 +364,15 @@ impl Simulation {
         }
         self.pilot.hazard_warning = None;
 
+        // Hold a destroyed online ship at zero hull until the Worker resolves
+        // its rescue. A short local safety window also prevents a held key from
+        // undocking a guest immediately after the loss.
+        if self.awaiting_online_rescue || self.time_sec < self.loss_control_until {
+            self.pilot.vel = Vec3::ZERO;
+            self.input = FlightInput::default();
+            return;
+        }
+
         // If player presses manual flight controls while docked, automatically undock!
         if self.pilot.docked_station_id.is_some() {
             if self.input.thrust_fwd.abs() > 0.15 || self.input.strafe_right.abs() > 0.15 {
@@ -384,8 +404,11 @@ impl Simulation {
                 self.input,
                 dt,
             );
+            let before_loss = self.ship_loss_epoch;
             self.resolve_world_collisions();
+            if self.ship_loss_epoch != before_loss { return; }
             self.step_environmental_hazards(dt);
+            if self.ship_loss_epoch != before_loss { return; }
             if self.pilot.mining_active {
                 self.step_mining(dt);
             }
@@ -750,7 +773,9 @@ impl Simulation {
         }
 
         for (dmg, reason) in incoming_hits {
+            let before_loss = self.ship_loss_epoch;
             self.apply_hull_damage(dmg, reason);
+            if self.ship_loss_epoch != before_loss { return; }
         }
 
         // Auto-target lock onto nearest alive Kragor raider in lock range with clear line of sight
@@ -785,6 +810,9 @@ impl Simulation {
     }
 
     pub fn fire_weapon(&mut self) -> Result<String, String> {
+        if self.awaiting_online_rescue || self.time_sec < self.loss_control_until {
+            return Err("Acil kurtarma sürüyor.".into());
+        }
         if self.pilot.docked_station_id.is_some() {
             return Err("İstasyondayken silahlar kilitlidir.".into());
         }
@@ -909,7 +937,8 @@ impl Simulation {
     }
 
     fn apply_hull_damage(&mut self, amount: f64, reason: String) {
-        if amount <= 0.05 {
+        if amount <= 0.05 || self.awaiting_online_rescue || self.time_sec < self.loss_control_until
+            || self.pilot.docked_station_id.is_some() {
             return;
         }
         self.pilot.hull = (self.pilot.hull - amount).max(0.0);
@@ -918,6 +947,18 @@ impl Simulation {
             self.pilot.last_notice = reason;
         }
         if self.pilot.hull <= 0.05 {
+            self.ship_loss_epoch = self.ship_loss_epoch.wrapping_add(1);
+            self.combat_events[2] = self.combat_events[2].wrapping_add(1);
+            self.loss_control_until = self.time_sec + 3.2;
+            self.clear_loss_flight_state();
+            if self.online_cargo {
+                // Do not invent a local destination, hull repair or credit
+                // debit for an authenticated pilot. Send zero hull and let
+                // the authoritative Worker choose the rescue station.
+                self.awaiting_online_rescue = true;
+                self.pilot.hull = 0.0;
+                return;
+            }
             // Emergency rescue tow to nearest station in system (or Merkez Limanı) — never soft-locks the pilot
             let rescue_st = self
                 .universe
@@ -942,6 +983,32 @@ impl Simulation {
                 "🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi {} istasyonuna çekti (-{} GPL).",
                 rescue_st.2, fee
             );
+        }
+    }
+
+    fn clear_loss_flight_state(&mut self) {
+        self.input = FlightInput::default();
+        self.pilot.vel = Vec3::ZERO;
+        self.pilot.autopilot = None;
+        self.pilot.mining_active = false;
+        self.pilot.scan_active = false;
+        self.pilot.scan_target_id = None;
+        self.pilot.scan_progress = 0.0;
+        self.pilot.locked_raider_id = None;
+        self.pilot.warp_intensity = 0.0;
+        self.pilot.hazard_warning = None;
+        self.pilot.player_beam_timer = 0.0;
+        self.pilot.player_beam_target = None;
+    }
+
+    // Must only be called when a matching authoritative rescue receipt was
+    // returned. A stale pre-loss sync must never release the flight freeze.
+    pub fn complete_online_rescue(&mut self) {
+        if self.awaiting_online_rescue {
+            self.awaiting_online_rescue = false;
+            self.loss_control_until = self.time_sec + 0.9;
+            self.clear_loss_flight_state();
+            self.pilot.damage_flash = 0.0;
         }
     }
 
@@ -1013,7 +1080,7 @@ impl Simulation {
 
         // Solid asteroid collision with impact damage + deflector bounce
         for ast in &sys.asteroids {
-            if ast.ore_remaining <= 0.1 {
+            if ast.max_ore > 0. && ast.ore_remaining <= 0.1 {
                 continue;
             }
             let min_dist = ast.radius + ship_radius;
@@ -1093,7 +1160,9 @@ impl Simulation {
         }
         if let Some((dmg, reason)) = pending_dmg {
             self.pilot.collision_cd = 1.25;
+            let before_loss = self.ship_loss_epoch;
             self.apply_hull_damage(dmg, reason);
+            if self.ship_loss_epoch != before_loss { return; }
         }
 
         // Solid collision with other human player ships in the same system
@@ -1852,7 +1921,7 @@ impl Simulation {
     }
 
     pub fn apply_server_sync(&mut self, data: &json::Json) {
-        if let Some(event) = data.get("active_event") {
+        if let Some(event) = data.get("sky_observation").or_else(|| data.get("active_event")) {
             self.celestial_event = data.get("server_unix").and_then(|v| v.as_f64())
                 .and_then(|now| celestial::CelestialEvent::parse(event, now, self.time_sec));
         }
@@ -1861,7 +1930,10 @@ impl Simulation {
         let base_groups = data.get("kragor_campaign").and_then(|v| v.get("systems")).and_then(|v| v.as_arr());
         if let Some(groups) = base_groups {
             self.kragor_bases.clear();
-            for group in groups.iter().take(8) {
+            // Universea's galaxy can contain more than eight active systems.
+            // The server sends coordinates only for surveyed local bases, so
+            // a fixed prefix would silently drop valid discoveries.
+            for group in groups {
                 let Some(system_id) = group.get("system_id").and_then(|v| v.as_str()) else { continue };
                 if system_id == "merkez" { continue; }
                 let Some(bases) = group.get("bases").and_then(|v| v.as_arr()) else { continue };
@@ -2349,7 +2421,34 @@ impl Simulation {
                 for (i, c) in nc_arr.iter().enumerate() {
                     let cid = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     let sid = c.get("system_id").and_then(|v| v.as_str()).unwrap_or("");
-                    if cid.is_empty() || sid.is_empty() || c.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+                    if cid.is_empty() || sid.is_empty() {
+                        continue;
+                    }
+                    if c.get("disabled").and_then(|v| v.as_bool()) == Some(true) {
+                        // Only use the authoritative disabled flag (a surrender
+                        // sets raided, not disabled). A newly observed defeat
+                        // of a convoy that was actually present in our own
+                        // system gets a cosmetic blast at its last drawn pose.
+                        // Never infer a blast from an expired/missing convoy.
+                        if let Some(key) = c.get("raid_key").and_then(|v| v.as_str())
+                            .filter(|k| !k.is_empty() && k.len() <= 116)
+                        {
+                            if !self.seen_disabled_convoys.iter().any(|k| k == key) {
+                                if self.seen_disabled_convoys.len() >= 128 {
+                                    self.seen_disabled_convoys.pop_front();
+                                }
+                                self.seen_disabled_convoys.push_back(key.to_owned());
+                                if sid == self.pilot.system_id && self.pilot.docked_station_id.is_none() {
+                                    if let Some((pos, _, _, _)) = prev_npcs.get(cid) {
+                                        if pos.dist(self.pilot.pos) <= 15000. {
+                                            self.pilot.explosion_pos = Some(*pos);
+                                            self.pilot.explosion_timer = 0.85;
+                                            self.combat_events[2] = self.combat_events[2].wrapping_add(1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         continue;
                     }
                     let Some(sys) = self.universe.system(sid) else {
@@ -3794,6 +3893,52 @@ fn segment_blocked(sys: &universe::StarSystem, a: Vec3, b: Vec3) -> Option<Strin
 mod tests {
     use super::*;
 
+    #[test]
+    fn ship_loss_is_one_shot_and_guest_gets_existing_tow_penalty() {
+        let mut sim = Simulation::new();
+        let cargo = sim.pilot.cargo.clone();
+        sim.pilot.hull = 2.;
+        sim.apply_hull_damage(12., "lethal".into());
+        assert_eq!(sim.ship_loss_epoch, 1);
+        assert_eq!(sim.pilot.docked_station_id.as_deref(), Some("merkez_limani"));
+        assert_eq!(sim.pilot.credits, 950);
+        assert_eq!(sim.pilot.hull, (sim.pilot.ship.max_hull()*0.35).round().max(25.));
+        assert_eq!(sim.pilot.cargo, cargo);
+        sim.set_input(1.,0.,0.,0.,0.);
+        sim.step(0.05);
+        assert!(sim.pilot.docked_station_id.is_some(), "held thrust cannot bypass the loss screen");
+        sim.apply_hull_damage(999., "second hit in same frame".into());
+        assert_eq!(sim.ship_loss_epoch, 1);
+        assert_eq!(sim.pilot.credits, 950);
+    }
+
+    #[test]
+    fn authenticated_ship_stays_dead_until_authoritative_rescue() {
+        let mut sim = Simulation::new();
+        sim.online_cargo = true;
+        sim.pilot.hull = 3.;
+        let pos = sim.pilot.pos;
+        sim.apply_hull_damage(10., "lethal".into());
+        assert_eq!(sim.ship_loss_epoch, 1);
+        assert!(sim.awaiting_online_rescue);
+        assert_eq!(sim.pilot.hull, 0.);
+        assert_eq!(sim.pilot.credits, 1200);
+        assert!(sim.pilot.docked_station_id.is_none());
+        sim.set_input(1.,1.,1.,1.,1.);
+        for _ in 0..15 { sim.step(0.25); }
+        assert_eq!(sim.pilot.pos, pos);
+        assert_eq!(sim.pilot.hull, 0.);
+        assert_eq!(sim.ship_loss_epoch, 1);
+        sim.handle_command_json(r#"{"cmd":"sync_from_server","force_pose":true,"pilot":{"system_id":"merkez","pos":[0,0,2200],"credits":950,"hull":35,"docked_station_id":"merkez_limani","autopilot":null}}"#);
+        sim.complete_online_rescue();
+        assert!(!sim.awaiting_online_rescue);
+        assert_eq!(sim.pilot.docked_station_id.as_deref(),Some("merkez_limani"));
+        assert_eq!(sim.pilot.credits,950);
+        assert_eq!(sim.pilot.hull,35.);
+        assert_eq!(sim.ship_loss_epoch,1);
+    }
+
+
     fn flight_sync(id: &str, system: &str, stage: &str, now: f64, pose: Vec3, force: bool, approach: bool) -> String {
         let points = if approach { "[[0,0,0],[0,0,6000],[6000,0,6000]]" } else { "[]" };
         let warp = id == "warp";
@@ -3859,6 +4004,18 @@ mod tests {
         assert!(sim.universe.systems.iter().all(|s| !s.stations.iter().any(|st| st.pos == Vec3::new(10., 15., 1200.))));
         sim.handle_command_json(r#"{"cmd":"sync_from_server","kragor_campaign":{"systems":[]}}"#);
         assert!(sim.kragor_bases.is_empty());
+    }
+
+    #[test]
+    fn surveyed_base_after_eight_campaign_systems_is_not_dropped() {
+        let mut sim = Simulation::new();
+        let mut groups = (0..10).map(|i| format!(r#"{{"system_id":"remote_{i}","bases":[{{"id":"unscanned_{i}","state":"active"}}]}}"#)).collect::<Vec<_>>();
+        groups.push(r#"{"system_id":"sinir","bases":[{"id":"known","state":"active","surveyed":true,"pos":[1,2,3]}]}"#.into());
+        let payload = format!(r#"{{"cmd":"sync_from_server","kragor_campaign":{{"systems":[{}]}}}}"#, groups.join(","));
+        sim.handle_command_json(&payload);
+        assert_eq!(sim.kragor_bases.len(), 1);
+        assert_eq!(sim.kragor_bases[0].id, "known");
+        assert_eq!(sim.kragor_bases[0].pos, Vec3::new(1.,2.,3.));
     }
 
     #[test]
@@ -4032,6 +4189,48 @@ mod tests {
         // a locally invented position eligible for a raid.
         sim.apply_server_sync(&parse_json(&payload.replace("5200","2500")).unwrap());
         assert!(sim.economy.npcs.iter().all(|n| n.id != "uni_npc_fixture"));
+    }
+
+    #[test]
+    fn confirmed_convoy_disabling_emits_only_one_cosmetic_blast() {
+        let mut sim = Simulation::new();
+        let alive = r#"{"dynamic_systems":[{"id":"fx_fixture","bodies":[]}],
+          "dynamic_stations":[{"id":"fx_station","system_id":"fx_fixture","pos":[-4000,0,0]}],
+          "npc_convoys":[{"id":"uni_npc_fx","system_id":"fx_fixture","raid_key":"fixture:1",
+          "orbit":{"center":[0,0,0],"radius":5200,"phase":0,"angular_speed":0.03}}]}"#;
+        let disabled = alive.replace(r#""raid_key":"fixture:1","#,
+            r#""raid_key":"fixture:1","raided":true,"disabled":true,"#);
+        let surrendered = alive.replace(r#""raid_key":"fixture:1","#,
+            r#""raid_key":"fixture:1","raided":true,"disabled":false,"#);
+        sim.apply_server_sync(&parse_json(alive).unwrap());
+        sim.pilot.system_id = "fx_fixture".into();
+        sim.pilot.pos = Vec3::new(4800.,0.,0.);
+        sim.pilot.docked_station_id = None;
+        let credits = sim.pilot.credits;
+        let cargo = sim.pilot.cargo.clone();
+        let events = sim.combat_events;
+        sim.apply_server_sync(&parse_json(&surrendered).unwrap());
+        let position = sim.economy.npcs.iter().find(|n| n.id=="uni_npc_fx").unwrap().pos;
+        assert!(sim.pilot.explosion_pos.is_none(), "surrender does not destroy a convoy");
+        sim.apply_server_sync(&parse_json(&disabled).unwrap());
+        assert_eq!(sim.pilot.explosion_pos, Some(position));
+        assert_eq!(sim.pilot.explosion_timer, 0.85);
+        assert!(sim.economy.npcs.iter().all(|n| n.id!="uni_npc_fx"));
+        assert_eq!(sim.pilot.credits,credits);
+        assert_eq!(sim.pilot.cargo,cargo);
+        assert_eq!(sim.combat_events,[events[0],events[1],events[2].wrapping_add(1)]);
+        // Repeated sync, plus an out-of-order older visible snapshot, cannot
+        // replay one dispatch's blast. A new dispatch has its own key.
+        sim.pilot.explosion_pos = None;
+        sim.pilot.explosion_timer = 0.;
+        for payload in [disabled.as_str(), alive, disabled.as_str()] {
+            sim.apply_server_sync(&parse_json(payload).unwrap());
+            assert!(sim.pilot.explosion_pos.is_none());
+            assert_eq!(sim.combat_events[2],events[2].wrapping_add(1));
+        }
+        sim.apply_server_sync(&parse_json(&alive.replace("fixture:1","fixture:2")).unwrap());
+        sim.apply_server_sync(&parse_json(&disabled.replace("fixture:1","fixture:2")).unwrap());
+        assert!(sim.pilot.explosion_pos.is_some());
     }
 
     #[test]
@@ -4245,6 +4444,36 @@ mod tests {
             sim.step(0.1);
         }
         assert!(!sim.economy.npcs.is_empty(), "NPC freighter should spawn for unclaimed shortage");
+    }
+
+    #[test]
+    fn core_and_frontier_barren_belts_are_real_clear_and_have_no_ore() {
+        let mut sim = Simulation::new();
+        for id in ["merkez", "sinir"] {
+            let sys=sim.universe.system(id).unwrap();
+            let belt=sys.bodies.iter().find(|b|b.kind==universe::BodyKind::AsteroidBelt).unwrap();
+            assert_eq!(sys.asteroids.len(),28);
+            for rock in &sys.asteroids {
+                assert_eq!(rock.ore_remaining,0.);
+                assert_eq!(rock.max_ore,0.);
+                assert!(rock.pos.dist(belt.pos)>650. && rock.pos.dist(belt.pos)<1600.);
+                // Center remains clear for a route to the charted observation.
+                assert!(rock.pos.dist(belt.pos)>rock.radius+600.);
+                for st in &sys.stations {
+                    assert!(rock.pos.dist(st.pos)>st.dock_radius+rock.radius+1500.);
+                }
+                for body in sys.bodies.iter().filter(|b| matches!(b.kind, universe::BodyKind::Planet|universe::BodyKind::Moon|universe::BodyKind::Star)) {
+                    assert!(rock.pos.dist(body.pos)>body.radius+rock.radius+1500.);
+                }
+            }
+            let rock=sys.asteroids[0].clone();
+            sim.pilot.system_id=id.into();
+            sim.pilot.pos=rock.pos.add(Vec3::new(0.,0.,rock.radius+20.));
+            assert!(sim.nearest_mineable_asteroid_idx().is_none());
+            // An ore-free rock is still a solid physical object.
+            sim.resolve_world_collisions();
+            assert!(sim.pilot.pos.dist(rock.pos)>=rock.radius+24.);
+        }
     }
 
     #[test]

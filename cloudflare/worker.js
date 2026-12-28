@@ -1,5 +1,6 @@
 // WARPBOUND — Cloudflare Worker + D1 (SQLite) + Static Assets Backend
 // Zero external dependencies. 100% API-compatible with web/app.js.
+import { skyObservation } from "./sky-observation.js";
 import { recordPilotPresence, PILOT_ONLINE_SECONDS, GUEST_ONLINE_SECONDS } from "./pilot-presence.js";
 import { convoyHealth, weaponDamage } from "./combat-balance.js";
 import { COMMODITIES, STATIONS, SYSTEMS, BODIES, BASE_WORLD } from "./world-data.js";
@@ -894,6 +895,35 @@ async function savePilot(db, p, create = false) {
   return false;
 }
 
+// Retain the existing penalty, station selection and wanted-pilot rules.
+// Authenticated clients keep their hull at zero until this recovery is saved.
+async function rescueLostPilot(db, p, now, rescueId = null) {
+  const dynW = await loadDynamicUniverse(db, BASE_WORLD);
+  const st = Object.values(dynW.allStations).find((s) => s.system_id === p.system_id && !s.under_construction)
+    || Object.values(dynW.allStations).find((s) => s.system_id === p.system_id)
+    || dynW.allStations.merkez_limani;
+  const maxHull = (SHIPS[p.ship_id] && SHIPS[p.ship_id].base_hull) || 100;
+  const fee = Math.min(1500, Math.max(250, Math.floor((p.credits || 0) * 0.1)));
+  p.credits = Math.max(0, (p.credits || 0) - fee);
+  p.system_id = st.system_id;
+  p.pos_x = st.pos[0];
+  const denied = deniesSafeDock(p.wanted_until, st, now);
+  p.pos_y = st.pos[1] + (denied ? (st.dock_r || 620) + 500 : 0);
+  p.pos_z = st.pos[2];
+  p.docked_station_id = denied ? null : st.id;
+  p.autopilot_json = null;
+  p.hull = Math.max(25, Math.round(maxHull * 0.35));
+  p.last_notice = denied
+    ? `🚨 GÖVDE KRİTİK! Acil kurtarma tamamlandı; Merkez güvenliği yanaşmayı reddetti (-${fee} GPL).`
+    : `🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi ${st.name} istasyonuna çekti (-${fee} GPL).`;
+  if (rescueId) {
+    const exp = parseJsonSafe(p.exploration_json, {});
+    exp.last_rescue_id = rescueId;
+    p.exploration_json = JSON.stringify(exp);
+  }
+  return savePilot(db, p);
+}
+
 function projectRemotePilotPose(op, dynWorld, now) {
   let sysId = op.system_id;
   let docked = op.docked_station_id || null;
@@ -1145,8 +1175,9 @@ async function buildSyncPayload(db, p, forcePose = false, world = null) {
     station_projects: (dynWorld.stationProjects || []).map((pr) => formatStationProject(pr, dynWorld)),
     server_unix: now,
     active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
+    sky_observation: skyObservation(uniCfg.active_event, dynWorld, now),
     active_hazards: uniCfg.active_hazards || [],
-    kragor_campaign: await campaignSnapshot(db, now, configForCampaign(db), dynWorld, p),
+    kragor_campaign: await campaignSnapshot(db, now, configForCampaign(db), dynWorld, {...p, system_id: mySystem}),
     kragor_zones: uniCfg.kragor_zones || [],
     kragor_drops: (Array.isArray(exp.kragor_drops) ? exp.kragor_drops : [])
       .filter(d => d.until > now).map(d => ({...d, ttl: d.until - now})),
@@ -1313,6 +1344,7 @@ export default {
         },
         server_unix: now,
         active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
+        sky_observation: skyObservation(uniCfg.active_event, dynWorld, now),
         announcements: noticesRes.results || [],
         kragor_campaign: await campaignSnapshot(db, now, configForCampaign(db), dynWorld),
         leaderboard: {
@@ -1432,6 +1464,7 @@ export default {
         station_projects: (dynWorld.stationProjects || []).map((pr) => formatStationProject(pr, dynWorld)),
         server_unix: now,
         active_event: uniCfg.active_event && (!uniCfg.active_event.expires_unix || uniCfg.active_event.expires_unix > now) ? uniCfg.active_event : null,
+        sky_observation: skyObservation(uniCfg.active_event, dynWorld, now),
         active_hazards: uniCfg.active_hazards || [],
         kragor_zones: uniCfg.kragor_zones || [],
         npc_convoys: await convoyContacts(db, uniCfg, dynWorld, now, sysId),
@@ -1684,6 +1717,23 @@ export default {
       const isInitial = Boolean(body.initial);
       const isResuming = Boolean(body.resuming);
       const apJustArrived = Boolean(p._apArrived);
+      // A loss request is a zero-hull report, not a teleport command. Unlike
+      // normal pose reports it is also valid during local autopilot combat:
+      // the destination and fee are still calculated solely by the Worker.
+      if (body.rescue_id !== undefined) {
+        const rescueId = typeof body.rescue_id === "string" && /^[0-9a-f]{32}$/.test(body.rescue_id)
+          ? body.rescue_id : null;
+        if (!rescueId || typeof body.hull !== "number" || body.hull < 0 || body.hull > 0.1 || isInitial || isResuming) {
+          return jsonResp({ok:false,error:"Geçersiz kurtarma isteği.",error_en:"Invalid rescue request."},400);
+        }
+        const exp = parseJsonSafe(p.exploration_json, {});
+        // A late response or a retry, including a safe-dock-denial response
+        // where the pilot is still undocked, must never charge twice.
+        if (exp.last_rescue_id !== rescueId && !p.docked_station_id) {
+          if (!await rescueLostPilot(db, p, now, rescueId)) return conflictResponse();
+        }
+        return jsonResp({...await buildSyncPayload(db, p, true),rescue_id:rescueId});
+      }
       let posUpdated = false;
       if (!isInitial && !isResuming && !apJustArrived && !p.docked_station_id && !p.autopilot_json) {
         if (Array.isArray(body.pos) && body.pos.length === 3) {
@@ -1702,24 +1752,7 @@ export default {
           p.hull = body.hull;
           posUpdated = true;
           if (p.hull <= 0.1) {
-            const dynW = await loadDynamicUniverse(db, BASE_WORLD);
-            const st = Object.values(dynW.allStations).find((s) => s.system_id === p.system_id && !s.under_construction)
-              || Object.values(dynW.allStations).find((s) => s.system_id === p.system_id)
-              || dynW.allStations.merkez_limani;
-            const fee = Math.min(1500, Math.max(250, Math.floor((p.credits || 0) * 0.1)));
-            p.credits = Math.max(0, (p.credits || 0) - fee);
-            p.system_id = st.system_id;
-            p.pos_x = st.pos[0];
-            const denied = deniesSafeDock(p.wanted_until, st, now);
-            p.pos_y = st.pos[1] + (denied ? (st.dock_r || 620) + 500 : 0);
-            p.pos_z = st.pos[2];
-            p.docked_station_id = denied ? null : st.id;
-            p.autopilot_json = null;
-            p.hull = Math.max(25, Math.round(maxHull * 0.35));
-            p.last_notice = denied
-              ? `🚨 GÖVDE KRİTİK! Acil kurtarma tamamlandı; Merkez güvenliği yanaşmayı reddetti (-${fee} GPL).`
-              : `🚨 GÖVDE KRİTİK! Acil kurtarma ekibi gemiyi ${st.name} istasyonuna çekti (-${fee} GPL).`;
-            if (!await savePilot(db, p)) return conflictResponse();
+            if (!await rescueLostPilot(db, p, now)) return conflictResponse();
             return jsonResp(await buildSyncPayload(db, p, true));
           }
         }

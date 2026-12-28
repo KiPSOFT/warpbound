@@ -128,3 +128,45 @@ test("authenticated Worker streams one track from departure to dock, including d
     sql.close();
   }
 });
+
+test("authenticated zero-hull loss ends autopilot and retries cannot charge recovery twice", async () => {
+  const {sql,DB} = fixture();
+  const token = "b".repeat(64);
+  const id = "1234567890abcdef".repeat(2);
+  const deniedId = "abcdef1234567890".repeat(2);
+  const post = async (path,extra={}) => {
+    const response = await worker.fetch(new Request("https://test.invalid/api/"+path,{
+      method:"POST",body:JSON.stringify({token,...extra}),
+    }),{DB});
+    const data = await response.json();
+    assert.equal(response.status,200,JSON.stringify(data));
+    return data.sync || data;
+  };
+  try {
+    sql.prepare("INSERT INTO pilots(pilot_name,token,pass_hash,system_id,pos_x,pos_y,pos_z,credits,fuel,hull) VALUES ('Pilot',?,'','merkez',0,0,450,1200,95,20)").run(token);
+    const trip = await post("action",{cmd:"start_autopilot",system_id:"merkez",station_id:"yorunge_pazari"});
+    assert.ok(trip.pilot.autopilot);
+    const rescued = await post("sync",{hull:0,rescue_id:id});
+    assert.equal(rescued.rescue_id,id);
+    assert.equal(rescued.pilot.docked_station_id,"merkez_limani");
+    assert.equal(rescued.pilot.credits,950);
+    assert.equal(rescued.pilot.hull,35);
+    assert.equal(rescued.pilot.autopilot,null);
+    const again = await post("sync",{hull:0,rescue_id:id});
+    assert.equal(again.rescue_id,id);
+    assert.equal(again.pilot.credits,950);
+    // Wanted rescue normally leaves the pilot outside Merkez security, so
+    // guarding only the docked flag would allow a duplicate fee on retry.
+    sql.prepare("INSERT INTO convoy_raids(raid_key,attempt_id,pilot_name,wanted_until) VALUES('fixture','fixture','Pilot',?)").run(Math.floor(Date.now()/1000)+600);
+    sql.prepare("UPDATE pilots SET docked_station_id=NULL,hull=1 WHERE token=?").run(token);
+    const denied = await post("sync",{hull:0,rescue_id:deniedId});
+    assert.equal(denied.rescue_id,deniedId);
+    assert.equal(denied.pilot.docked_station_id,null);
+    assert.equal(denied.pilot.credits,700);
+    assert.equal(denied.pilot.hull,35);
+    assert.match(denied.pilot.notice,/yanaşmayı reddetti/);
+    const deniedRetry = await post("sync",{hull:0,rescue_id:deniedId});
+    assert.equal(deniedRetry.pilot.credits,700);
+    assert.deepEqual(deniedRetry.pilot.pos,denied.pilot.pos);
+  } finally { sql.close(); }
+});

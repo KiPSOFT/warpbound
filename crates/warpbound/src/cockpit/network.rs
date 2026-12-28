@@ -166,6 +166,8 @@ pub(super) struct Network {
     pub(super) first_flight_registered: bool,
     pub(super) first_flight_refueled: bool,
     refuel_in_flight: bool,
+    // Reuse one opaque id for every retry of a particular lost ship.
+    rescue_id: Option<String>,
     pub incoming_voice: VecDeque<(crate::tts::VoiceRole, String, String, String)>,
 }
 impl Network {
@@ -409,6 +411,8 @@ impl Network {
             return;
         }
         self.next = 0.;
+        // Never replace an in-flight rescue with an ordinary resume poll.
+        if self.rescue_id.is_some() { return; }
         if self.online()
             && !self.token.is_empty()
             && !self.pending.as_ref().is_some_and(|(p, _)| *p != "sync")
@@ -613,7 +617,28 @@ impl Network {
         if !self.online() && self.initialized && s.time_sec >= self.save_at {
             self.save(s);
         }
-        if self.online() {
+        if self.online() && s.awaiting_online_rescue && self.rescue_id.is_none() {
+            // This id has no authority by itself; only the authenticated
+            // zero-hull report can request recovery. Crypto normally provides
+            // the opaque id, with a session/time fallback for unusual clients.
+            self.rescue_id = Some(storage::new_delivery_id().unwrap_or_else(|| {
+                use std::hash::{Hash, Hasher};
+                let mut hash = std::collections::hash_map::DefaultHasher::new();
+                self.sid().hash(&mut hash);
+                s.ship_loss_epoch.hash(&mut hash);
+                s.time_sec.to_bits().hash(&mut hash);
+                format!("{:016x}{:016x}", hash.finish(), s.time_sec.to_bits())
+            }));
+            self.next = 0.;
+            // Do not replay unsent flight commands or pre-loss poses from the
+            // destroyed ship after the Worker moves it into the rescue berth.
+            self.queue.retain(|(path, body)| *path != "sync" && !matches!(
+                body["cmd"].as_str(),
+                Some("dock" | "undock" | "start_autopilot" | "toggle_autopilot_turbo"
+                    | "cancel_autopilot" | "strike_kragor_base" | "scan_kragor_base" | "raid_convoy")
+            ));
+        }
+        if self.online() && !s.awaiting_online_rescue {
             let ore = s.pilot.cargo_qty(Commodity::Cevher);
             if ore > self.ore {
                 self.queue
@@ -701,6 +726,9 @@ impl Network {
                     "kragor_zones": data["kragor_zones"],
                     "npc_convoys": data["npc_convoys"],
                 });
+                if let Some(observation) = data.get("sky_observation") {
+                    update["sky_observation"] = observation.clone();
+                }
                 for field in ["dynamic_systems", "dynamic_stations"] {
                     if data[field].is_array() && self.data[field] != data[field] {
                         update[field] = data[field].clone();
@@ -756,10 +784,17 @@ impl Network {
                 data["sync"].take()
             };
             if sync["ok"] == true {
+                let rescue_confirmed = s.awaiting_online_rescue && self.rescue_id.as_deref()
+                    .is_some_and(|id| sync["rescue_id"].as_str() == Some(id));
+                let stale_for_rescue = s.awaiting_online_rescue && !rescue_confirmed;
                 sync["cmd"] = json!("sync_from_server");
                 // Avoid rebuilding unchanged Universea systems or serializing UI-only chat/notice arrays into yorunge-core on every poll.
                 let mut update = sync.clone();
                 if let Some(obj) = update.as_object_mut() {
+                    // A pre-loss request can finish after destruction. Its
+                    // pilot snapshot must not restore nonzero hull, flight
+                    // motion, or the old route while rescue is outstanding.
+                    if stale_for_rescue { obj.remove("pilot"); }
                     for field in ["dynamic_systems", "dynamic_stations"] {
                         if self.data[field] == sync[field] {
                             obj.remove(field);
@@ -784,6 +819,12 @@ impl Network {
                     exploration.remove("namable_bodies");
                 }
                 s.handle_command_json(&update.to_string());
+                if rescue_confirmed {
+                    s.complete_online_rescue();
+                    self.rescue_id = None;
+                } else if stale_for_rescue {
+                    self.next = 0.;
+                }
                 self.first_flight_refueled |= refuel && s.pilot.fuel > prior_fuel + 0.01;
                 if let Some(namable) = sync["exploration"]["namable_bodies"].as_array() {
                     self.planet_names.retain(|id, _| namable.iter().any(|body| body["body_id"] == *id));
@@ -847,7 +888,11 @@ impl Network {
             if self.session_replaced {
                 return None;
             }
-            let (path, mut body) = if let Some(job) = self.queue.pop_front() {
+            let (path, mut body) = if s.awaiting_online_rescue {
+                if s.time_sec < self.next { return None; }
+                let Some(id) = self.rescue_id.as_ref() else { return None; };
+                ("sync", json!({"hull":0.0,"rescue_id":id}))
+            } else if let Some(job) = self.queue.pop_front() {
                 job
             } else if s.time_sec >= self.next {
                 let p = &s.pilot;
@@ -867,6 +912,42 @@ impl Network {
         }
         None
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pre_loss_sync_cannot_release_dead_pilot_but_matching_receipt_can() {
+    let mut net = Network::default();
+    net.backup = Some(Box::new(Simulation::new()));
+    let mut sim = Simulation::new();
+    sim.online_cargo = true;
+    sim.ship_loss_epoch = 1;
+    sim.awaiting_online_rescue = true;
+    sim.pilot.hull = 0.;
+    let id = "0123456789abcdef0123456789abcdef";
+    net.rescue_id = Some(id.into());
+    let reply = |net: &mut Network, body| {
+        let (tx,rx) = mpsc::channel();
+        tx.send(Ok(body)).unwrap();
+        net.pending = Some(("sync",rx));
+    };
+    reply(&mut net, json!({"ok":true,"pilot":{"hull":99,"credits":1200,"autopilot":null}}));
+    assert!(net.tick(&mut sim).is_some());
+    assert!(sim.awaiting_online_rescue);
+    assert_eq!(sim.pilot.hull,0.);
+    assert_eq!(net.rescue_id.as_deref(),Some(id));
+    assert_eq!(net.next,0.);
+    reply(&mut net, json!({"ok":true,"rescue_id":id,"force_pose":true,"pilot":{
+        "system_id":"merkez","pos":[0,0,2200],"hull":35,"credits":950,
+        "docked_station_id":"merkez_limani","autopilot":null
+    }}));
+    assert!(net.tick(&mut sim).is_some());
+    assert!(!sim.awaiting_online_rescue);
+    assert_eq!(sim.pilot.hull,35.);
+    assert_eq!(sim.pilot.credits,950);
+    assert_eq!(sim.pilot.docked_station_id.as_deref(),Some("merkez_limani"));
+    assert!(net.rescue_id.is_none());
+    assert_eq!(sim.ship_loss_epoch,1);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

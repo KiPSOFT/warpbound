@@ -220,6 +220,34 @@
     const items = (panoData && panoData.announcements) || [];
     const filtered = items.filter((n) => activeAnnFilter === "all" || classifyNotice(n.kind) === activeAnnFilter);
 
+    const observation = panoData && panoData.sky_observation;
+    const observationBox = $("sky-observation-box");
+    const skyNow = Number(panoData && panoData.server_unix);
+    const skyLabels = {
+      comet_passage: ["Kuyruklu yıldız geçişi", "Comet passage"],
+      meteor_outburst: ["Meteoroit akışı", "Meteoroid stream"],
+      solar_flare_display: ["Güneş korona parlaması", "Solar corona flare"],
+    };
+    const observed = observation && observation.sky_event;
+    const knownSky = observed && skyLabels[observed.kind];
+    if (knownSky && Number.isFinite(skyNow) && Number.isFinite(observation.started_unix)
+        && Number.isFinite(observation.expires_unix) && observation.expires_unix > skyNow) {
+      observationBox.classList.remove("hidden");
+      const active = skyNow >= observation.started_unix;
+      $("sky-observation-tag").textContent = active
+        ? (isEn() ? "SKY OBSERVATION · ACTIVE" : "GÖKYÜZÜ GÖZLEMİ · AKTİF")
+        : (isEn() ? "SKY OBSERVATION · NEXT" : "GÖKYÜZÜ GÖZLEMİ · SIRADAKİ");
+      $("sky-observation-title").textContent = knownSky[isEn() ? 1 : 0] + " · "
+        + trSystemName(observed.system_id, isEn() ? (observed.system_name_en || observed.system_name) : observed.system_name);
+      $("sky-observation-summary").textContent = (active ? (isEn() ? "Until " : "Bitiş: ") : (isEn() ? "Starts " : "Başlangıç: "))
+        + fmtTime(active ? observation.expires_unix : observation.started_unix)
+        + (active ? (isEn() ? ". Follow the violet bearing in the cockpit of that system. Visual only."
+          : ". O sistemin kokpitindeki mor gözlem işaretini takip et. Yalnızca görsel.")
+          : (isEn() ? ". No active scheduled observation at present." : ". Şu anda zamanlanmış aktif gözlem yok."));
+    } else {
+      observationBox.classList.add("hidden");
+    }
+
     const ev = panoData && panoData.active_event;
     const evBox = $("active-event-box");
     if (ev && ev.title) {

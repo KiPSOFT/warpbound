@@ -61,6 +61,13 @@ impl Simulation {
         };
         Some((kind,point))
     }
+    // Active anywhere in the galaxy, for discovery/status UI. Rendering still
+    // uses local_celestial_event and never shows another system’s event.
+    pub fn celestial_observation_status(&self) -> Option<(CelestialKind, &str, f64)> {
+        let e = self.celestial_event.as_ref()?;
+        let now = e.server_time + (self.time_sec-e.local_time).max(0.);
+        (now < e.expires).then_some((e.kind,e.system_id.as_str(), e.expires-now))
+    }
     pub fn local_celestial_event(&self) -> Option<(CelestialKind, f64, f64)> {
         let e = self.celestial_event.as_ref()?;
         let now = e.server_time + (self.time_sec-e.local_time).max(0.);
@@ -86,11 +93,24 @@ mod tests {
         assert_eq!(s.local_celestial_event().unwrap().2,1000.);
         s.pilot.system_id="kusak".into();
         assert!(s.local_celestial_event().is_none());
+        assert_eq!(s.celestial_observation_status(),Some((CelestialKind::CometPassage,"merkez",2600.)));
         assert!(s.celestial_observation_point().is_none());
         s.pilot.system_id="merkez".into();
         s.time_sec=2701.;
         assert!(s.local_celestial_event().is_none());
+        assert!(s.celestial_observation_status().is_none());
         s.apply_server_sync(&parse_json(r#"{"server_unix":5000,"active_event":null}"#).unwrap());
         assert!(s.celestial_event.is_none());
+    }
+    #[test]
+    fn independent_observation_is_authoritative_and_future_slot_never_renders() {
+        let mut s=Simulation::new();
+        let payload=r#"{"server_unix":2000,"active_event":{"started_unix":1000,"expires_unix":4600,"sky_event":{"system_id":"merkez","kind":"solar_flare_display"}},"sky_observation":{"started_unix":2000,"expires_unix":5600,"sky_event":{"system_id":"merkez","kind":"meteor_outburst"}}}"#;
+        s.apply_server_sync(&parse_json(payload).unwrap());
+        assert_eq!(s.local_celestial_event(),Some((CelestialKind::MeteorOutburst,0.,0.)));
+        let future=payload.replace("\"server_unix\":2000","\"server_unix\":1990");
+        s.apply_server_sync(&parse_json(&future).unwrap());
+        assert!(s.local_celestial_event().is_none());
+        assert!(s.celestial_observation_status().is_none());
     }
 }

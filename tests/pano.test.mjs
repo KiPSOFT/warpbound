@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 const script = readFileSync(new URL("../web/pano.js", import.meta.url), "utf8");
 const html = readFileSync(new URL("../web/pano.html", import.meta.url), "utf8");
 
-async function board(station_projects, language = "tr", { ok = true } = {}) {
+async function board(station_projects, language = "tr", { ok = true, api = {} } = {}) {
   const els = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [
     id, { textContent: "", innerHTML: "", addEventListener() {}, classList: { add() {}, remove() {} } }
   ]));
@@ -19,7 +19,7 @@ async function board(station_projects, language = "tr", { ok = true } = {}) {
     navigator: { userAgent: "" },
     URLSearchParams,
     fetch: async (url) => url === "/api/pano"
-      ? { ok, json: async () => ({ ok, stats: {}, station_projects }) }
+      ? { ok, json: async () => ({ ok, stats: {}, station_projects, ...api }) }
       : { ok: true, json: async () => ({ sections: [] }) },
   });
   // Wait for the mocked fetch and body parsing to finish.
@@ -62,4 +62,19 @@ test("request failure is not presented as an absence of construction", async () 
   const els = await board([], "tr", { ok: false });
   assert.match(els.get("next-flight-body").textContent, /kontrol edilemedi/);
   assert.equal(els.get("next-flight-body").innerHTML, "");
+});
+
+
+test("the Board distinguishes a local observation window from the upcoming event", async () => {
+  const sky_observation = { started_unix: 3600, expires_unix:14400,
+    sky_event: { kind:"meteor_outburst", system_id:"merkez", system_name:"Merkez Sistemi" } };
+  const live = await board([], "en", {api:{server_unix:4000,sky_observation,
+    active_event:{ title:"Strategic event", title_en:"Strategic event" } }});
+  assert.equal(live.get("sky-observation-tag").textContent,"SKY OBSERVATION · ACTIVE");
+  assert.match(live.get("sky-observation-title").textContent,/Meteoroid stream · Core System/);
+  assert.match(live.get("sky-observation-summary").textContent,/Until .*violet bearing/);
+  assert.equal(live.get("active-event-title").textContent, "Strategic event");
+  const future = await board([], "tr", {api:{server_unix:3000,sky_observation}});
+  assert.equal(future.get("sky-observation-tag").textContent,"GÖKYÜZÜ GÖZLEMİ · SIRADAKİ");
+  assert.match(future.get("sky-observation-summary").textContent,/Başlangıç.*aktif gözlem yok/);
 });

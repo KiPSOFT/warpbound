@@ -1,5 +1,6 @@
 mod account;
 mod approach;
+mod loss;
 mod controls;
 mod deck;
 mod quick_chat;
@@ -82,6 +83,7 @@ struct Interface {
     bay_yaw: f64,
     bay_pitch: f64,
     entry: Option<f64>,
+    loss: loss::Transition,
     mouse_blocked: bool,
     last_hull: Option<f64>,
     hit_until: f64,
@@ -231,6 +233,7 @@ impl Cockpit {
     pub fn walk(&self) -> Option<&DeckWalk> { self.ui.deck_walk.as_ref() }
     pub fn walk_mut(&mut self) -> Option<&mut DeckWalk> { self.ui.deck_walk.as_mut() }
     pub fn toggle_walk(&mut self, s: &Simulation) -> bool {
+        if self.ui.loss.active || s.awaiting_online_rescue { return false; }
         if self.ui.deck_walk.take().is_some() {
             self.ui.walk_exit_pending = true;
             self.ui.reset_touch_flight();
@@ -255,8 +258,16 @@ impl Cockpit {
         }
         self.ui.deck_walk.is_some()
     }
+    pub fn prepare_ship_loss(&mut self, s: &Simulation) -> bool {
+        self.ui.observe_ship_loss(self.state.egui_ctx(), s);
+        self.ui.loss.active
+    }
+
+    pub fn ship_loss_active(&self) -> bool { self.ui.loss.active }
+
     pub fn menu(&self) -> bool {
-        self.ui.menu
+        self.ui.loss.active
+            || self.ui.menu
             || self.ui.net.auth
             || self.ui.guide_open
             || self.ui.quick_chat.open
@@ -295,6 +306,7 @@ impl Cockpit {
     pub fn key(&mut self, k: KeyCode, s: &mut Simulation, shift: bool) {
         use KeyCode::*;
         let ui = &mut self.ui;
+        if ui.loss.active || s.awaiting_online_rescue { return; }
         if ui.net.auth {
             if k == Escape {
                 ui.net.auth = false;
@@ -493,6 +505,7 @@ impl Interface {
             bay_yaw: 0.,
             bay_pitch: 0.,
             entry: None,
+            loss: loss::Transition::default(),
             mouse_blocked: false,
             last_hull: None,
             hit_until: 0.,
@@ -642,6 +655,31 @@ impl Interface {
         self.touch_strafe = 0.;
     }
 
+    fn observe_ship_loss(&mut self, ctx: &Context, s: &Simulation) {
+        self.loss.observe(s.ship_loss_epoch, self.net.online(), s.awaiting_online_rescue,
+            self.net.session_replaced);
+        if self.loss.active {
+            if self.deck_walk.take().is_some() { self.walk_exit_pending = true; }
+            self.reset_touch_flight();
+            self.entry = None;
+            self.menu = false;
+            self.guide_open = false;
+            self.inspect_bay = false;
+            self.bay_yaw = 0.;
+            self.bay_pitch = 0.;
+            self.hit_until = 0.;
+            self.last_hull = Some(s.pilot.hull);
+            self.tab = 2;
+            // Rescue is not ordinary docking: update the berth baseline
+            // immediately so the entry cinematic never starts on reveal.
+            self.docked = s.pilot.docked_station_id.is_some();
+            self.refresh = 0.;
+            self.flight_ui_regions.fill(None);
+            self.mouse_blocked = true;
+            if self.quick_chat.open { self.quick_chat.close(ctx); }
+        }
+    }
+
     fn show(
         &mut self,
         ctx: &Context,
@@ -655,6 +693,16 @@ impl Interface {
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
         let mobile = mobile::Layout::new(rect, self.touch_ui);
+        self.observe_ship_loss(ctx, s);
+        if self.loss.active {
+            *orbit = None;
+            s.set_aim_assist_view(None);
+            let painter = ctx.layer_painter(LayerId::background());
+            self.paint(&painter, rect, s, None, (0., 0.));
+            let now = ctx.input(|i| i.time);
+            self.loss.draw(ctx, rect, now, en, s.awaiting_online_rescue);
+            return;
+        }
         if self.deck_walk.as_ref().is_some_and(|walk| !walk.valid_for(&s.pilot) || self.net.session_replaced || self.net.auth) {
             self.deck_walk = None;
             self.walk_exit_pending = true;
@@ -1056,6 +1104,44 @@ impl Interface {
         let mut uni_shown = false;
         let mut desktop_notice_bottom: f32 = 64.;
         let mut notices_bottom: f32 = if mobile.compact { 56. } else { 65. };
+        // Sky ephemeris is independent of the strategic news banner. Put its
+        // compact bearing/time in the measured notice column, never over the
+        // first-flight mission panel.
+        let sky_notice = s.celestial_observation_status().map(|(kind,system_id,remaining)| {
+            let system = s.universe.system(system_id).map(|sys|
+                if en {sys.name_en.as_str()} else {sys.name.as_str()}).unwrap_or(system_id);
+            let minutes=(remaining/60.).ceil().max(1.) as u64;
+            let timing=if minutes>=60 {format!("{}{} {:02}{}",minutes/60,tr(en,"sa","h"),minutes%60,tr(en,"dk","m"))}
+                else {format!("{}{}",minutes,tr(en,"dk","m"))};
+            let direction=if system_id==pilot.system_id {
+                tr(en,"Mor işareti takip et","Follow violet bearing")
+            } else {tr(en,"Başka sistemde","In another system")};
+            (format!("{} · {}",effects::celestial_title(kind,en),timing),
+                format!("{system} · {direction}"))
+        });
+        let sky_card = |top:f32, compact:bool| -> f32 {
+            let Some((title,detail))=sky_notice.as_ref() else { return top; };
+            let color=effects::OBSERVATION_COLOR;
+            let response=Area::new("sky-observation-notice".into())
+                .order(Order::Foreground).interactable(false)
+                .anchor(if compact {Align2::CENTER_TOP} else {Align2::RIGHT_TOP},
+                    [if compact {0.} else {-14.},top])
+                .show(ctx,|ui| {
+                    Frame::NONE.fill(Color32::from_rgba_unmultiplied(12,18,32,224))
+                        .stroke(Stroke::new(1_f32,color.gamma_multiply(0.65)))
+                        .corner_radius(7.).inner_margin(Margin::symmetric(8,5))
+                        .show(ui,|ui| {
+                            ui.set_max_width(if compact {rect.width().min(310.)-16.} else {268.});
+                            ui.label(RichText::new(title).color(color).size(12.).strong());
+                            ui.label(RichText::new(detail).color(WHITE).size(10.5));
+                        });
+                });
+            response.response.rect.bottom()-rect.top()+6.
+        };
+        if !self.menu && !mobile.compact {
+            desktop_notice_bottom=sky_card(desktop_notice_bottom,false);
+        }
+
         if !self.menu && !mobile.compact {
             let banner_text = if s.time_sec < self.uni_banner_until
                 && (!self.uni_banner.is_empty() || !self.uni_banner_en.is_empty())
@@ -1243,6 +1329,10 @@ impl Interface {
                     }
                 }
             }
+        }
+        if !self.menu && mobile.compact && !mobile.short
+            && notices_bottom < rect.height()*0.38 {
+            notices_bottom=sky_card(notices_bottom,true);
         }
         let data = &self.snapshot;
         let bottom = rect.bottom() - height;
@@ -2032,6 +2122,13 @@ pub fn render_test(
                     },
             );
         }
+        "ship_loss_title" | "ship_loss_black" | "ship_loss_return" => {
+            // Simulate a committed guest rescue for the actual UI timeline.
+            sim.ship_loss_epoch = 1;
+            sim.pilot.docked_station_id = Some("merkez_limani".into());
+            sim.pilot.hull = 35.;
+            sim.pilot.credits = 950;
+        }
         "hangar" | "inspect_bay" => {
             ui.inspect_bay = scene == "inspect_bay";
             ui.docked = true;
@@ -2046,14 +2143,20 @@ pub fn render_test(
     }
     let mut renderer =
         egui_wgpu::Renderer::new(d, wgpu::TextureFormat::Rgba8UnormSrgb, None, 1, false);
-    for i in 0..3 {
+    let frames: &[f64] = match scene {
+        "ship_loss_title" => &[0., 0.1, 0.2],
+        "ship_loss_black" => &[0., 0.1, 2.2],
+        "ship_loss_return" => &[0., 2.4, 3.3, 3.4],
+        _ => &[0., 1., 2.],
+    };
+    for (i,&frame_time) in frames.iter().enumerate() {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 720.))),
-            time: Some(i as f64),
+            time: Some(frame_time),
             ..Default::default()
         };
         let mut out = ctx.run(input, |c| ui.show(c, &mut sim, &mut None, (0., 0.)));
-        if i == 2 {
+        if i + 1 == frames.len() {
             paint_output(&mut renderer, &ctx, out, d, q, encoder, view, [1280, 720]);
         } else {
             for (id, delta) in out.textures_delta.set.drain(..) {
@@ -2554,6 +2657,41 @@ mod tests {
             click(&mut ui, &mut sim, 0.9, chat);
             assert!(ui.quick_chat.open && !ui.menu && !ui.guide_open);
         }
+    }
+
+    #[test]
+    fn a_lost_ship_reveals_hangar_directly_and_closes_deck_and_external_camera() {
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        let mut sim = Simulation::new();
+        ui.deck_walk = Some(DeckWalk::new(&sim.pilot));
+        let mut orbit = Some(Orbit::default());
+        let frame = |ui: &mut Interface, sim: &mut Simulation, orbit: &mut Option<Orbit>, time| {
+            let _ = ctx.run(RawInput{
+                time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(390.,844.))),
+                ..Default::default()
+            }, |ctx| ui.show(ctx,sim,orbit,(0.,0.)));
+        };
+        // The sim's guest rescue has already selected its real berth, but the
+        // transition must never let docking or deck UI show in front of black.
+        sim.ship_loss_epoch = 1;
+        sim.pilot.docked_station_id = Some("merkez_limani".into());
+        frame(&mut ui,&mut sim,&mut orbit,0.);
+        assert!(ui.loss.active);
+        assert!(ui.docked && ui.entry.is_none());
+        assert!(ui.deck_walk.is_none() && orbit.is_none());
+        frame(&mut ui,&mut sim,&mut orbit,2.4);
+        assert!(ui.loss.active);
+        frame(&mut ui,&mut sim,&mut orbit,3.4);
+        assert!(!ui.loss.active);
+        frame(&mut ui,&mut sim,&mut orbit,3.5);
+        assert!(ui.docked && ui.entry.is_none());
+        // Subsequent ordinary departures/arrivals still get the normal movie.
+        sim.pilot.docked_station_id = None;
+        frame(&mut ui,&mut sim,&mut orbit,4.);
+        sim.pilot.docked_station_id = Some("merkez_limani".into());
+        frame(&mut ui,&mut sim,&mut orbit,5.);
+        assert!(ui.entry.is_some());
     }
 
     #[test]

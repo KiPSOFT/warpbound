@@ -95,6 +95,21 @@ layout(set=0,binding=2) uniform sampler texSampler;
         return;
       }
 
+      if (uPlanetType == 23) {
+        // Layered carbonaceous/silicate stone. Surface variation, rather than
+        // faceted gray paint, preserves the irregular silhouette in sunlight.
+        float coarse = fbm(vObjPos*8.0);
+        float pebbles = fbm(vObjPos*39.0);
+        float grains = noise(vObjPos*126.0);
+        float fissure = 1.0-smoothstep(.008,.057,abs(coarse+.16*pebbles-.45));
+        vec3 mineral = mix(vec3(.14,.12,.105),vec3(.40,.36,.32),smoothstep(.20,.71,coarse));
+        mineral *= (.78+.40*pebbles+.18*grains)*(1.0-.43*fissure);
+        float day = max(dot(n,l),0.0);
+        float rim = pow(1.0-clamp(dot(n,v),0.0,1.0),2.4);
+        result=vec4(mineral*(.23+1.23*day)+vec3(.053,.061,.075)*rim*(.20+.80*day),1.0);
+        return;
+      }
+
       if (uPlanetType == 22) {
         // A comet is exceptionally dark, porous organic-rich rubble and ice.
         // Retain real dark hemispheres instead of treating it as a gray

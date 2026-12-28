@@ -87,8 +87,16 @@ impl Audio {
         } else {
             0.55 * s.input.thrust_fwd.abs().max((a.vel.len() / 500.).min(1.))
         };
+        // Only an actual attacking/chasing hostile or a just-fired beam cues
+        // encounter music. A nearby patrol or targeting lock is not combat.
+        let engaged = a.docked_station_id.is_none() && a.warp_intensity < 0.8
+            && (a.player_beam_timer > 0. || s.raiders.iter().any(|r| {
+                r.aggro && r.hp > 0. && r.respawn_timer <= 0.
+                    && r.system_id == a.system_id && r.pos.dist(a.pos) <= 4800.
+            }));
         let word = 1
             | ((entry as u32) << 24)
+            | ((engaged as u32) << 7)
             | ((music as u32) << 3)
             | ((a.docked_station_id.is_some() as u32) << 4)
             | ((engine > 0.95) as u32) << 5
@@ -111,6 +119,7 @@ struct Synth {
     seed: u32,
     low: f32,
     mid: f32,
+    rumble: f32,
     last: u32,
     impact: f32,
     latch: f32,
@@ -127,6 +136,7 @@ impl Synth {
             seed: 17,
             low: 0.,
             mid: 0.,
+            rumble: 0.,
             last: 0,
             impact: 0.,
             latch: 0.,
@@ -142,6 +152,9 @@ impl Synth {
             } else if next[i] != self.seen[i] {
                 *level = 1.;
                 self.phases[9 + i] = 0.;
+                // Even if a single shot or impact fell between visual updates,
+                // its monotonic event counter gives the score the same cue.
+                self.score.combat_contact();
             }
         }
         self.seen = next;
@@ -183,12 +196,13 @@ impl Synth {
         let noise = self.seed as i32 as f32 / i32::MAX as f32;
         self.low += (noise - self.low) * dt * 720.;
         self.mid += (noise - self.mid) * dt * 5100.;
+        self.rumble += (noise - self.rumble) * (dt * 170.).min(1.);
         self.impact *= 1. - dt * 8.;
         self.latch *= 1. - dt * 4.;
         let approach = (word >> 24) as f32 / 255.;
         let motor = (((approach - 0.12) / 0.35).clamp(0., 1.) * std::f32::consts::PI).sin();
         self.servo += (motor - self.servo) * dt * 22.;
-        for (amp, rate) in self.envelopes.iter_mut().zip([13., 10., 4.2]) {
+        for (amp, rate) in self.envelopes.iter_mut().zip([13., 10., 2.8]) {
             *amp *= 1. - dt * rate;
             if *amp < 0.00001 {
                 *amp = 0.;
@@ -208,7 +222,7 @@ impl Synth {
             325. + dock * 162. + self.servo * 117.,
             270. + 1320. * shot,
             110. + 380. * enemy,
-            34. + 80. * blast * blast,
+            28. + 53. * blast * blast,
         ]) {
             *p = (*p + hz * dt).fract();
         }
@@ -227,17 +241,43 @@ impl Synth {
         let transient = self.impact * (0.15 * h.sin() + 0.19 * self.mid)
             + self.latch * (0.05 * j.sin() + 0.14 * self.low);
         let hydraulics = self.servo * (0.017 * j.sin() + 0.12 * self.mid + 0.04 * g.sin());
+        // A short material-fracture crack and a slower structural rumble.
+        // Space itself is silent: this is the cockpit's mediated impact cue,
+        // not a continuous atmospheric shockwave.
+        let crack = blast * blast * blast;
+        let tail = blast * (1. - blast);
+        let explosion = crack * (0.17 * (noise - self.mid) + 0.25 * self.mid)
+            + blast * (0.13 * boom.sin() + 0.24 * self.low + 0.38 * self.rumble)
+            + tail * (0.13 * self.mid + 0.20 * self.low);
         let combat = shot * (0.14 * laser.sin() + 0.035 * (laser * 2.01).sin())
             + enemy * (0.13 * (disruptor + 1.8 * (disruptor * 0.5).sin()).sin() + 0.08 * self.mid)
-            + blast * (0.19 * boom.sin() + 0.62 * self.low + 0.22 * blast * self.mid);
+            + explosion;
         let fx = combat + turbine + thrust + tunnel + drill + ping + transient + hydraulics;
-        let bed = self.score.next(dt, dock, warp);
-        bed.map(|v| ((fx + music * v * (1. - 0.46 * warp)) * master).clamp(-0.94, 0.94))
+        let bed = self.score.next(dt, dock, warp, bit(7) != 0.);
+        // The larger orchestration yields transient headroom to laser impacts
+        // and explosions instead of masking the player's audio feedback.
+        let duck = 1. - 0.28 * shot.max(enemy).max(blast);
+        bed.map(|v| ((fx + music * v * (1. - 0.46 * warp) * duck) * master).clamp(-0.94, 0.94))
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explosion_has_a_short_crack_and_decaying_tail_with_headroom() {
+        let mut synth = Synth::new(48000);
+        synth.trigger(1 << 16, true);
+        let mut energy = [0.; 5];
+        for i in 0..120000 {
+            let [l,r] = synth.sample(1,1./48000.);
+            assert!(l.is_finite() && r.is_finite() && l.abs() < 0.94);
+            energy[i/24000] += l*l;
+        }
+        assert!(energy[0] > energy[1] && energy[1] > energy[3], "{energy:?}");
+        assert!(energy[1] > 0.01, "tail was missing");
+        assert!(energy[4] < energy[0] * 0.12, "blast did not decay");
+    }
+
     #[test]
     fn combat_cues_are_distinct_and_do_not_retrigger() {
         let mut cues = Vec::new();

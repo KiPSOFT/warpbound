@@ -14,6 +14,17 @@ const LEGACY_HULL = 120;
 const maxHull = `(CASE WHEN b.active_unix IS NULL THEN ${BASE_HULL.construction_hull} ELSE ${BASE_HULL.active_hull} END)`;
 const currentHull = `MAX(0, b.hp * ${maxHull} / ${LEGACY_HULL} - COALESCE(d.damage,0))`;
 const safeSystem = "merkez";
+// Starting new construction (not existing work) is blocked after a loss.
+// These use durable destruction/control timestamps, never a transient AI choice.
+const REBUILD_SECONDS = 12 * 60 * 60;
+const LIBERATION_SECONDS = 24 * 60 * 60;
+
+function rebuildBlocked(rows, control, now) {
+  const live = rows.some(b => b.destroyed_unix == null);
+  const delay = live ? REBUILD_SECONDS : LIBERATION_SECONDS;
+  return rows.some(b => b.destroyed_unix != null && b.destroyed_unix > now - delay)
+    || (control?.owner === "federation" && control.changed_unix > now - LIBERATION_SECONDS);
+}
 
 export function campaignConfig(env = {}) {
   const constructionSeconds = integer(env.KRAGOR_CONSTRUCTION_SECONDS, 86400, 60, 604800);
@@ -66,6 +77,7 @@ async function installKragorTables(db) {
   ]);
   await db.batch([
     db.prepare("CREATE INDEX IF NOT EXISTS kragor_base_system ON kragor_bases(system_id, created_unix)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS kragor_base_destroyed_system ON kragor_bases(system_id, destroyed_unix) WHERE destroyed_unix IS NOT NULL"),
     db.prepare("CREATE INDEX IF NOT EXISTS kragor_base_deadline ON kragor_bases(ready_unix) WHERE destroyed_unix IS NULL AND active_unix IS NULL"),
     db.prepare("CREATE INDEX IF NOT EXISTS kragor_strike_pilot ON kragor_strikes(pilot_name, ts_unix)"),
     db.prepare("CREATE INDEX IF NOT EXISTS kragor_strike_base ON kragor_strikes(base_id, pilot_name)"),
@@ -154,19 +166,22 @@ export async function kragorConstructionOptions(db, now, config, world) {
     .filter(s => s.id !== safeSystem && reachable.has(s.id)
       && (!config.restrictSystems || config.systems.includes(s.id)));
   const bases = await db.prepare(`SELECT system_id, anchor_id, created_unix, active_unix, destroyed_unix
-    FROM kragor_bases WHERE destroyed_unix IS NULL OR created_unix > ?1`).bind(now - config.spawnInterval).all();
-  const owners = await db.prepare("SELECT system_id, owner FROM kragor_control").all();
+    FROM kragor_bases WHERE destroyed_unix IS NULL OR created_unix > ?1 OR destroyed_unix > ?2`)
+    .bind(now - config.spawnInterval, now - LIBERATION_SECONDS).all();
+  const owners = await db.prepare("SELECT system_id, owner, changed_unix FROM kragor_control").all();
+  const controls = new Map((owners.results || []).map(o => [o.system_id, o]));
   const opStations = Object.values(world.allStations || world.STATIONS).filter(s => !s.under_construction);
   const candidates = [];
   for (const system of systems) {
     const rows = (bases.results || []).filter(b => b.system_id === system.id);
     const live = rows.filter(b => b.destroyed_unix == null);
-    if (live.length >= config.threshold || rows.some(b => b.created_unix > now - config.spawnInterval)) continue;
+    if (live.length >= config.threshold || rows.some(b => b.created_unix > now - config.spawnInterval)
+        || rebuildBlocked(rows, controls.get(system.id), now)) continue;
     const used = Object.fromEntries(live.map(b => [b.anchor_id, true]));
     if (!candidate(world, system.id, used)) continue;
     candidates.push({
       system_id: system.id,
-      owner: (owners.results || []).find(o => o.system_id === system.id)?.owner || "federation",
+      owner: controls.get(system.id)?.owner || "federation",
       active_bases: live.filter(b => b.active_unix != null).length,
       constructing: live.filter(b => b.active_unix == null).length,
       operating_ports: opStations.filter(s => s.system_id === system.id).length,
@@ -239,8 +254,21 @@ export async function startChosenKragorConstruction(db, now, config, world, mode
     )
     AND NOT EXISTS (
       SELECT 1 FROM kragor_bases WHERE created_unix >= ?12
+    )
+    -- Recheck losses atomically. A fresh base ID, another anchor, or a
+    -- stale option from before a strike cannot bypass either cooldown.
+    AND NOT EXISTS (
+      SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND destroyed_unix > ?13
+    )
+    AND (EXISTS (
+      SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND destroyed_unix IS NULL
+    ) OR NOT EXISTS (
+      SELECT 1 FROM kragor_bases WHERE system_id = ?2 AND destroyed_unix > ?14
+    ))
+    AND NOT EXISTS (
+      SELECT 1 FROM kragor_control WHERE system_id = ?2 AND owner = 'federation' AND changed_unix > ?14
     )`).bind(id,modelId,next.anchor,...next.point,LEGACY_HULL,now,now+config.constructionSeconds,
-      now-config.spawnInterval,config.threshold,now-5*60);
+      now-config.spawnInterval,config.threshold,now-5*60,now-REBUILD_SECONDS,now-LIBERATION_SECONDS);
   const [result] = await db.batch(validDefense(defense) ? [insert, defenseWrite(db,id,defense,now)] : [insert]);
   return result.meta.changes === 1 ? { id, system_id:modelId } : null;
 }
@@ -249,15 +277,15 @@ export async function campaignSnapshot(db, now, config, world, pilot = null) {
   await resolveKragorDeadlines(db, now, config);
   const [bases, owners] = await Promise.all([
     db.prepare(`SELECT b.*, ${currentHull} AS current_hp, ${maxHull} AS max_hp, f.priority, f.guard_count,
-      CASE WHEN b.system_id = ?2 AND EXISTS (
+      CASE WHEN EXISTS (
         SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?1
       ) THEN 1 ELSE 0 END AS surveyed,
       (SELECT COUNT(DISTINCT h.pilot_name) FROM kragor_strikes h WHERE h.base_id = b.id) AS contributors,
       (SELECT COALESCE(SUM(h.damage),0) FROM kragor_strikes h WHERE h.base_id = b.id AND h.pilot_name = ?1) AS your_damage
       FROM kragor_bases b LEFT JOIN kragor_base_defense f ON f.base_id=b.id
       LEFT JOIN kragor_base_damage d ON d.base_id=b.id
-      WHERE b.destroyed_unix IS NULL OR b.destroyed_unix > ?3
-      ORDER BY COALESCE(f.priority,1) DESC, b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", pilot?.system_id || "", now - 86400).all(),
+      WHERE b.destroyed_unix IS NULL OR b.destroyed_unix > ?2
+      ORDER BY COALESCE(f.priority,1) DESC, b.created_unix DESC, b.id`).bind(pilot?.pilot_name || "", now - 86400).all(),
     db.prepare("SELECT system_id, owner, changed_unix FROM kragor_control").all(),
   ]);
   const control = new Map(owners.results?.map(s => [s.system_id, s]));
@@ -285,7 +313,13 @@ export async function campaignSnapshot(db, now, config, world, pilot = null) {
       contributors: row.contributors, your_damage: row.your_damage,
       defense_priority: row.priority,
       guard_count: state === "destroyed" ? 0 : integer(row.guard_count, 2, 2, 5),
-      ...(row.surveyed && state !== "destroyed" ? { pos: [row.x, row.y, row.z] } : {}),
+      // Preserve per-pilot discovery across a rescue, warp, and reconnect.
+      // Known distant bases carry only their surveyed flag; exact coordinates
+      // are released solely in the pilot's current system. Public Pano gets
+      // neither personal discovery state nor coordinates.
+      ...(pilot?.pilot_name ? { surveyed: Boolean(row.surveyed && state !== "destroyed") } : {}),
+      ...(pilot?.pilot_name && row.surveyed && row.system_id === pilot.system_id && state !== "destroyed"
+        ? { pos: [row.x, row.y, row.z] } : {}),
     });
   }
   return { systems: [...groups.values()], scan_range: SCAN_RANGE, strike_range: STRIKE_RANGE };

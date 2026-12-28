@@ -196,6 +196,43 @@ pub(super) fn aim_assist_bounds(r: Rect, deck: f32) -> Option<[f64; 4]> {
     ])
 }
 
+pub(super) const OBSERVATION_COLOR: Color32 = Color32::from_rgb(201, 189, 241);
+pub(super) fn celestial_title(kind: yorunge_core::celestial::CelestialKind, en: bool) -> &'static str {
+    use yorunge_core::celestial::CelestialKind::*;
+    match kind {
+        CometPassage => tr(en, "Kuyruklu yıldız geçişi", "Comet passage"),
+        MeteorOutburst => tr(en, "Meteoroit akışı", "Meteoroid stream"),
+        SolarFlareDisplay => tr(en, "Güneş korona parlaması", "Solar corona flare"),
+    }
+}
+
+// Shared projection with the selected navigation target but a separate,
+// understated observation cue. It is not a lock, scan or weapon target.
+fn observation_bearing(p: &Painter, r: Rect, safe: Rect, local: Vec3, label: String,
+    blocked: bool, color: Color32, offscreen: bool, en: bool) {
+    let Some((at,dir,on))=super::deck::nav_pointer(r,safe,local) else { return; };
+    if !on && !offscreen { return; }
+    if on {
+        p.add(Shape::closed_line(vec![at+vec2(0.,-7.),at+vec2(7.,0.),
+            at+vec2(0.,7.),at-vec2(7.,0.)],Stroke::new(1.5_f32,color)));
+    } else {
+        let side=dir.rot90()*6.;
+        p.add(Shape::convex_polygon(vec![at+dir*9.,at-dir*5.+side,at-dir*5.-side],
+            color,Stroke::new(1_f32,Color32::BLACK)));
+    }
+    let label = if blocked { format!("{label} · {}",tr(en,"engel","obstructed")) } else { label };
+    let galley=p.layout(label,FontId::proportional(11.),color,(safe.width()-16.).max(40.));
+    let size=galley.size()+vec2(10.,6.);
+    let c=if on {at-vec2(0.,18.+size.y*0.5)} else {
+        at-dir*(13.+size.x*0.5*dir.x.abs()+size.y*0.5*dir.y.abs())
+    };
+    let fit=|v:f32,min:f32,max:f32,pad:f32| if min+pad>max-pad {(min+max)*0.5} else {v.clamp(min+pad,max-pad)};
+    let c=pos2(fit(c.x,safe.left(),safe.right(),size.x*0.5),fit(c.y,safe.top(),safe.bottom(),size.y*0.5));
+    let bg=Rect::from_center_size(c,size);
+    p.rect_filled(bg,3.,Color32::from_black_alpha(195));
+    p.galley(bg.min+vec2(5.,3.),galley,color);
+}
+
 pub fn targets(
     p: &Painter,
     r: Rect,
@@ -228,26 +265,27 @@ pub fn targets(
         };
         (safe.center() + u * safe.size() * 0.48, false)
     };
-    // Celestial observations are not combat targets. An unobtrusive
-    // lilac pointer tells the pilot where to look; no weapon/nav selection.
-    if let Some((kind,point))=s.celestial_observation_point() {
+    // Celestial observations retain a readable direction even exactly
+    // behind the pilot, or if a planetary disk briefly masks the phenomenon.
+    let obs_safe=super::deck::nav_window(r,deck,deck<=55.).shrink(10.);
+    let observation=s.celestial_observation_point();
+    if let Some((kind,point))=observation {
         use yorunge_core::celestial::CelestialKind::*;
-        let (pt,visible)=project(point);
-        let color=Color32::from_rgb(163,169,213);
-        let title=match kind {
-            CometPassage=>tr(en,"Kuyruklu yıldız","Comet"),
-            MeteorOutburst=>tr(en,"Meteoroit akışı","Meteoroid stream"),
-            SolarFlareDisplay=>tr(en,"Korona parlaması","Solar corona display"),
-        };
         let blocked=kind!=SolarFlareDisplay && occluded(sys,eye,point);
-        if visible && !blocked {
-            let at=pt+vec2(0.,24.);
-            text(p,at,format!("◇ {title}"),11.,color);
-        } else if !visible {
-            let u=(pt-safe.center()).normalized();
-            let side=u.rot90()*5.;
-            p.add(Shape::convex_polygon(vec![pt+u*8.,pt-u*5.+side,pt-u*5.-side],color,Stroke::NONE));
-            text(p,pt-u*22.,title,10.,color);
+        observation_bearing(p,r,obs_safe,cam.world_to_local(point.sub(eye)),
+            celestial_title(kind,en).into(),blocked,OBSERVATION_COLOR,true,en);
+    }
+    // Show the nearest real named belt, not arbitrary dots in empty sky. A
+    // selected belt already has the gold destination label; do not duplicate it.
+    // Distant belts receive an unobtrusive label when actually in view.
+    if let Some(belt)=sys.bodies.iter().filter(|b| b.kind==yorunge_core::universe::BodyKind::AsteroidBelt
+        && !b.hidden_from_chart).min_by(|a,b| a.pos.dist(eye).total_cmp(&b.pos.dist(eye))) {
+        let dist=belt.pos.dist(eye);
+        if a.target_id.as_deref()!=Some(belt.id.as_str()) && dist<=78000. && obs_safe.is_positive() {
+            let label=format!("{} · {:.1} km",tr(en,"Asteroit kuşağı","Asteroid belt"),dist/1000.);
+            observation_bearing(p,r,obs_safe,cam.world_to_local(belt.pos.sub(eye)),label,
+                occluded(sys,eye,belt.pos),Color32::from_rgb(184,178,162),
+                observation.is_none() && (dist<25000. || a.target_id.is_none()),en);
         }
     }
     let beam = |start, end, alpha: f64, color: Color32| {
@@ -518,23 +556,8 @@ pub fn targets(
             }
         }
     }
-    if let Some(pos) = a.explosion_pos {
-        let (pt, on) = project(pos);
-        let alpha = (a.explosion_timer / 0.85).clamp(0., 1.) as f32;
-        if on && alpha > 0. && !occluded(sys, eye, pos) {
-            radial(
-                p,
-                pt,
-                Vec2::splat(24. + 120. * (1. - alpha)),
-                &[
-                    (0., WHITE.gamma_multiply(alpha)),
-                    (0.35, GOLD.gamma_multiply(alpha * 0.85)),
-                    (0.7, RED.gamma_multiply(alpha * 0.45)),
-                    (1., Color32::TRANSPARENT),
-                ],
-            );
-        }
-    }
+    // Ship breakup is now rendered only in the depth-tested 3D world.
+
 }
 pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool, top_offset: f32) {
     let a = &s.pilot;

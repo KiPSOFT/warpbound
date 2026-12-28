@@ -106,6 +106,23 @@ pub struct Asteroid {
     pub rot_phase: f64,
 }
 
+// Known rocky belts which are not productive mining fields. These are real
+// collision bodies outside the central scan/approach corridor, with no ore and
+// therefore no new economy or starter route impact.
+fn barren_belt(prefix: &str, center: Vec3, seed: u64) -> Vec<Asteroid> {
+    let mut rng = Rng::new(seed);
+    (0..28).map(|i| {
+        let a = (i as f64 / 28.) * std::f64::consts::TAU + rng.range(-0.09, 0.09);
+        let d = rng.range(680., 1520.);
+        Asteroid {
+            id: format!("{prefix}_rock_{}", i+1),
+            pos: center.add(Vec3::new(a.cos()*d, rng.range(-220., 220.), a.sin()*d)),
+            radius: rng.range(32., 93.), ore_remaining: 0., max_ore: 0.,
+            rot_phase: rng.range(0., std::f64::consts::TAU),
+        }
+    }).collect()
+}
+
 #[derive(Clone, Debug)]
 pub struct WarpLane {
     pub id: String,
@@ -333,7 +350,7 @@ impl Universe {
                     description: "Altın Halka yörüngesindeki açık-çerçeveli kuru havuz ve filo tersanesi.".into(),
                 },
             ],
-            asteroids: vec![],
+            asteroids: barren_belt("merkez", Vec3::new(31460.,220.,-59460.), 0x5b16_c9e1),
         });
 
         // 2. KUŞAK SİSTEMİ (K-tipi Kızıl Cüce — Kepler Yörüngeleri + Orta Kuşak)
@@ -639,7 +656,7 @@ impl Universe {
                 fuel_price_per_unit: 2.1,
                 description: "Mavi Dev yörüngesinde keşif verilerinin toplandığı ve yeni warp rotalarının onaylandığı bilim üssü.".into(),
             }],
-            asteroids: vec![],
+            asteroids: barren_belt("sinir", Vec3::new(-39400.,320.,-50750.), 0x5b16_c9e2),
         });
 
         // 4. KARANLIK KUŞAK (Yaşlı Morötesi Yıldız — Alaca -> Orta Kristal Kuşağı -> Karanlık Titan)

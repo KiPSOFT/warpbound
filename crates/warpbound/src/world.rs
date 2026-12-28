@@ -1,4 +1,5 @@
 mod crew;
+mod explosion;
 mod landing;
 use std::collections::HashMap;
 use wgpu::{util::DeviceExt, *};
@@ -162,6 +163,7 @@ pub struct World {
     pub bay_look: (f64, f64),
     pub orbit: Option<crate::orbit::Orbit>,
     pub deck_walk: Option<crate::crew_deck::DeckWalk>,
+    explosions: explosion::History,
     meshes: HashMap<&'static str, Mesh>,
     pipelines: [RenderPipeline; 11],
     layout: BindGroupLayout,
@@ -269,9 +271,13 @@ impl World {
             "rock0",
             "rock1",
             "rock2",
+            "asteroid0",
+            "asteroid1",
+            "asteroid2",
             "comet_nucleus"
         );
         meshes.insert("quad", Mesh::quad(d));
+        meshes.insert("wreck_fragment", Mesh::new(d, &explosion::fragment_mesh(), "wreck_fragment"));
         for class in yorunge_core::ships::ShipClass::all() {
             let layout = crate::crew_deck::Layout::for_ship(class.spec().id);
             meshes.insert(layout.mesh, Mesh::new(d, &crate::crew_deck::mesh(layout), layout.mesh));
@@ -501,6 +507,7 @@ impl World {
             bay_look: (0., 0.),
             orbit: None,
             deck_walk: None,
+            explosions: explosion::History::default(),
             meshes,
             pipelines,
             layout,
@@ -653,6 +660,7 @@ impl World {
             (eye, cam)
         };
         let time = sim.time_sec;
+        let blast = self.explosions.update(sim, eye);
         let star = sys.bodies.iter().find(|b| b.kind == BodyKind::Star);
         let zero = Vec3::ZERO;
         let x = Vec3::new(1., 0., 0.);
@@ -897,7 +905,7 @@ impl World {
                 let dir=radial.scale(-1.);
                 // Smooth bilobed comet with a genuine textured dirty-ice
                 // material, not an angular asteroid or a resource node.
-                add(0,"comet_nucleus",nucleus,105.,elapsed*0.003,22.,dir,
+                add(0,"comet_nucleus",nucleus,145.,elapsed*0.003,22.,dir,
                     Vec3::new(0.58,0.58,0.55),[side,y,Vec3::new(-sn,0.,cs)]);
             }
         }
@@ -1077,6 +1085,11 @@ impl World {
             let (id, scale) = remote_ship_mesh(&p.ship_name);
             ship(id, p.pos, scale, p.dir);
         }
+        // Solid broken armor is rendered with other opaque geometry.
+        for fragment in blast.fragments {
+            add(2, "wreck_fragment", fragment.pos, fragment.radius, 0., 0.,
+                sys.sun_dir, zero, fragment.axes);
+        }
         for (i, d) in sim
             .drops
             .iter()
@@ -1106,20 +1119,24 @@ impl World {
             .asteroids
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.pos.dist(pilot.pos) <= 15000.)
+            .filter(|(_, a)| {
+                // Keep a rock until its angular diameter really drops below
+                // a pixel, instead of popping an entire belt at 15 km.
+                a.pos.dist(eye) <= (a.radius * 750.).clamp(15000., 78000.)
+            })
         {
             // Keep each asteroid's mesh and tilt stable as unrelated rocks
             // enter/leave the visibility radius during lateral motion.
             let (s, c) = (a.rot_phase + time * 0.14).sin_cos();
             let (st, ct) = (((i % 5) as f64 - 2.) * 0.28).sin_cos();
             add(
-                2,
-                ["rock0", "rock1", "rock2"][i % 3],
+                0,
+                ["asteroid0", "asteroid1", "asteroid2"][i % 3],
                 a.pos,
                 a.radius,
                 0.,
-                0.,
-                sys.sun_dir,
+                23.,
+                star.map_or(sys.sun_dir, |s| s.pos.sub(a.pos).norm()),
                 zero,
                 [
                     Vec3::new(c, 0., -s),
@@ -1154,7 +1171,7 @@ impl World {
         // Draw after opaque bodies so foreground planets eclipse the corona.
         for (b, color) in stars {
             let flare = if let Some((CelestialKind::SolarFlareDisplay,phase,elapsed)) = celestial {
-                (std::f64::consts::PI*phase).sin().max(0.) * (0.76+0.24*(elapsed*0.12).sin())
+                (0.20+0.80*(std::f64::consts::PI*phase).sin().max(0.)) * (0.82+0.18*(elapsed*0.041).sin())
             } else { 0. };
             let ratio = 1.65 + 0.65*flare;
             add(
@@ -1172,14 +1189,18 @@ impl World {
             // fixed to the stellar surface; foreground planets and the
             // star itself depth-occlude it naturally from any viewpoint.
             if flare>0.012 && b.pos.dist(eye)<b.radius*25. {
-                let normal=Vec3::new(0.78,0.31,0.44).norm();
-                let tangent=y.cross(normal).norm();
-                let binormal=normal.cross(tangent).norm();
                 let elapsed=celestial.map_or(0.,|e|e.2);
-                for strand in 0..3 {
+                // Separated anchored prominence groups leave a readable
+                // limb silhouette from different orbital viewpoints. Keep
+                // the previous segment budget: 3 × 18, not more objects.
+                let roots=[Vec3::new(0.78,0.31,0.44),Vec3::new(-0.82,0.22,-0.50),Vec3::new(0.12,-0.90,0.40)];
+                for (strand,root) in roots.iter().enumerate() {
+                    let normal=root.norm();
+                    let tangent=y.cross(normal).norm();
+                    let binormal=normal.cross(tangent).norm();
                     let f=strand as f64;
-                    let spread=0.20+f*0.12;
-                    let height=(0.18+0.096*f)*flare;
+                    let spread=0.22+f*0.10;
+                    let height=(0.28+0.060*f)*flare;
                     let point=|u:f64| {
                         let angle=(u-0.5)*2.*spread;
                         let tilt=(f-1.)*0.044+0.024*(u*std::f64::consts::PI*2.+f).sin();
@@ -1204,8 +1225,8 @@ impl World {
         }
 
         // True 3D depth-tested volumetric VFX: engine plumes, damaged ship smoke, and sparks.
-        let mut smoke_puffs: Vec<(f64, Vec3, f64, f64, Vec3)> = Vec::new();
-        let mut add_vfx: Vec<(Vec3, f64, f64, f64, Vec3, Vec3, Vec3)> = Vec::new();
+        let mut smoke_puffs = blast.smoke;
+        let mut add_vfx = blast.light;
         let basis_from_dir = |dir: Vec3| -> (Vec3, Vec3, Vec3) {
             let f = if dir.len() < 0.001 {
                 z.scale(-1.)
@@ -1681,7 +1702,7 @@ mod tests {
             let port_crossing = name.strip_prefix("port_crossing_");
             let port_approach = name.strip_prefix("port_approach_");
             let station_preview = space_station.or(port_crossing).or(port_approach);
-            if landing_frame.is_some() || station_preview.is_some() || gallery_preview || name.starts_with("touchdown_") || matches!(
+            if landing_frame.is_some() || station_preview.is_some() || gallery_preview || name.starts_with("touchdown_") || name.starts_with("ship_loss_") || matches!(
                 name,
                 "opening"
                     | "entry"
@@ -1739,7 +1760,7 @@ mod tests {
             } else if name != "transit" {
                 world.draw(&d, &q, &mut enc, &view, sim, 1280. / 720.);
             }
-            if matches!(
+            if name.starts_with("ship_loss_") || matches!(
                 name,
                 "cockpit"
                     | "navigation"
@@ -1789,7 +1810,15 @@ mod tests {
                 .flat_map(|p| p[..3].iter().copied())
                 .collect();
             read.unmap();
-            assert!(rgb.iter().filter(|&&v| v > 15).count() > 1000, "{name}");
+            if name == "ship_loss_black" {
+                assert!(rgb.iter().all(|&v| v < 4), "rescue screen not fully black");
+            } else {
+                assert!(rgb.iter().filter(|&&v| v > 15).count() > 1000, "{name}");
+            }
+            if name == "ship_loss_return" {
+                assert!(world.commands.iter().any(|(_,mesh)| *mesh=="shuttlebay"));
+                assert!(!world.commands.iter().any(|(pipeline,_)|*pipeline==1));
+            }
             if name == "inspect_bay" || gallery_preview {
                 assert!(world.commands.contains(&(6, "shuttlebay")));
                 assert!(world.commands.contains(&(6, "pedestrian_gallery")));
@@ -1826,6 +1855,9 @@ mod tests {
                 assert_eq!(world.commands.iter().filter(|&&(p,_)|p==10).count(), 1);
                 assert_eq!(world.commands.iter().filter(|&&(p,_)|p==2).count(), if name.ends_with("_construction") {0} else {6});
             }
+            if matches!(name,"celestial_asteroid_belt_far"|"celestial_asteroid_belt_near") {
+                assert!(world.commands.iter().filter(|(pipeline,mesh)| *pipeline==0 && mesh.starts_with("asteroid")).count()>=8);
+            }
             if name=="celestial_comet_passage_during" {
                 assert!(world.commands.contains(&(0,"comet_nucleus")));
             }
@@ -1852,6 +1884,8 @@ mod tests {
                     _ if name.starts_with("crew_deck_docked_") => std::env::var("WARPBOUND_DOCKED_DECK_FRAMES").ok(),
                     _ if name.ends_with("_side_monitor") => std::env::var("WARPBOUND_SIDE_MONITOR_FRAMES").ok(),
                     _ if name.starts_with("crew_deck_") => std::env::var("WARPBOUND_DECK_FRAMES").ok(),
+                    _ if name.starts_with("ship_loss_") => std::env::var("WARPBOUND_SHIP_LOSS_FRAMES").ok(),
+                    _ if name.starts_with("explosion_") => std::env::var("WARPBOUND_EXPLOSION_FRAMES").ok(),
                     _ if name.starts_with("celestial_") => std::env::var("WARPBOUND_CELESTIAL_FRAMES").ok(),
                     _ => None,
                 }
@@ -1865,6 +1899,57 @@ mod tests {
             rgb
         };
 
+        if std::env::var_os("WARPBOUND_SHIP_LOSS_FRAMES").is_some() {
+            let mut s=Simulation::new();
+            s.pilot.docked_station_id=Some("merkez_limani".into());
+            for name in ["ship_loss_title","ship_loss_black","ship_loss_return"] { render(&s,name); }
+            return;
+        }
+        if std::env::var_os("WARPBOUND_EXPLOSION_FRAMES").is_some() {
+            // Fixture exercises the actual Metal/Vulkan depth-tested pipelines
+            // with a fixed camera, normal craft scale and a time-continuous
+            // sequence rather than a separate illustrative renderer.
+            let mut s = Simulation::new();
+            let original_body = s.universe.systems[0].bodies.iter()
+                .find(|b| b.kind == BodyKind::Planet).unwrap().clone();
+            s.pilot.pos = Vec3::ZERO;
+            s.pilot.basis = Basis::identity();
+            s.pilot.docked_station_id = None;
+            s.universe.systems[0].bodies.clear();
+            s.universe.systems[0].stations.clear();
+            s.universe.systems[0].asteroids.clear();
+            s.universe.systems[0].sky = Sky::Clear;
+            s.economy.npcs.clear();
+            s.raiders.clear();
+            s.remote_players.clear();
+            let baseline = render(&s, "explosion_before");
+            s.pilot.explosion_pos = Some(Vec3::new(0., 0., 680.));
+            for (time, phase) in [(0.04,"flash"), (0.24,"gas"), (0.64,"breakup"),
+                (1.20,"fragments"), (2.10,"fading"), (2.70,"after")] {
+                s.time_sec = time;
+                s.pilot.explosion_timer = (0.85_f64 - time).max(0.);
+                if s.pilot.explosion_timer == 0. { s.pilot.explosion_pos = None; }
+                let frame = render(&s, &format!("explosion_{phase}"));
+                if phase == "flash" || phase == "gas" || phase == "breakup" {
+                    let changed = frame.iter().zip(&baseline).filter(|(a,b)| a.abs_diff(**b)>15).count();
+                    assert!(changed > 200, "{phase}: blast should be visible ({changed} channels)");
+                }
+            }
+            // A planet larger than all local ejecta must occlude the burst.
+            let mut front = original_body;
+            front.pos = Vec3::new(0.,0.,350.);
+            front.radius = 210.;
+            front.has_rings = false;
+            s.universe.systems[0].bodies.push(front);
+            s.time_sec = 3.0;
+            let reference = render(&s,"explosion_occluded_reference");
+            s.pilot.explosion_timer = 0.68;
+            s.pilot.explosion_pos = Some(Vec3::new(0.,0.,850.));
+            let behind = render(&s,"explosion_occluded");
+            let changed = behind.iter().zip(&reference).filter(|(a,b)| a.abs_diff(**b)>3).count();
+            assert!(changed <= 16,"depth leak: {changed} channels");
+            return;
+        }
         if std::env::var_os("WARPBOUND_DOCKED_DECK_FRAMES").is_some() {
             for class in yorunge_core::ships::ShipClass::all() {
                 let mut docked = Simulation::new();
@@ -1967,6 +2052,15 @@ mod tests {
                     s.pilot.basis=Basis::from_forward(head.sub(s.pilot.pos));
                     render(&s,"celestial_comet_close");
                 }
+            }
+            let mut belt_view=Simulation::new();
+            let belt=belt_view.universe.systems[0].bodies.iter().find(|b|b.kind==BodyKind::AsteroidBelt).unwrap().clone();
+            belt_view.universe.systems[0].stations.clear();
+            belt_view.economy.npcs.clear();
+            for (name,distance) in [("celestial_asteroid_belt_far",22000.),("celestial_asteroid_belt_near",2600.)] {
+                belt_view.pilot.pos=belt.pos.add(Vec3::new(0.,600.,distance));
+                belt_view.pilot.basis=Basis::from_forward(belt.pos.sub(belt_view.pilot.pos));
+                render(&belt_view,name);
             }
             return;
         }
