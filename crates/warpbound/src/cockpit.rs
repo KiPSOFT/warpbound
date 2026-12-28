@@ -574,7 +574,13 @@ impl Interface {
         );
         if self.net.route(s, cmd.clone()) {
             self.refresh = 0.;
-            self.until = 0.;
+            if cmd["cmd"] == "start_autopilot" {
+                self.toast = tr(self.en, "Otopilot isteği gönderildi · Sunucu bekleniyor",
+                    "Autopilot requested · Awaiting server").into();
+                self.until = s.time_sec + 8.;
+            } else {
+                self.until = 0.;
+            }
             if close_nav {
                 self.menu = false;
             }
@@ -1048,6 +1054,7 @@ impl Interface {
             }
         }
         let mut uni_shown = false;
+        let mut desktop_notice_bottom: f32 = 64.;
         let mut notices_bottom: f32 = if mobile.compact { 56. } else { 65. };
         if !self.menu && !mobile.compact {
             let banner_text = if s.time_sec < self.uni_banner_until
@@ -1094,7 +1101,9 @@ impl Interface {
                     let msg = if summary.is_empty() {
                         format!("🌌 UNIVERSEA: {title}")
                     } else {
-                        format!("🌌 UNIVERSEA · {title}: {summary}")
+                        let concise: String = summary.chars().take(140).collect();
+                        let more = if concise.len() < summary.len() { "…" } else { "" };
+                        format!("🌌 UNIVERSEA · {title}: {concise}{more}")
                     };
                     Some((GOLD, msg))
                 } else {
@@ -1105,10 +1114,10 @@ impl Interface {
             };
             if let Some((col, msg)) = banner_text {
                 uni_shown = true;
-                Area::new("universea-event-banner".into())
+                let banner = Area::new("universea-event-banner".into())
                     .order(Order::Foreground)
                     .interactable(false)
-                    .anchor(Align2::CENTER_TOP, [0., 52.])
+                    .anchor(Align2::RIGHT_TOP, [-14., desktop_notice_bottom])
                     .show(ctx, |ui| {
                         Frame::NONE
                             .fill(Color32::from_rgba_unmultiplied(12, 18, 32, 224))
@@ -1116,7 +1125,7 @@ impl Interface {
                             .corner_radius(10.)
                             .inner_margin(Margin::symmetric(14, 7))
                             .show(ui, |ui| {
-                                ui.set_max_width((rect.width() - 48.).clamp(240., 760.));
+                                ui.set_width(268.);
                                 ui.add(
                                     Label::new(RichText::new(msg).size(12.5).color(col))
                                         .wrap()
@@ -1124,6 +1133,7 @@ impl Interface {
                                 );
                             });
                     });
+                desktop_notice_bottom = banner.response.rect.bottom() - rect.top() + 8.;
             }
         }
         if s.time_sec < self.hit_until {
@@ -1179,10 +1189,10 @@ impl Interface {
                         .order(Order::Foreground)
                         .interactable(false)
                         .anchor(
-                            Align2::LEFT_TOP,
+                            if mobile.compact { Align2::LEFT_TOP } else { Align2::RIGHT_TOP },
                             [
-                                if mobile.compact { 8. } else { 14. },
-                                if mobile.compact { notices_bottom } else { 56. },
+                                if mobile.compact { 8. } else { -14. },
+                                if mobile.compact { notices_bottom } else { desktop_notice_bottom },
                             ],
                         )
                         .show(ctx, |ui| {
@@ -1192,7 +1202,7 @@ impl Interface {
                                 .corner_radius(8.)
                                 .inner_margin(Margin::symmetric(11, 8))
                                 .show(ui, |ui| {
-                                    ui.set_max_width(rect.width().min(330.) - 28.);
+                                    ui.set_width(if mobile.compact { rect.width().min(330.) - 28. } else { 268. });
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.;
                                         // Animated 7-bar radio waveform
@@ -1245,7 +1255,6 @@ impl Interface {
         self.touch_strafe = 0.;
         self.touch_roll = 0.;
         self.touch_boost = false;
-        let comms_active = !self.menu && self.comms.as_ref().is_some_and(|c| s.time_sec < c.until);
         if !self.menu && !docked && pilot.fuel <= 0.5 {
             self.mouse_blocked = true;
             Area::new("fuel-alert-card".into())
@@ -1599,13 +1608,9 @@ impl Interface {
             self.touch_boost = self.touch_turbo && self.touch_fwd > 0.;
         }
         if !self.menu {
-            let mission_y = if mobile.compact {
-                notices_bottom
-            } else if comms_active {
-                142.
-            } else {
-                65.
-            };
+            // Missions and the checklist own the left column. Universea and
+            // radio use the measured right column, never a guessed text height.
+            let mission_y = if mobile.compact { notices_bottom } else { 65. };
             let mut checklist_y = mission_y;
             if let Some(m) = data["active_missions"].get(0) {
                 let mission_w = if rect.width() < 560. { 195. } else { 245. };
@@ -1627,6 +1632,26 @@ impl Interface {
                                         english::mission_time(en, m)
                                     ),
                                 );
+                            }
+                            if !docked && !external && pilot.autopilot.is_none()
+                                && m["id"] == "gorev_ilk_kurye" {
+                                ui.separator();
+                                let hint = if mobile.short && mobile.compact {
+                                    if self.touch_ui { tr(en, "Sürükle · İleri basılı", "Drag · Hold Forward") }
+                                    else { tr(en, "Fareyle dön · W basılı", "Mouse to turn · Hold W") }
+                                } else if self.touch_ui {
+                                    tr(en, "Altın hedefe doğru sürükle. İleri tuşunu basılı tut.",
+                                        "Drag toward the gold target. Hold Forward.")
+                                } else {
+                                    tr(en, "Fareyi altın hedefe yönelt. W’yi basılı tutarak hızlan.",
+                                        "Move the mouse toward the gold target. Hold W to accelerate.")
+                                };
+                                ui.label(RichText::new(hint).size(12.).color(WHITE));
+                                ui.label(RichText::new(if self.touch_ui {
+                                    tr(en,"Otopilot: Seyir menüsü", "Autopilot: Nav menu")
+                                } else {
+                                    tr(en,"M → Otopilot", "M → Autopilot")
+                                }).size(11.5).color(GOLD));
                             }
                         });
                     });
@@ -1675,16 +1700,17 @@ impl Interface {
                             ui,
                             CYAN,
                             format!(
-                                "{}  ·  {}  ·  {:.0} s",
+                                "{}  ·  {}  ·  {}  ·  {:.0} s",
+                                tr(en, "OTOPİLOT AKTİF", "AUTOPILOT ACTIVE"),
                                 if en {
                                     english::message(&ap.target_name)
                                 } else {
                                     ap.target_name.clone()
                                 },
                                 if en {
-                                    pilot.flight_status().code()
+                                    pilot.flight_status().code().replace('_', " ").to_uppercase()
                                 } else {
-                                    pilot.flight_status().label_tr()
+                                    pilot.flight_status().label_tr().to_owned()
                                 },
                                 ap.total_eta_sec
                             ),
@@ -1697,7 +1723,9 @@ impl Interface {
                                 .show_percentage(),
                         );
                     }
-                    if s.time_sec < self.until && !(mobile.compact && mobile.short && !docked) {
+                    if s.time_sec < self.until && !(mobile.compact && mobile.short && !docked)
+                        && !(pilot.autopilot.is_some() && self.toast.starts_with(tr(en,
+                            "Otopilot isteği gönderildi", "Autopilot requested"))) {
                         notice(ui, GOLD, self.toast.clone());
                     }
                     if self.net.can_name_planets()
@@ -2030,6 +2058,58 @@ pub fn render_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_flight_hints_and_autopilot_feedback_survive_long_simultaneous_notices() {
+        use crate::tts::{ActiveComms, VoiceRole};
+        fn positions(shape: &egui::epaint::Shape, needle: &str, out: &mut Vec<Rect>) {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text.contains(needle) =>
+                    out.push(t.galley.rect.translate(t.pos.to_vec2())),
+                egui::epaint::Shape::Vec(children) => {
+                    for child in children { positions(child, needle, out); }
+                }
+                _ => {}
+            }
+        }
+        for (w,h,en) in [(1280.,720.,true),(820.,500.,false)] {
+            let ctx=Context::default();
+            let mut ui=Interface::new(&ctx);
+            ui.en=en;
+            ui.net.initialized=true;
+            ui.uni_banner= "Universea duyurusu. ".repeat(14);
+            ui.uni_banner_en= "Universea announcement. ".repeat(14);
+            ui.uni_banner_until=100.;
+            ui.comms=Some(ActiveComms {role:VoiceRole::Npc,speaker:"Convoy".into(),
+                text:"Long radio message from the supply convoy. ".repeat(6),until:100.});
+            let mut sim=Simulation::new();
+            let screen=Rect::from_min_size(Pos2::ZERO,vec2(w,h));
+            let frame=|ui:&mut Interface,sim:&mut Simulation| ctx.run(
+                RawInput{screen_rect:Some(screen),focused:true,..Default::default()},
+                |ctx|ui.show(ctx,sim,&mut None,(0.,0.)));
+            let _=frame(&mut ui,&mut sim);
+            let output=frame(&mut ui,&mut sim);
+            let find=|needle:&str| {
+                let mut result=Vec::new();
+                for clip in &output.shapes { positions(&clip.shape,needle,&mut result); }
+                result
+            };
+            let mission=find(tr(en,"AKTİF GÖREV","ACTIVE MISSION"));
+            let hints=find(tr(en,"W’yi basılı tutarak","Hold W to accelerate"));
+            let banner=find(tr(en,"Universea duyurusu","Universea announcement"));
+            let radio=find(tr(en,"KONVOY TELSİZİ","CONVOY COMMS"));
+            assert!(!mission.is_empty() && !hints.is_empty() && !banner.is_empty() && !radio.is_empty(), "{w}: missing mission, hint, banner or radio");
+            assert!(mission[0].right()<banner[0].left() && hints[0].right()<radio[0].left());
+            assert!(banner[0].bottom() <= radio[0].top(), "the radio must be below the measured Universea banner");
+            ui.command(&mut sim,json!({"cmd":"start_autopilot","system_id":"merkez","station_id":"yorunge_pazari"}));
+            assert!(sim.pilot.autopilot.is_some());
+            let _=frame(&mut ui,&mut sim);
+            let output=frame(&mut ui,&mut sim);
+            let mut found=Vec::new();
+            for clip in &output.shapes {positions(&clip.shape,tr(en,"OTOPİLOT AKTİF","AUTOPILOT ACTIVE"),&mut found);}
+            assert!(!found.is_empty(), "confirmed autopilot status missing");
+        }
+    }
 
     #[test]
     fn full_and_low_shield_and_revealed_base_hull_are_visible_on_desktop_and_compact_hud() {

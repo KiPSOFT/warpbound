@@ -62,6 +62,86 @@ fn bezel(p: &Painter, r: Rect, k: f32) {
         for y in [r.top()+5.5*k,r.bottom()-5.5*k]{ screw(p,pos2(x,y),k); }
     }
 }
+// Navigation is intentionally separate from combat markers. A selected known
+// destination remains locatable outside the camera frustum without revealing
+// hidden combat targets or changing targeting/flight physics.
+fn nav_window(r: Rect, deck: f32, compact: bool) -> Rect {
+    let side = if compact { (r.width() * 0.17).min(65.) }
+        else { (r.width() * 0.215).min(275.) };
+    let top = if compact { if r.height() < 465. { 78. } else { 190. } } else { 90. };
+    let bottom = if compact { if r.height() < 465. { deck + 20. } else { deck + 130. } }
+        else { deck + 57. };
+    Rect::from_min_max(r.min + vec2(side, top), r.max - vec2(side, bottom))
+}
+
+fn nav_pointer(r: Rect, safe: Rect, local: Vec3) -> Option<(Pos2, Vec2, bool)> {
+    if !safe.is_positive() || local.len_sq() < 0.01 { return None; }
+    let projected = r.center() + vec2(local.x as f32, -local.y as f32)
+        * (r.height() * 0.83 / local.z.max(1.) as f32);
+    if local.z > 2.5 && safe.contains(projected) {
+        return Some((projected, Vec2::ZERO, true));
+    }
+    // For a destination behind the ship turn horizontally toward the shorter
+    // yaw direction. Exactly astern can be reached by either turn.
+    let dir = if local.z <= 0. {
+        vec2(if local.x < 0. { -1. } else { 1. }, 0.)
+    } else {
+        (projected - r.center()).normalized()
+    };
+    let outward = if dir.length_sq() < 0.01 { Vec2::X } else { dir };
+    let inset = safe.shrink(12.);
+    if !inset.is_positive() { return None; }
+    let half = inset.size() * 0.5;
+    let scale = (half.x / outward.x.abs().max(0.0001))
+        .min(half.y / outward.y.abs().max(0.0001));
+    Some((inset.center() + outward * scale, outward, false))
+}
+
+fn navigation_marker(p: &Painter, r: Rect, safe: Rect, local: Vec3,
+    name: &str, distance: f64, blocked: bool, en: bool) {
+    let Some((at, dir, on)) = nav_pointer(r, safe, local) else { return; };
+    let color = GOLD;
+    if on && !blocked {
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                let corner = at + vec2(x, y) * 19.;
+                line(p, corner, corner - vec2(x * 10., 0.), 2.3, color);
+                line(p, corner, corner - vec2(0., y * 10.), 2.3, color);
+            }
+        }
+    } else if !on {
+        let side = dir.rot90() * 9.;
+        p.add(Shape::convex_polygon(vec![
+            at + dir * 12., at - dir * 8. + side, at - dir * 8. - side
+        ], color, Stroke::new(1_f32, Color32::BLACK)));
+    } else {
+        // A navigation cue does not imply line of sight through a solid body.
+        p.circle_stroke(at, 13., Stroke::new(2_f32, color));
+    }
+    let caption = if blocked { tr(en, "ROTA · ENGEL", "NAV · OBSTRUCTED") }
+        else if on { tr(en, "HEDEF", "DESTINATION") }
+        else { tr(en, "HEDEFE DÖN", "TURN TO TARGET") };
+    let title = format!("{name} · {:.2} km", distance / 1000.);
+    let max_width = (safe.width() - 4.).max(20.);
+    let font = FontId::proportional(if r.width() < 560. { 11. } else { 13. });
+    let galley = p.layout(title, font.clone(), WHITE, max_width - 10.);
+    let cap = p.layout_no_wrap(caption.into(), FontId::proportional(10.), color);
+    let size = vec2(galley.size().x.max(cap.size().x) + 12., galley.size().y + cap.size().y + 8.);
+    let center = if on { at + vec2(0., 24. + size.y * 0.5) }
+        else { at - dir * (18. + size.x * 0.5 * dir.x.abs() + size.y * 0.5 * dir.y.abs()) };
+    let label_area = safe.shrink(2.);
+    let half = size * 0.5;
+    let fit = |value: f32, min: f32, max: f32, pad: f32| {
+        if min + pad > max - pad { (min + max) * 0.5 } else { value.clamp(min + pad, max - pad) }
+    };
+    let c = pos2(fit(center.x, label_area.left(), label_area.right(), half.x),
+        fit(center.y, label_area.top(), label_area.bottom(), half.y));
+    let bg = Rect::from_center_size(c, size);
+    p.rect(bg, 4., Color32::from_black_alpha(222), Stroke::new(1_f32, color.gamma_multiply(0.75)), StrokeKind::Inside);
+    p.galley(pos2(c.x - cap.size().x * 0.5, bg.top()+3.), cap.clone(), color);
+    p.galley(pos2(c.x - galley.size().x * 0.5, bg.top()+4.+cap.size().y), galley, WHITE);
+}
+
 impl Interface {
     pub(super) fn paint(
         &mut self,
@@ -89,13 +169,13 @@ impl Interface {
         let target = a.target_id.as_deref().unwrap_or("");
         let mark = |id: &str, name: &str, pos: Vec3, site: bool| {
             let selected = a.target_id.as_deref() == Some(id);
-
+            if selected { return; } // Draw the selected navigation cue last.
             let Some(at) = screen(pos) else { return };
             if !r.contains(at) {
                 return;
             }
             let dist = pos.dist(eye);
-            if !selected && dist > 16000. {
+            if dist > 16000. {
                 return;
             }
             let ray = pos.sub(eye).norm();
@@ -111,7 +191,7 @@ impl Interface {
             }
             let color = if id.starts_with("kb_") {
                 RED
-            } else if selected || site {
+            } else if site {
                 GOLD
             } else {
                 CYAN.gamma_multiply(0.8)
@@ -209,12 +289,6 @@ impl Interface {
                     ncol,
                 );
             }
-            for b in &sys.bodies {
-                if a.target_id.as_deref() == Some(&b.id) {
-                    let name = if self.en { b.name_en.as_deref().unwrap_or(&b.name) } else { &b.name };
-                    mark(&b.id, name, b.pos, false);
-                }
-            }
             effects::targets(
                 p,
                 r,
@@ -228,6 +302,22 @@ impl Interface {
                 },
                 self.en,
             );
+            if let Some((name, point)) = sys.stations.iter().find(|st| st.id == target)
+                .map(|st| (st.name_en.as_deref().filter(|_| self.en).unwrap_or(&st.name), st.pos))
+                .or_else(|| sys.bodies.iter().find(|b| b.id == target)
+                    .map(|b| (b.name_en.as_deref().filter(|_| self.en).unwrap_or(&b.name), b.pos))) {
+                let delta = point.sub(eye);
+                let distance = delta.len();
+                let ray = delta.norm();
+                let blocked = sys.bodies.iter().any(|b| {
+                    b.id != target && matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon)
+                        && { let d = b.pos.sub(eye).dot(ray);
+                            d > 0. && d < distance && eye.add(ray.scale(d)).dist(b.pos) < b.radius }
+                });
+                let safe = nav_window(r, if compact {54.} else {172.*k}, compact);
+                navigation_marker(p, r, safe, cam.world_to_local(delta), name.strip_prefix("🏗️ ").unwrap_or(name),
+                    distance, blocked, self.en);
+            }
         }
         let boost = (s.input.boost && s.input.thrust_fwd > 0.)
             || a.autopilot.as_ref().is_some_and(|ap| ap.turbo);
@@ -697,5 +787,34 @@ impl Interface {
             GOLD,
         );
         172. * k
+    }
+}
+
+
+#[cfg(test)]
+mod nav_tests {
+    use super::*;
+    #[test]
+    fn selected_destination_has_direction_when_outside_view_or_behind() {
+        for (w,h,compact) in [(1280.,720.,false),(390.,844.,true),(667.,270.,true)] {
+            let r=Rect::from_min_size(Pos2::ZERO,vec2(w,h));
+            let safe=nav_window(r,if compact {54.} else {172.},compact);
+            assert!(safe.is_positive());
+            let (_,_,on)=nav_pointer(r,safe,Vec3::new(0.,0.,1000.)).unwrap();
+            assert!(on);
+            for (local,sx,sy) in [
+                (Vec3::new(1000.,0.,100.),1.,0.),
+                (Vec3::new(-1000.,0.,100.),-1.,0.),
+                (Vec3::new(0.,1000.,100.),0.,-1.),
+                (Vec3::new(0.,-1000.,100.),0.,1.),
+                (Vec3::new(-1.,0.,-1000.),-1.,0.),
+                (Vec3::new(0.,0.,-1000.),1.,0.),
+            ] {
+                let (at,dir,on)=nav_pointer(r,safe,local).unwrap();
+                assert!(!on && safe.contains(at));
+                assert_eq!(dir.x.signum() * (dir.x.abs()>0.01) as u8 as f32,sx);
+                assert_eq!(dir.y.signum() * (dir.y.abs()>0.01) as u8 as f32,sy);
+            }
+        }
     }
 }
