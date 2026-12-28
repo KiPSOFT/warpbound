@@ -30,6 +30,9 @@ impl Layout {
 pub struct DeckWalk {
     pub layout: Layout,
     pub pos: Vec3,
+    // A walk belongs to the state in which it began; docking/undocking or
+    // changing ship returns the player to the controls before switching scenes.
+    berth: Option<String>,
     yaw: f64,
     pitch: f64,
     last: Option<(f64, f64)>,
@@ -39,13 +42,17 @@ pub struct DeckWalk {
 }
 impl DeckWalk {
     pub fn available(pilot: &PilotState) -> bool {
-        pilot.docked_station_id.is_none()
-            && !pilot.autopilot.as_ref().is_some_and(|ap| ap.stage == AutopilotStage::Docking)
+        !pilot.autopilot.as_ref().is_some_and(|ap| ap.stage == AutopilotStage::Docking)
+    }
+    pub fn valid_for(&self, pilot: &PilotState) -> bool {
+        Self::available(pilot)
+            && self.berth == pilot.docked_station_id
+            && self.layout.mesh == Layout::for_ship(pilot.ship.spec().id).mesh
     }
     pub fn new(pilot: &PilotState) -> Self {
         let layout = Layout::for_ship(pilot.ship.spec().id);
         Self { layout, pos: Vec3::new(0., 16.5, layout.half_length - 12.),
-            yaw: std::f64::consts::PI, pitch: 0., last: None, dragging: false,
+            berth: pilot.docked_station_id.clone(), yaw: std::f64::consts::PI, pitch: 0., last: None, dragging: false,
             touch_forward: 0., touch_right: 0. }
     }
     pub fn button(&mut self, down: bool) {
@@ -80,7 +87,11 @@ impl DeckWalk {
         }
     }
     pub fn camera(&self, pilot: &PilotState) -> (Vec3, Basis) {
-        let b = pilot.basis;
+        self.camera_in(pilot.pos, pilot.basis, 1.)
+    }
+    /// Same walking controls, transformed into a render-only berth scene.
+    /// Only position scales; camera axes remain normalized.
+    pub fn camera_in(&self, origin: Vec3, b: Basis, scale: f64) -> (Vec3, Basis) {
         let local = |v: Vec3| b.right.scale(v.x).add(b.up.scale(v.y)).add(b.forward.scale(v.z));
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
@@ -89,7 +100,7 @@ impl DeckWalk {
             up: local(Vec3::new(-sy*sp, cp, -cy*sp)),
             forward: local(Vec3::new(sy*cp, sp, cy*cp)),
         };
-        (pilot.pos.add(local(self.pos)), basis)
+        (origin.add(local(self.pos).scale(scale)), basis)
     }
 }
 
@@ -727,7 +738,19 @@ mod tests {
         s.pilot.autopilot = None;
         assert!(DeckWalk::available(&s.pilot));
         s.pilot.docked_station_id=Some("merkez_limani".into());
-        assert!(!DeckWalk::available(&s.pilot));
+        assert!(DeckWalk::available(&s.pilot));
+        assert!(!walk.valid_for(&s.pilot), "arriving flight walk must end");
+        let mut docked = DeckWalk::new(&s.pilot);
+        assert!(docked.valid_for(&s.pilot));
+        let pose = s.pilot.pos;
+        let fuel = s.pilot.fuel;
+        let local = docked.pos;
+        for _ in 0..40 { docked.step(1.,0.,0.05); s.set_input(0.,0.,0.,0.,0.); s.step(0.05); }
+        assert!(docked.pos.dist(local) > 10.);
+        assert_eq!(s.pilot.pos, pose);
+        assert_eq!(s.pilot.fuel, fuel);
+        s.pilot.docked_station_id = None;
+        assert!(!docked.valid_for(&s.pilot), "departing docked walk must end");
     }
     #[test]
     fn manual_flight_walk_has_no_autopilot_or_thrust_side_effect() {

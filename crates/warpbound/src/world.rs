@@ -586,6 +586,35 @@ impl World {
             pass.draw_indexed(0..m.count, 0, 0..1);
         }
     }
+    /// The onboard cabin occupies the same local berth as the landed hull.
+    /// Reuse the real landing transform, fitting the interior to the hull's
+    /// bounds while preserving its proportions and the hangar's geometry.
+    fn walk_frame(&self, sim: &Simulation, walk: &crate::crew_deck::DeckWalk) -> (Vec3, Basis, f64) {
+        let pilot = &sim.pilot;
+        if let Some((_, st)) = pilot.docked_station_id.as_deref().and_then(|id| sim.universe.find_station(id)) {
+            let id = pilot.ship.spec().id;
+            let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
+            let landed = landing::sample(bounds, player_ship_scale(id), 1., 16./9., st.under_construction);
+            let size = bounds.max.sub(bounds.min).scale(landed.scale);
+            // Mesh reaches wall frames at +/- width, length and from -2 to 32.
+            // Fit all three dimensions with a small clearance from the hull.
+            let scale = (size.x / (2.*(walk.layout.half_width + 2.)))
+                .min(size.z / (2.*(walk.layout.half_length + 2.)))
+                .min(size.y / 36.) * 0.94;
+            let center = bounds.max.add(bounds.min).scale(0.5 * landed.scale);
+            let origin = landed.ship.add(landed.axes.local_to_world(
+                Vec3::new(center.x, center.y - 15.*scale, center.z)));
+            (origin, landed.axes, scale.max(0.001))
+        } else {
+            (pilot.pos, pilot.basis, 1.)
+        }
+    }
+    pub fn walk_basis(&self, sim: &Simulation) -> Option<Basis> {
+        let walk = self.deck_walk.as_ref().filter(|walk| walk.valid_for(&sim.pilot))?;
+        if sim.pilot.docked_station_id.is_none() { return Some(walk.camera(&sim.pilot).1); }
+        let (origin, basis, scale) = self.walk_frame(sim, walk);
+        Some(walk.camera_in(origin, basis, scale).1)
+    }
     fn prepare(&mut self, sim: &Simulation, aspect: f64) {
         self.bytes.clear();
         self.commands.clear();
@@ -612,9 +641,10 @@ impl World {
                 let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
                 landing::sample(bounds, player_ship_scale(id), self.bay_progress, aspect, station.under_construction)
             });
-        let deck_walk = self.deck_walk.clone().filter(|_| crate::crew_deck::DeckWalk::available(pilot));
-        let (eye, cam) = if let Some(walk) = &deck_walk {
-            walk.camera(pilot)
+        let deck_walk = self.deck_walk.clone().filter(|walk| walk.valid_for(pilot) && landing.is_none());
+        let walk_frame = deck_walk.as_ref().map(|walk| self.walk_frame(sim, walk));
+        let (eye, cam) = if let (Some(walk), Some((origin, basis, scale))) = (&deck_walk, walk_frame) {
+            walk.camera_in(origin, basis, scale)
         } else if let Some(shot) = landing {
             (shot.eye, shot.camera)
         } else if berth.is_some() {
@@ -631,7 +661,8 @@ impl World {
         let identity = [x, y, z];
         // Column-major projection with WebGL's focal length and wgpu's [0,1] depth.
         let far = 280000.;
-        let near = 2.5;
+        // Keep the cabin's near clip proportional at berth scale.
+        let near = 2.5 * walk_frame.map_or(1., |(_,_,scale)| scale);
         let k = far / (far - near);
         let mut add = |pipeline,
                        id: &'static str,
@@ -735,10 +766,9 @@ impl World {
                 (k == CelestialKind::MeteorOutburst).then_some(t)).unwrap_or(-1.),
                 if celestial.is_some_and(|e| e.0 == CelestialKind::CometPassage) { comet_scale } else { 0. }), comet_dir, away],
         );
-        if let Some(walk) = &deck_walk {
-            let b = pilot.basis;
+        if let (Some(walk), Some((origin, b, scale))) = (&deck_walk, walk_frame) {
             let accent = walk.layout.accent;
-            add(10, walk.layout.mesh, pilot.pos, 1.,
+            add(10, walk.layout.mesh, origin, scale,
                 (pilot.fuel / pilot.ship.max_fuel().max(1.)).clamp(0.,1.),
                 (pilot.hull / pilot.ship.max_hull().max(1.)).clamp(0.,1.),
                 Vec3::new(walk.layout.half_width,walk.layout.half_length,walk.layout.bays as f64),
@@ -759,7 +789,8 @@ impl World {
                 Shipyard => Vec3::new(0.22, 0.69, 1.),
             };
             let gate = landing::gate_open(self.bay_progress);
-            let bay_origin = if let Some((horizontal, vertical)) = self.bay_camera {
+            let bay_origin = if deck_walk.is_some() { zero }
+            else if let Some((horizontal, vertical)) = self.bay_camera {
                 Vec3::new(
                     -horizontal * 5.0 - (time * 0.46).sin() * 1.1,
                     vertical * 1.8 - 0.5,
@@ -797,7 +828,7 @@ impl World {
                 );
                 return;
             }
-            if landing.is_some() {
+            if landing.is_some() || deck_walk.is_some() {
                 add(6, "bay", bay_origin, 1., 0., 0., zero, accent, identity);
             }
             add(6, "shuttlebay", bay_origin, 1., shadow_radius, 1., shadow, accent, identity);
@@ -1603,7 +1634,12 @@ mod tests {
             world.orbit = name.starts_with("external").then(Default::default);
             world.deck_walk = name.starts_with("crew_deck_").then(|| {
                 let mut w = crate::crew_deck::DeckWalk::new(&sim.pilot);
-                if name.ends_with("_side_monitor") {
+                if name.starts_with("crew_deck_docked_") {
+                    w.pos = Vec3::new(0., 16.5, w.layout.half_length*(1.-1./w.layout.bays as f64));
+                    w.touch_start(0.,0.);
+                    w.look(-std::f64::consts::FRAC_PI_2/0.006, 0.);
+                    w.button(false);
+                } else if name.ends_with("_side_monitor") {
                     w.pos=Vec3::new(w.layout.half_width-9.,16.5,w.layout.half_length*(1.-1./w.layout.bays as f64));
                     w.touch_start(0.,0.);
                     w.look(-std::f64::consts::FRAC_PI_2/0.006,0.93/0.006);
@@ -1617,6 +1653,9 @@ mod tests {
                 }
                 w
             });
+            if name.starts_with("crew_deck_docked_") {
+                world.bay_progress = 1.;
+            }
             if name.starts_with("external_") {
                 let camera = world.orbit.as_mut().unwrap();
                 camera.button(true);
@@ -1782,6 +1821,11 @@ mod tests {
             if name.starts_with("crew_deck_") {
                 assert!(world.commands.contains(&(10, crate::crew_deck::Layout::for_ship(sim.pilot.ship.spec().id).mesh)));
             }
+            if name.starts_with("crew_deck_docked_") {
+                assert!(world.commands.contains(&(6, if name.ends_with("_construction") {"construction_hangar"} else {"shuttlebay"})));
+                assert_eq!(world.commands.iter().filter(|&&(p,_)|p==10).count(), 1);
+                assert_eq!(world.commands.iter().filter(|&&(p,_)|p==2).count(), if name.ends_with("_construction") {0} else {6});
+            }
             if name=="celestial_comet_passage_during" {
                 assert!(world.commands.contains(&(0,"comet_nucleus")));
             }
@@ -1805,6 +1849,7 @@ mod tests {
                     _ if name.starts_with("construction_") => {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
+                    _ if name.starts_with("crew_deck_docked_") => std::env::var("WARPBOUND_DOCKED_DECK_FRAMES").ok(),
                     _ if name.ends_with("_side_monitor") => std::env::var("WARPBOUND_SIDE_MONITOR_FRAMES").ok(),
                     _ if name.starts_with("crew_deck_") => std::env::var("WARPBOUND_DECK_FRAMES").ok(),
                     _ if name.starts_with("celestial_") => std::env::var("WARPBOUND_CELESTIAL_FRAMES").ok(),
@@ -1820,6 +1865,19 @@ mod tests {
             rgb
         };
 
+        if std::env::var_os("WARPBOUND_DOCKED_DECK_FRAMES").is_some() {
+            for class in yorunge_core::ships::ShipClass::all() {
+                let mut docked = Simulation::new();
+                docked.pilot.ship.class = *class;
+                docked.pilot.docked_station_id = Some("merkez_limani".into());
+                let name = class.spec().id;
+                let normal = render(&docked, &format!("crew_deck_docked_{name}"));
+                docked.universe.systems[0].stations[0].under_construction = true;
+                let building = render(&docked, &format!("crew_deck_docked_{name}_construction"));
+                assert_ne!(normal, building, "the window must show the surrounding station");
+            }
+            return;
+        }
         if std::env::var_os("WARPBOUND_GALLERY_FRAMES").is_some() {
             sim.pilot.ship.class = yorunge_core::ships::ShipClass::Atlas;
             for station in ["hub", "research", "mining", "outpost", "refinery", "shipyard", "construction_station"] {

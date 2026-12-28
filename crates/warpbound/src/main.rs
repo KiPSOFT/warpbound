@@ -298,8 +298,8 @@ impl Renderer {
         self.world.deck_walk = self.cockpit.walk().cloned();
         if self.world.deck_walk.is_some() { self.world.orbit = None; }
         let aspect = self.config.width as f64 / self.config.height as f64;
-        let basis = if let Some(walk) = &self.world.deck_walk {
-            walk.camera(&sim.pilot).1
+        let basis = if let Some(basis) = self.world.walk_basis(sim) {
+            basis
         } else if sim.pilot.docked_station_id.is_some() {
             self.world.bay_basis(aspect)
         } else {

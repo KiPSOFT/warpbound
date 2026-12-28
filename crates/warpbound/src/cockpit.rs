@@ -236,8 +236,10 @@ impl Cockpit {
             self.ui.reset_touch_flight();
             return true;
         }
-        if !self.menu() && self.ui.entry.is_none() && DeckWalk::available(&s.pilot) {
+        if !self.menu() && self.ui.entry.is_none() && DeckWalk::available(&s.pilot)
+            && self.ui.docked == s.pilot.docked_station_id.is_some() {
             self.ui.reset_touch_flight();
+            self.ui.inspect_bay = false;
             self.ui.deck_walk = Some(DeckWalk::new(&s.pilot));
             return true;
         }
@@ -245,7 +247,7 @@ impl Cockpit {
     }
     pub fn take_walk_exit(&mut self) -> bool { std::mem::take(&mut self.ui.walk_exit_pending) }
     pub fn ensure_walk_available(&mut self, s: &Simulation) -> bool {
-        if self.ui.deck_walk.is_some() && !DeckWalk::available(&s.pilot) {
+        if self.ui.deck_walk.as_ref().is_some_and(|walk| !walk.valid_for(&s.pilot)) {
             self.ui.deck_walk = None;
             self.ui.walk_exit_pending = true;
             self.ui.reset_touch_flight();
@@ -647,7 +649,7 @@ impl Interface {
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
         let mobile = mobile::Layout::new(rect, self.touch_ui);
-        if self.deck_walk.is_some() && (!DeckWalk::available(&s.pilot) || self.net.session_replaced || self.net.auth) {
+        if self.deck_walk.as_ref().is_some_and(|walk| !walk.valid_for(&s.pilot) || self.net.session_replaced || self.net.auth) {
             self.deck_walk = None;
             self.walk_exit_pending = true;
             self.reset_touch_flight();
@@ -661,15 +663,24 @@ impl Interface {
             self.mouse_blocked = false;
             self.pad_touches.read(ctx);
             let pilot = &s.pilot;
-            let status = pilot.autopilot.as_ref().map(|ap| {
+            let berthed = pilot.docked_station_id.is_some();
+            let status = if let Some(id) = pilot.docked_station_id.as_deref() {
+                s.universe.find_station(id).map(|(_, st)| {
+                    if en { st.name_en.clone().unwrap_or_else(|| english::message(&st.name)) } else { st.name.clone() }
+                }).unwrap_or_else(|| tr(en, "İstasyonda", "At station").into())
+            } else { pilot.autopilot.as_ref().map(|ap| {
                 let name=if en {english::message(&ap.target_name)}else{ap.target_name.clone()};
                 format!("{name} · {:.0}s",ap.total_eta_sec)
-            }).unwrap_or_else(||format!("{:.0} m/s",pilot.vel.len()));
-            let mode=if pilot.autopilot.is_some() {
+            }).unwrap_or_else(||format!("{:.0} m/s",pilot.vel.len())) };
+            let mode=if berthed {
+                tr(en,"GÜVERTE · İSTASYONDA","CREW DECK · DOCKED")
+            }else if pilot.autopilot.is_some() {
                 tr(en,"GÜVERTE · OTOPİLOT","CREW DECK · AUTOPILOT")
             }else{
                 tr(en,"GÜVERTE · SERBEST UÇUŞ","CREW DECK · FREE FLIGHT")
             };
+            let exit_label = if berthed { tr(en, "Hangara dön", "Return to hangar") }
+                else { tr(en, "Kokpite dön", "Return to cockpit") };
             let mut exit = false;
             let top = Area::new("walk_status".into()).anchor(Align2::CENTER_TOP, [0., 8.])
                 .show(ctx, |ui| {
@@ -679,9 +690,9 @@ impl Interface {
                             ui.colored_label(CYAN, mode);
                             ui.label(&status);
                             exit = if mobile.compact || self.touch_ui {
-                                mobile::label_button(ui, tr(en, "Kokpite dön", "Return to cockpit"), 144., GOLD).clicked()
+                                mobile::label_button(ui, exit_label, 144., GOLD).clicked()
                             } else {
-                                button(ui, tr(en, "Kokpite dön", "Return to cockpit"), "B / Esc", GOLD).clicked()
+                                button(ui, exit_label, "B / Esc", GOLD).clicked()
                             };
                         });
                     });
@@ -1701,6 +1712,9 @@ impl Interface {
                             self.tab = 2;
                             self.menu = true;
                         }
+                        if DeckWalk::available(pilot) && button(ui, tr(en, "Güvertede yürü", "Walk deck"), "B", CYAN).clicked() {
+                            command = Some(json!({"cmd":"walk_deck"}));
+                        }
                         if button(ui, tr(en, "İstasyondan Ayrıl", "Undock"), "", CYAN).clicked() {
                             command = Some(json!({"cmd":"undock"}));
                         }
@@ -1824,8 +1838,9 @@ impl Interface {
             }
         }
         if let Some(cmd) = command {
-            if cmd["cmd"] == "walk_deck" && DeckWalk::available(&s.pilot) {
+            if cmd["cmd"] == "walk_deck" && self.entry.is_none() && DeckWalk::available(&s.pilot) {
                 self.reset_touch_flight();
+                self.inspect_bay = false;
                 self.deck_walk = Some(DeckWalk::new(&s.pilot));
                 *orbit = None;
             } else {
@@ -2067,6 +2082,50 @@ mod tests {
                     assert!(!visible.iter().any(|t| t.contains(hidden)), "hidden, rear or destroyed health leaked");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn docked_deck_button_opens_walk_and_returns_to_hangar_on_desktop_and_phone() {
+        fn label_center(shape: &egui::epaint::Shape, needle: &str) -> Option<Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text.contains(needle) =>
+                    Some(t.pos + t.galley.rect.center().to_vec2()),
+                egui::epaint::Shape::Vec(children) => children.iter().find_map(|s| label_center(s, needle)),
+                _ => None
+            }
+        }
+        for (w,h,touch) in [(1280.,720.,false),(390.,844.,true)] {
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(w,h));
+            let ctx=Context::default();
+            let mut ui=Interface::new(&ctx);
+            ui.en=true; ui.touch_ui=touch; ui.docked=true;
+            let mut sim=Simulation::new();
+            sim.pilot.docked_station_id=Some("merkez_limani".into());
+            let original=sim.pilot.pos;
+            let frame=|ui:&mut Interface, sim:&mut Simulation, time, events| ctx.run(
+                RawInput{screen_rect:Some(screen), time:Some(time), focused:true, events,..Default::default()},
+                |ctx| ui.show(ctx,sim,&mut None,(0.,0.)));
+            let click=|ui:&mut Interface,sim:&mut Simulation,at:Pos2,time:f64| {
+                for (t,pressed) in [(time,true),(time+0.02,false)] {
+                    let _=frame(ui,sim,t,vec![Event::PointerMoved(at),Event::PointerButton{
+                        pos:at,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE}]);
+                }
+            };
+            let _=frame(&mut ui,&mut sim,0.,vec![]);
+            let output=frame(&mut ui,&mut sim,0.02,vec![]);
+            let at=output.shapes.iter().find_map(|s|label_center(&s.shape,"Walk deck")).expect("walk button");
+            assert!(screen.contains(at));
+            click(&mut ui,&mut sim,at,0.04);
+            assert!(ui.deck_walk.as_ref().is_some_and(|walk| walk.valid_for(&sim.pilot)));
+            let _=frame(&mut ui,&mut sim,0.08,vec![]);
+            let output=frame(&mut ui,&mut sim,0.10,vec![]);
+            let at=output.shapes.iter().find_map(|s|label_center(&s.shape,"Return to hangar")).expect("return button");
+            assert!(output.shapes.iter().any(|s|label_center(&s.shape,"CREW DECK · DOCKED").is_some()));
+            click(&mut ui,&mut sim,at,0.12);
+            assert!(ui.deck_walk.is_none() && ui.walk_exit_pending);
+            assert_eq!(sim.pilot.pos,original);
+            assert_eq!(sim.pilot.docked_station_id.as_deref(),Some("merkez_limani"));
         }
     }
 

@@ -3,8 +3,8 @@ use super::{Basis, Vec3};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bounds {
-    min: Vec3,
-    max: Vec3,
+    pub(super) min: Vec3,
+    pub(super) max: Vec3,
 }
 
 impl Bounds {
