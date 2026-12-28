@@ -132,10 +132,10 @@ void main(){
   // Normal flight still renders the original complete station model.
   if (uRingColor.x > 0.5) {
     vec2 port = vLocalPos.xy * uScale + uRingColor.yz;
-    // In front of the collar the ring, platforms and supports remain
-    // fully intact. This cut only opens the pressure shell at the port.
-    if (vLocalPos.z > uRingColor.x - 2.10 &&
-        abs(port.x) < 17.0 && port.y > -10.0 && port.y < 17.0) discard;
+    // Cut the complete flight channel, including any terminal skin in
+    // front of the nominal collar. Keep the outer octagonal frame and all
+    // supports outside the passage. objX holds the shared aperture bounds.
+    if (abs(port.x) < uObjRight.x && port.y > uObjRight.y && port.y < uObjRight.z) discard;
   }
   shade();
   if (uConstruction) {

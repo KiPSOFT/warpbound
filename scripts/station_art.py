@@ -174,7 +174,9 @@ def radial_box(label, position, size, theta, tone, bevel=None):
 
 def outpost():
     # Keep the original cross with its dark round observation dome.
-    dock(-.83,.39,.27)
+    # The terminal extends past the old collar at z=-.83. Put the port
+    # outside the terminal front (z=-.97) rather than inside its bulkhead.
+    dock(-1.02,.39,.27)
     cylinder("Octagonal core ring",(0,-.25,0),(0,.13,0),.465,"alloy",12)
     cylinder("Window gasket",(0,.10,0),(0,.19,0),.375,"bulkhead",16)
     # Stepped curved pressure glazing, with a broad base and compact crown.

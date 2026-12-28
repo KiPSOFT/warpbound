@@ -9,6 +9,28 @@ pub(super) struct Pose {
     pub angles: Vec3,
 }
 
+// Authored shuttlebay catwalks are physically separate from the flight deck:
+// y=3.795 vs -8.0, |x|=15.85..20.75, z=-0.5..52.5. Keep crews in
+// nonoverlapping patrol sections between the existing structural braces.
+pub(super) const GALLERY_FLOOR: f64 = 3.795;
+pub(super) fn gallery_routes() -> [(Vec3, Vec3, f64, f64, f64); 8] {
+    let route = |side: f64, a: f64, b: f64, speed, phase, pause| (
+        Vec3::new(side * 17.2, GALLERY_FLOOR, a),
+        Vec3::new(side * 17.2, GALLERY_FLOOR, b),
+        speed, phase, pause,
+    );
+    [
+        route(-1., 1.6, 6.9, 1.35, 0.0, 2.4),
+        route( 1., 6.9, 1.6, 1.40, 3.1, 2.2),
+        route(-1., 11.6, 20.4, 1.25, 1.4, 3.0),
+        route( 1., 20.4, 11.6, 1.30, 5.2, 2.6),
+        route(-1., 25.5, 34.6, 1.20, 2.3, 2.8),
+        route( 1., 34.6, 25.5, 1.18, 6.7, 2.5),
+        route(-1., 40.0, 48.4, 1.35, 0.8, 3.2),
+        route( 1., 48.4, 40.0, 1.40, 4.5, 3.0),
+    ]
+}
+
 // Absolute progress of each ankle. One foot stays planted throughout each step.
 fn step(u: f64, n: f64) -> [(f64, f64); 2] {
     let k = u.floor();
@@ -93,5 +115,55 @@ fn planted_feet_and_continuous_turns() {
             }
         }
         prev = p;
+    }
+}
+
+
+#[test]
+fn personnel_stay_on_real_guarded_gallery_floor() {
+    // Recover the actual walkable horizontal faces from the authored mesh;
+    // test both soles for continuous support, not only the route endpoints.
+    let mesh = include_bytes!("../../assets/shuttlebay.mesh");
+    let n = u32::from_le_bytes(mesh[..4].try_into().unwrap()) as usize;
+    let (vertices, indices) = mesh[4..].split_at(n*40);
+    let verts: Vec<_> = vertices.chunks_exact(40).map(|v| {
+        let c = |i| f32::from_le_bytes(v[i..i+4].try_into().unwrap()) as f64;
+        (Vec3::new(c(0), c(4), c(8)), c(16))
+    }).collect();
+    let floor: Vec<_> = indices.chunks_exact(6).filter_map(|i| {
+        let index = |j| u16::from_le_bytes(i[j..j+2].try_into().unwrap()) as usize;
+        let tri = [verts[index(0)], verts[index(2)], verts[index(4)]];
+        tri.iter().all(|(p, normal)| (p.y-GALLERY_FLOOR).abs() < 0.01 && *normal > 0.95)
+            .then_some(tri.map(|(p, _)| p))
+    }).collect();
+    assert!(!floor.is_empty());
+    let on_floor = |p: Vec3| floor.iter().any(|[a,b,c]| {
+        let cross = |a: Vec3, b: Vec3| (b.x-a.x)*(p.z-a.z)-(b.z-a.z)*(p.x-a.x);
+        let v = [cross(*a,*b),cross(*b,*c),cross(*c,*a)];
+        v.iter().all(|&x| x >= -1e-7) || v.iter().all(|&x| x <= 1e-7)
+    });
+    let routes = gallery_routes();
+    for (a, b, speed, phase, pause) in routes {
+        assert_eq!(a.y, GALLERY_FLOOR);
+        assert_eq!(b.y, GALLERY_FLOOR);
+        for i in 0..=720 {
+            let pose = pose(a,b,speed,phase,pause,i as f64/6.);
+            assert!(pose.pos.x.abs() > 16.5 && pose.pos.y > 3.7, "personnel on flight deck");
+            for foot in pose.feet {
+                let world = pose.pos.add(pose.forward.scale(foot.z))
+                    .add(Vec3::new(pose.forward.z, 0., -pose.forward.x).scale(foot.x));
+                assert!(on_floor(world), "unsupported foot: {world:?}");
+            }
+        }
+    }
+    // Routes on either side have nonoverlapping patrol ranges, including
+    // shoulders and gait, so crew do not cross one another in a narrow lane.
+    for (i, (a,b,..)) in routes.iter().enumerate() {
+        for (c,d,..) in &routes[i+1..] {
+            if a.x.signum() == c.x.signum() {
+                assert!(a.z.min(b.z) > c.z.max(d.z) + 1.
+                    || c.z.min(d.z) > a.z.max(b.z) + 1.);
+            }
+        }
     }
 }

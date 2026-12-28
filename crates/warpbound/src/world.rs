@@ -242,6 +242,7 @@ impl World {
             "sphere",
             "bay",
             "shuttlebay",
+            "pedestrian_gallery",
             "crew",
             "hatch",
             "crust",
@@ -757,12 +758,7 @@ impl World {
                 MiningPost => Vec3::new(1., 0.69, 0.07),
                 Shipyard => Vec3::new(0.22, 0.69, 1.),
             };
-            let smooth = |u: f64| {
-                let v = u.clamp(0., 1.);
-                v * v * (3. - 2. * v)
-            };
-            let t = self.bay_progress;
-            let gate = smooth((t - 0.11) / 0.27);
+            let gate = landing::gate_open(self.bay_progress);
             let bay_origin = if let Some((horizontal, vertical)) = self.bay_camera {
                 Vec3::new(
                     -horizontal * 5.0 - (time * 0.46).sin() * 1.1,
@@ -789,7 +785,7 @@ impl World {
                     let (origin, scale, aperture) = landing::exterior(mesh);
                     add(1, mesh, origin, scale, 0.,
                         if st.under_construction { 1. } else { 0. },
-                        Vec3::new(-0.48, 0.78, -0.40).norm(), aperture, identity);
+                        Vec3::new(-0.48, 0.78, -0.40).norm(), aperture, [landing::PORT, y, z]);
                 }
             }
             let (shadow_radius, shadow) =
@@ -805,6 +801,10 @@ impl World {
                 add(6, "bay", bay_origin, 1., 0., 0., zero, accent, identity);
             }
             add(6, "shuttlebay", bay_origin, 1., shadow_radius, 1., shadow, accent, identity);
+            // The upper concourses have their own floor, existing staircase
+            // access and guardrails. Dedicated fascias and wayfinding identify
+            // the pedestrian-only level from the active flight deck below.
+            add(6, "pedestrian_gallery", bay_origin, 1., 0., 1., zero, accent, identity);
             // Ambient parked craft have their own pads, outside the central landing lane.
             let parked_ships: [(&str, Vec3, f64, Vec3); 6] = [
                 ("mekik", Vec3::new(-11.5, -6.55, 21.0), 2.35, Vec3::new(0.65, 0., 0.76)),
@@ -830,26 +830,9 @@ impl World {
                     [side, up, fwd],
                 );
             }
-            // Animated 3D hangar personnel patrolling the flight deck, ship pads, and upper catwalks!
-            let crew_routes: [(Vec3, Vec3, f64, f64, f64); 8] = [
-                // Left flight-deck marshaller walking along the runway edge
-                (Vec3::new(-6.4, -8.0, 17.5), Vec3::new(-6.4, -8.0, 34.0), 1.55, 0.0, 2.4),
-                // Right flight-deck marshaller walking along the runway edge
-                (Vec3::new(6.4, -8.0, 39.0), Vec3::new(6.4, -8.0, 21.0), 1.45, 3.1, 2.2),
-                // Left maintenance technician inspecting parked ships
-                (Vec3::new(-8.2, -8.0, 25.5), Vec3::new(-14.2, -8.0, 28.5), 1.25, 1.4, 3.0),
-                // Right maintenance technician walking between ships and support carts
-                (Vec3::new(13.65, -8.0, 25.5), Vec3::new(8.0, -8.0, 30.0), 1.30, 5.2, 2.6),
-                // Far-left cargo deck tech near outer pad
-                (Vec3::new(-7.4, -8.0, 41.0), Vec3::new(-11.6, -8.0, 42.5), 1.20, 2.3, 2.8),
-                // Far-right deck tech near outer pad
-                (Vec3::new(7.4, -8.0, 43.0), Vec3::new(11.6, -8.0, 41.5), 1.18, 6.7, 2.5),
-                // Upper-left Operations Deck catwalk officer
-                (Vec3::new(-16.8, 3.795, 25.0), Vec3::new(-16.8, 3.795, 35.0), 1.35, 0.8, 3.2),
-                // Upper-right Operations Deck catwalk officer
-                (Vec3::new(16.8, 3.795, 35.0), Vec3::new(16.8, 3.795, 25.0), 1.40, 4.5, 3.0),
-            ];
-            for (i, (a, b, speed, phase, pause)) in crew_routes.into_iter().enumerate() {
+            // Everyone remains on the raised, guarded pedestrian galleries.
+            // The landing runway and all parked-ship pads are personnel-free.
+            for (i, (a, b, speed, phase, pause)) in crew::gallery_routes().into_iter().enumerate() {
                 let p = crew::pose(a, b, speed, phase, pause, time);
                 let pos = bay_origin.add(p.pos);
                 add(7, "crew", pos, 1., (i / 2) as f64, 0., p.feet[0], p.feet[1],
@@ -1611,6 +1594,12 @@ mod tests {
         let mut render = |sim: &Simulation, name: &str| {
             world.hide_rings = name.ends_with("_no_ring");
             world.bay_camera = matches!(name, "inspect_bay" | "construction_inspect").then_some((0.34, 0.15));
+            let gallery_preview = name.starts_with("gallery_preview_");
+            world.bay_look = match name {
+                "gallery_preview_left" => (-0.72, 0.12),
+                "gallery_preview_right" => (0.70, 0.14),
+                _ => (0., 0.),
+            };
             world.orbit = name.starts_with("external").then(Default::default);
             world.deck_walk = name.starts_with("crew_deck_").then(|| {
                 let mut w = crate::crew_deck::DeckWalk::new(&sim.pilot);
@@ -1650,7 +1639,10 @@ mod tests {
             let landing_frame = name.strip_prefix("landing_frame_")
                 .and_then(|n| n.parse::<u32>().ok());
             let space_station = name.strip_prefix("space_station_");
-            if landing_frame.is_some() || space_station.is_some() || name.starts_with("touchdown_") || matches!(
+            let port_crossing = name.strip_prefix("port_crossing_");
+            let port_approach = name.strip_prefix("port_approach_");
+            let station_preview = space_station.or(port_crossing).or(port_approach);
+            if landing_frame.is_some() || station_preview.is_some() || gallery_preview || name.starts_with("touchdown_") || matches!(
                 name,
                 "opening"
                     | "entry"
@@ -1670,10 +1662,10 @@ mod tests {
                 let mut docked = Simulation::new();
                 docked.pilot.ship.class = sim.pilot.ship.class;
                 docked.pilot.docked_station_id = Some("merkez_limani".into());
-                if name.starts_with("construction_") || space_station == Some("construction_station") {
+                if name.starts_with("construction_") || station_preview == Some("construction_station") {
                     docked.universe.systems[0].stations[0].under_construction = true;
                 }
-                if let Some(station) = space_station {
+                if let Some(station) = station_preview {
                     use yorunge_core::universe::StationKind::*;
                     docked.universe.systems[0].stations[0].kind = match station {
                         "hub" | "construction_station" => TradeHub, "research" => Research,
@@ -1684,6 +1676,9 @@ mod tests {
                 world.bay_progress = match name {
                     _ if landing_frame.is_some() => landing_frame.unwrap() as f64 / 192.,
                     _ if space_station.is_some() => 0.05,
+                    _ if port_approach.is_some() => 0.255,
+                    _ if port_crossing == Some("construction_station") => 0.42,
+                    _ if port_crossing.is_some() => 0.335,
                     "opening" => 0.08,
                     "entry" => 0.37,
                     "landing" => 0.76,
@@ -1695,7 +1690,7 @@ mod tests {
                 if world.bay_progress < 1. {
                     // The arriving ship is its own draw, not one of the parked extras.
                     assert_eq!(world.commands[1], (2, docked.pilot.ship.spec().id));
-                    if let Some(station) = space_station {
+                    if let Some(station) = station_preview {
                         assert!(world.commands.contains(&(1, station)));
                     }
                     if world.bay_progress > 0.8 {
@@ -1756,8 +1751,9 @@ mod tests {
                 .collect();
             read.unmap();
             assert!(rgb.iter().filter(|&&v| v > 15).count() > 1000, "{name}");
-            if name == "inspect_bay" {
+            if name == "inspect_bay" || gallery_preview {
                 assert!(world.commands.contains(&(6, "shuttlebay")));
+                assert!(world.commands.contains(&(6, "pedestrian_gallery")));
                 assert_eq!(world.commands.iter().filter(|c| **c == (7, "crew")).count(), 8);
             }
             if name == "hangar" {
@@ -1778,6 +1774,7 @@ mod tests {
             if matches!(name, "construction_hangar" | "construction_approach" | "construction_inspect") {
                 assert!(world.commands.contains(&(6, "construction_hangar")));
                 assert!(!world.commands.contains(&(6, "shuttlebay")));
+                assert!(!world.commands.contains(&(6, "pedestrian_gallery")));
                 assert!(!world.commands.iter().any(|(pipeline, _)| *pipeline == 7));
                 assert_eq!(world.commands.iter().filter(|(p, _)| *p == 2).count(),
                            usize::from(name == "construction_approach"));
@@ -1804,6 +1801,7 @@ mod tests {
                     }
                     _ if landing_frame.is_some() => std::env::var("WARPBOUND_LANDING_SEQUENCE").ok(),
                     _ if space_station.is_some() => std::env::var("WARPBOUND_LANDING_FRAMES").ok(),
+                    _ if port_crossing.is_some() || port_approach.is_some() || gallery_preview => std::env::var("WARPBOUND_GALLERY_FRAMES").ok(),
                     _ if name.starts_with("construction_") => {
                         std::env::var("WARPBOUND_CONSTRUCTION_FRAMES").ok()
                     }
@@ -1822,6 +1820,17 @@ mod tests {
             rgb
         };
 
+        if std::env::var_os("WARPBOUND_GALLERY_FRAMES").is_some() {
+            sim.pilot.ship.class = yorunge_core::ships::ShipClass::Atlas;
+            for station in ["hub", "research", "mining", "outpost", "refinery", "shipyard", "construction_station"] {
+                render(&sim, &format!("port_crossing_{station}"));
+            }
+            render(&sim, "port_approach_outpost");
+            render(&sim, "gallery_preview_forward");
+            render(&sim, "gallery_preview_left");
+            render(&sim, "gallery_preview_right");
+            return;
+        }
         if std::env::var_os("WARPBOUND_SIDE_MONITOR_FRAMES").is_some() {
             for class in yorunge_core::ships::ShipClass::all() {
                 let mut flight=Simulation::new();

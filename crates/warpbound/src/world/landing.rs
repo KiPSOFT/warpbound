@@ -64,6 +64,17 @@ pub(super) fn mouth(building: bool) -> f64 {
     }
 }
 
+/// Inner envelope of the continuous cinematic port. The outer lintel and
+/// collar remain visible; only shell geometry *inside* this envelope opens.
+/// Shared with the station fragment shader via objX.xyz (width, floor, top).
+pub(super) const PORT: Vec3 = Vec3::new(14.5, -9.2, 11.0);
+
+/// Slide the tunnel's pressure doors fully aside before an arriving hull
+/// reaches them, with a continuous ease and extra visual opening margin.
+pub(super) fn gate_open(t: f64) -> f64 {
+    ease((t - 0.06) / 0.27)
+}
+
 /// The authored station shells all have their external docking collars facing
 /// -Z. Align each collar to the same continuous hangar-local coordinate space.
 /// The station's cinematic scale ensures the existing tunnel fits the aperture;
@@ -72,7 +83,9 @@ pub(super) fn exterior(id: &str) -> (Vec3, f64, Vec3) {
     let (front, width, height, offset, building) = match id {
         "hub" => (-0.57, 0.49, 0.30, Vec3::ZERO, false),
         "research" => (-0.54, 0.39, 0.27, Vec3::ZERO, false),
-        "outpost" => (-0.81, 0.39, 0.27, Vec3::ZERO, false),
+        // The relocated collar is outside the forward terminal. These
+        // dimensions include its Blender fit_radius scale (~0.90017).
+        "outpost" => (-0.91818, 0.35107, 0.24305, Vec3::ZERO, false),
         "mining" => (-0.50, 0.40, 0.28, Vec3::ZERO, false),
         "refinery" => (-0.72, 0.41, 0.29, Vec3::ZERO, false),
         "shipyard" => (-0.77, 0.36, 0.25, Vec3::ZERO, false),
@@ -88,9 +101,10 @@ pub(super) fn exterior(id: &str) -> (Vec3, f64, Vec3) {
         offset.y * scale,
         mouth(building) - front * scale,
     );
-    // Nonzero tint.x selects the stationary cinematic exterior in STATION.VS
-    // and opens its collar along the flight lane in STATION.FS.
-    (origin, scale, Vec3::new(2. + front, origin.x, origin.y))
+    // Nonzero tint.x selects the stationary cinematic exterior in STATION.VS.
+    // Its X/Y offset and PORT bounds define an unobstructed channel through
+    // the entire shell, not only faces behind the nominal collar plane.
+    (origin, scale, Vec3::new(1., origin.x, origin.y))
 }
 
 pub(super) fn sample(
@@ -153,6 +167,195 @@ mod tests {
     use super::*;
     use crate::world::player_ship_scale;
     use yorunge_core::ships::ShipClass;
+
+    // Test actual uploaded triangle geometry, not just the nominal corridor.
+    // We clip any potentially overlapping triangle to the swept hull/eye box;
+    // for the cinematic exterior, discard only the same channel as STATION.FS.
+    #[derive(Clone)]
+    struct Triangle {
+        vertices: [Vec3; 3],
+        bounds: Bounds,
+    }
+
+    fn bounds(points: impl IntoIterator<Item = Vec3>) -> Bounds {
+        let mut min = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut max = min.scale(-1.);
+        for p in points {
+            min = Vec3::new(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
+            max = Vec3::new(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+        }
+        Bounds { min, max }
+    }
+
+    fn triangles(bytes: &[u8], origin: Vec3, scale: f64) -> Vec<Triangle> {
+        let n = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let (vertices, indices) = bytes[4..].split_at(n * 40);
+        let points: Vec<_> = vertices.chunks_exact(40).map(|v| {
+            let c = |i| f32::from_le_bytes(v[i..i+4].try_into().unwrap()) as f64;
+            origin.add(Vec3::new(c(0), c(4), c(8)).scale(scale))
+        }).collect();
+        indices.chunks_exact(6).map(|i| {
+            let idx = |j| u16::from_le_bytes(i[j..j+2].try_into().unwrap()) as usize;
+            let vertices = [points[idx(0)], points[idx(2)], points[idx(4)]];
+            Triangle { vertices, bounds: bounds(vertices) }
+        }).collect()
+    }
+
+    fn inside_port(p: Vec3) -> bool {
+        p.x.abs() < PORT.x && p.y > PORT.y && p.y < PORT.z
+    }
+
+    fn coord(p: Vec3, axis: usize) -> f64 {
+        [p.x, p.y, p.z][axis]
+    }
+
+    fn clip(poly: &[Vec3], axis: usize, cut: f64, sign: f64) -> Vec<Vec3> {
+        let Some(last) = poly.last() else { return Vec::new() };
+        let mut prev = *last;
+        let mut d = (coord(prev, axis) - cut) * sign;
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for &p in poly {
+            let e = (coord(p, axis) - cut) * sign;
+            if (d >= 0.) != (e >= 0.) {
+                out.push(prev.add(p.sub(prev).scale(d / (d - e))));
+            }
+            if e >= 0. {
+                out.push(p);
+            }
+            prev = p;
+            d = e;
+        }
+        out
+    }
+
+    fn intersects(triangles: &[Triangle], box_: Bounds, cut_port: bool) -> bool {
+        triangles.iter().any(|tri| {
+            let a = tri.bounds;
+            if a.max.x < box_.min.x || a.min.x > box_.max.x
+                || a.max.y < box_.min.y || a.min.y > box_.max.y
+                || a.max.z < box_.min.z || a.min.z > box_.max.z
+            {
+                return false;
+            }
+            // The aperture is convex. A fully discarded triangle need not
+            // be clipped at all; surviving intersections are tested exactly.
+            if cut_port && tri.vertices.iter().all(|&p| inside_port(p)) {
+                return false;
+            }
+            let mut p = tri.vertices.to_vec();
+            for i in 0..3 {
+                p = clip(&p, i, coord(box_.min, i), 1.);
+                p = clip(&p, i, coord(box_.max, i), -1.);
+                if p.is_empty() { return false; }
+            }
+            !cut_port || p.iter().any(|&p| !inside_port(p))
+        })
+    }
+
+    fn hull_box(b: Bounds, shot: Shot) -> Bounds {
+        let mut points = Vec::with_capacity(8);
+        for x in [b.min.x, b.max.x] {
+            for y in [b.min.y, b.max.y] {
+                for z in [b.min.z, b.max.z] {
+                    points.push(shot.ship.add(shot.axes.local_to_world(Vec3::new(x,y,z).scale(shot.scale))));
+                }
+            }
+        }
+        bounds(points)
+    }
+
+    fn eye_box(eye: Vec3) -> Bounds {
+        let margin = Vec3::new(0.2, 0.2, 0.2);
+        Bounds { min: eye.sub(margin), max: eye.add(margin) }
+    }
+
+    #[test]
+    fn every_station_hull_and_camera_cross_real_open_geometry() {
+        macro_rules! assets {
+            ($($id:literal),*) => { [$(($id, &include_bytes!(concat!("../../assets/", $id, ".mesh"))[..])),*] }
+        }
+        let ships = assets!("mekik", "madenci", "yuk_gemisi", "poyraz", "siper", "atlas", "kesif");
+        let stations = assets!("hub", "research", "outpost", "mining", "refinery", "shipyard", "construction_station");
+        let bay = triangles(include_bytes!("../../assets/bay.mesh"), Vec3::ZERO, 1.);
+        let hangar = triangles(include_bytes!("../../assets/shuttlebay.mesh"), Vec3::ZERO, 1.);
+        let gallery = triangles(include_bytes!("../../assets/pedestrian_gallery.mesh"), Vec3::ZERO, 1.);
+        let construction = triangles(include_bytes!("../../assets/construction_hangar.mesh"), Vec3::ZERO, 1.);
+        // The gate begins opening while the ship is still outside the
+        // pressure tunnel and finishes before any hull reaches it.
+        let hatch_mesh = include_bytes!("../../assets/hatch.mesh");
+        let hatch_n = u32::from_le_bytes(hatch_mesh[..4].try_into().unwrap()) as usize;
+        let hatch = Bounds::from_vertices(&hatch_mesh[4..4 + hatch_n * 40]);
+        for (station, mesh) in stations {
+            let building = station == "construction_station";
+            let (origin, scale, _) = exterior(station);
+            let shell: Vec<_> = triangles(mesh, origin, scale).into_iter()
+                .filter(|t| !t.vertices.iter().all(|&p| inside_port(p))).collect();
+            // All operational stations share the very same internal mesh.
+            let check_interior = station == "hub" || building;
+            for (id, hull) in ships {
+                let n = u32::from_le_bytes(hull[..4].try_into().unwrap()) as usize;
+                let hull = Bounds::from_vertices(&hull[4..4+n*40]);
+                for frame in 0..=192 {
+                    let t = frame as f64 / 192.;
+                    let shot = sample(hull, player_ship_scale(id), t, 16. / 9., building);
+                    let box_ = hull_box(hull, shot);
+                    // Test physical structure in the station entry, even
+                    // after the exterior is no longer drawn behind the camera.
+                    assert!(!intersects(&shell, box_, true), "{station}/{id} exterior hull frame {frame}");
+                    if building {
+                        assert!(!intersects(&construction, box_, false), "{station}/{id} hull frame {frame}");
+                    } else if check_interior {
+                        assert!(!intersects(&bay, box_, false) && !intersects(&hangar, box_, false)
+                             && !intersects(&gallery, box_, false), "{station}/{id} inner hull frame {frame}");
+                        if box_.max.z >= -44. + hatch.min.z && box_.min.z <= -44. + hatch.max.z {
+                            assert_eq!(gate_open(t), 1., "{station}/{id} hatch opened too late at {frame}");
+                        }
+                    }
+                    // Camera positioning depends on aspect ratio. Even the
+                    // narrowest mobile viewport must not cross a closed shell.
+                    for aspect in [0.41, 0.56, 1., 16. / 9., 2.39] {
+                        let shot = sample(hull, player_ship_scale(id), t, aspect, building);
+                        let camera = eye_box(shot.eye);
+                        if shot.eye.z < mouth(building) + 9. {
+                            assert!(!intersects(&shell, camera, true), "{station}/{id} camera exterior frame {frame}, aspect {aspect}");
+                        }
+                        if building {
+                            assert!(!intersects(&construction, camera, false), "{station}/{id} camera interior frame {frame}, aspect {aspect}");
+                        } else if check_interior {
+                            assert!(!intersects(&bay, camera, false) && !intersects(&hangar, camera, false)
+                                && !intersects(&gallery, camera, false), "{station}/{id} camera interior frame {frame}, aspect {aspect}");
+                            if camera.max.z >= -44. + hatch.min.z && camera.min.z <= -44. + hatch.max.z {
+                                assert_eq!(gate_open(t), 1., "{station}/{id} camera met closed hatch frame {frame}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pedestrian_geometry_and_body_envelopes_are_separate_from_flight_deck() {
+        use crate::world::crew::{gallery_routes, pose, GALLERY_FLOOR};
+        let gallery = triangles(include_bytes!("../../assets/pedestrian_gallery.mesh"), Vec3::ZERO, 1.);
+        assert!(gallery.iter().all(|t| t.vertices.iter().all(|p|
+            p.x.abs() > 15.5 && p.y > 3.7
+        )), "new gallery geometry must not extend into the ship pads");
+        let hangar = triangles(include_bytes!("../../assets/shuttlebay.mesh"), Vec3::ZERO, 1.);
+        // The body envelope excludes the soles themselves (floor support is
+        // separately tested); check against the real braces and handrails.
+        for (a, b, speed, phase, pause) in gallery_routes() {
+            for i in 0..=480 {
+                let p = pose(a,b,speed,phase,pause,i as f64/4.).pos;
+                let box_ = Bounds {
+                    min: Vec3::new(p.x-0.35, GALLERY_FLOOR+0.06, p.z-0.36),
+                    max: Vec3::new(p.x+0.35, GALLERY_FLOOR+1.83, p.z+0.36),
+                };
+                assert!(!intersects(&hangar, box_, false) && !intersects(&gallery, box_, false),
+                    "personnel body intersects a gallery obstruction: {p:?}");
+            }
+        }
+    }
 
     #[test]
     fn every_hull_fits_the_landing_lane_and_frame() {
