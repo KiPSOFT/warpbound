@@ -1,457 +1,151 @@
-// Original procedural orchestral score. The notes, phrasing and instrumentation
-// below are composed for Warpbound; no samples, external tracks or music assets.
-use std::f32::consts::TAU;
-const TIE: u8 = 255;
+// CC0 public-domain-dedicated music, streamed from independent IMA-ADPCM
+// blocks. Creator credits, licensing and source hashes: assets/music/README.md.
+const EXPLORATION: &[u8] = include_bytes!("../../assets/music/exploration.wbs");
+const COMBAT: &[u8] = include_bytes!("../../assets/music/combat.wbs");
+const HEADER: usize = 16;
+const BLOCK: usize = 256;
+const PACKET: usize = 8 + BLOCK - 1;
 const COMBAT_HOLD: f32 = 8.;
 const FADE_IN: f32 = 1.8;
 const FADE_OUT: f32 = 3.8;
 
-#[derive(Clone, Copy)]
-struct Measure {
-    chord: [u8; 4],
-    melody: [u8; 8],
-    dynamics: f32,
-}
-const fn m(chord: [u8; 4], melody: [u8; 8], dynamics: f32) -> Measure {
-    Measure {
-        chord,
-        melody,
-        dynamics,
-    }
-}
-// Concert movement: an opening idea, a warmer expansive middle, darker bridge,
-// and a varied recapitulation. Eight subdivisions per bar, 0 is a rest, TIE
-// carries the preceding note. Deliberately uneven phrases, not a looped ostinato.
-const JOURNEY: [Measure; 32] = [
-    m([38, 50, 57, 65], [0, 74, TIE, 77, 76, TIE, 69, TIE], 0.75),
-    m([34, 46, 53, 62], [70, TIE, 74, TIE, 72, 69, TIE, 0], 0.77),
-    m([43, 50, 58, 65], [67, TIE, 69, 70, 74, TIE, 72, TIE], 0.83),
-    m([36, 48, 55, 64], [67, TIE, 64, 65, 69, TIE, TIE, 0], 0.74),
-    m([38, 50, 57, 65], [74, TIE, 77, 79, 81, TIE, 77, 76], 0.91),
-    m([41, 48, 57, 65], [72, TIE, 74, 76, 77, TIE, TIE, 70], 0.87),
-    m([43, 50, 58, 62], [69, 70, 74, TIE, 72, TIE, 67, TIE], 0.81),
-    m([33, 45, 52, 61], [69, TIE, 67, 64, 61, TIE, TIE, 0], 0.66),
-    // Rising, more luminous answer in F.
-    m([41, 53, 60, 69], [65, TIE, 69, 72, 76, TIE, 77, TIE], 0.86),
-    m([36, 48, 55, 64], [79, TIE, TIE, 76, 74, TIE, 72, TIE], 0.92),
-    m([38, 50, 57, 65], [74, TIE, 77, 81, 84, TIE, 81, 77], 1.0),
-    m([34, 46, 53, 62], [79, TIE, 77, 74, 72, TIE, TIE, 0], 0.90),
-    m([43, 50, 58, 67], [70, TIE, 67, 70, 74, TIE, 77, TIE], 0.87),
-    m([36, 48, 55, 64], [76, TIE, 79, 81, 79, 76, 72, TIE], 0.96),
-    m([41, 53, 60, 69], [77, TIE, TIE, 74, 72, TIE, 69, 72], 0.94),
-    m([40, 52, 55, 62], [71, TIE, 67, 64, 66, TIE, TIE, 0], 0.70),
-    // Crossing a distant shadow: shorter questions with woodwind answers.
-    m([35, 47, 54, 62], [66, TIE, 69, 71, 74, TIE, TIE, 0], 0.70),
-    m([43, 50, 55, 62], [67, TIE, 0, 69, 70, TIE, 74, TIE], 0.74),
-    m([33, 45, 52, 64], [76, TIE, 72, 69, 67, TIE, TIE, 65], 0.82),
-    m([34, 46, 53, 62], [65, TIE, 69, 70, 67, TIE, 65, TIE], 0.71),
-    m([38, 50, 57, 65], [62, TIE, 65, 69, 74, TIE, 77, TIE], 0.84),
-    m([31, 43, 50, 58], [79, TIE, 77, 74, 70, TIE, TIE, 0], 0.96),
-    m([34, 46, 53, 62], [65, TIE, 70, 74, 77, TIE, 76, 72], 0.83),
-    m([33, 45, 52, 61], [73, TIE, 76, 79, 81, TIE, 76, TIE], 0.89),
-    // Reprise: fuller accompaniment then a measured, resolving cadence.
-    m([38, 50, 57, 65], [74, TIE, 77, 76, 69, TIE, 74, TIE], 0.94),
-    m([34, 46, 53, 69], [77, TIE, 81, 82, 81, TIE, 77, 74], 1.0),
-    m([43, 50, 58, 65], [79, TIE, 77, 74, 70, TIE, 72, TIE], 0.88),
-    m([36, 48, 55, 64], [76, TIE, 72, 69, 67, TIE, 72, TIE], 0.76),
-    m([41, 53, 60, 69], [65, TIE, 69, 72, 77, TIE, 76, 74], 0.85),
-    m([34, 46, 53, 62], [70, TIE, 74, 77, 79, TIE, 74, TIE], 0.91),
-    m([33, 45, 52, 61], [69, TIE, 73, 76, 79, TIE, 76, 73], 0.90),
-    m([38, 50, 57, 65], [74, TIE, TIE, TIE, 69, TIE, TIE, 0], 0.64),
+const STEP: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
 ];
-// Encounter movement: the same tonal world but syncopated low strings,
-// larger horn phrases, rhythmic timpani and sharper, urgent attacks.
-const ENCOUNTER: [Measure; 20] = [
-    m([38, 50, 57, 65], [62, 65, 69, TIE, 67, 65, 62, 0], 0.93),
-    m([34, 46, 53, 62], [65, TIE, 70, 69, 65, 62, TIE, 0], 0.87),
-    m([38, 50, 57, 65], [69, 74, TIE, 77, 76, 74, 69, 0], 1.0),
-    m([33, 45, 52, 61], [67, TIE, 69, 73, 76, TIE, 73, 0], 0.91),
-    m([43, 50, 58, 65], [67, 70, 74, 77, 79, TIE, 77, 74], 1.0),
-    m([34, 46, 53, 62], [70, 74, TIE, 77, 74, 70, 65, TIE], 0.94),
-    m([36, 48, 55, 64], [72, 76, 79, TIE, 77, 76, 72, 0], 0.99),
-    m([33, 45, 52, 61], [73, 76, TIE, 81, 79, TIE, 76, 73], 1.0),
-    m([38, 50, 57, 65], [74, TIE, 0, 69, 77, TIE, 76, 74], 0.84),
-    m([31, 43, 50, 58], [67, 70, TIE, 74, 72, TIE, 70, 67], 0.89),
-    m([34, 46, 53, 62], [65, TIE, 70, 74, 77, 74, 70, 65], 0.95),
-    m([40, 52, 55, 62], [64, 67, 71, TIE, 74, 71, 67, 0], 0.90),
-    m([33, 45, 52, 61], [69, 73, TIE, 76, 79, 81, 79, 76], 1.0),
-    m([38, 50, 57, 65], [77, TIE, 74, 69, 65, 69, TIE, 0], 0.89),
-    m([34, 46, 53, 62], [70, 74, 77, TIE, 82, TIE, 81, 77], 1.0),
-    m([36, 48, 55, 64], [76, TIE, 79, 84, 79, 76, 72, 0], 1.0),
-    m([43, 50, 58, 65], [74, 77, 79, TIE, 82, 79, 77, 74], 0.98),
-    m([34, 46, 53, 62], [77, TIE, 74, 70, 72, 74, 70, 65], 0.93),
-    m([33, 45, 52, 61], [73, 76, 81, 79, 76, TIE, 73, 69], 1.0),
-    m([38, 50, 57, 65], [74, TIE, 69, TIE, 65, 69, 62, 0], 0.82),
-];
-
-fn hz(note: u8) -> f32 {
-    440. * 2f32.powf((note as f32 - 69.) / 12.)
-}
+const INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
 fn smooth(x: f32) -> f32 {
-    let x = x.clamp(0., 1.);
-    x * x * (3. - 2. * x)
+    let t = x.clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
-
-#[derive(Clone, Copy)]
-enum Color {
-    String,
-    Wind,
-    Horn,
-    Harp,
+fn i16_at(b: &[u8], i: usize) -> i16 {
+    i16::from_le_bytes([b[i], b[i + 1]])
 }
-#[derive(Default, Clone, Copy)]
-struct Osc {
-    phase: f32,
-    spread: f32,
-    freq: f32,
+fn u32_at(b: &[u8], i: usize) -> usize {
+    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize
 }
-impl Osc {
-    fn sample(&mut self, dt: f32, color: Color, motion: f32) -> f32 {
-        let vibrato = match color {
-            Color::String => 0.0018,
-            Color::Wind => 0.0032,
-            Color::Horn => 0.0011,
-            Color::Harp => 0.,
-        };
-        let f = self.freq * (1. + vibrato * motion);
-        self.phase = (self.phase + f * dt).fract();
-        self.spread = (self.spread + f * dt * 1.0027).fract();
-        let (s, c) = (self.phase * TAU).sin_cos();
-        let two = 2. * s * c;
-        let three = s * (3. - 4. * s * s);
-        let four = 4. * s * c * (c * c - s * s);
-        let five = s * (5. - 20. * s * s + 16. * s * s * s * s);
-        // Bow and brass harmonic ramps. Reduce high partials at low sample rates.
-        let high = ((0.44 / dt / self.freq - 3.) / 2.).clamp(0., 1.);
-        let chorus = (self.spread * TAU).sin();
-        match color {
-            Color::String => {
-                0.47 * s
-                    + 0.23 * two
-                    + 0.13 * three
-                    + high * (0.08 * four + 0.035 * five)
-                    + 0.22 * chorus
-            }
-            Color::Wind => 0.76 * s + 0.12 * two + 0.09 * three + 0.04 * chorus,
-            Color::Horn => {
-                0.55 * s
-                    + 0.29 * two
-                    + 0.16 * three
-                    + high * (0.11 * four + 0.06 * five)
-                    + 0.08 * chorus
-            }
-            Color::Harp => 0.80 * s + 0.19 * two + 0.07 * three + high * 0.05 * five,
-        }
+fn delta(code: u8, predictor: &mut i32, index: &mut i32) -> f32 {
+    let step = STEP[*index as usize];
+    let mut d = step >> 3;
+    if code & 4 != 0 {
+        d += step;
     }
-}
-
-#[derive(Default)]
-struct Voice {
-    note: u8,
-    osc: Osc,
-    release: Osc,
-    amp: f32,
-    target: f32,
-    release_amp: f32,
-    age: f32,
-}
-impl Voice {
-    fn cue(&mut self, note: u8, level: f32, retrigger: bool) {
-        if note == TIE {
-            return;
-        }
-        if note == 0 {
-            self.target = 0.;
-            return;
-        }
-        if note != self.note || retrigger || self.target == 0. {
-            self.release = self.osc;
-            self.release_amp = self.amp;
-            self.osc = Osc {
-                freq: hz(note),
-                phase: 0.,
-                spread: 0.19,
-            };
-            self.amp = 0.;
-            self.age = 0.;
-            self.note = note;
-        }
-        self.target = level;
+    if code & 2 != 0 {
+        d += step >> 1;
     }
-    fn sample(
-        &mut self,
-        dt: f32,
-        color: Color,
-        motion: f32,
-        attack: f32,
-        release: f32,
-        pluck: bool,
-    ) -> f32 {
-        self.age += dt;
-        let target = if pluck {
-            self.target * (-self.age * 7.).exp()
+    if code & 1 != 0 {
+        d += step >> 2;
+    }
+    if code & 8 != 0 {
+        *predictor -= d;
+    } else {
+        *predictor += d;
+    }
+    *predictor = (*predictor).clamp(-32768, 32767);
+    *index = (*index + INDEX[(code & 7) as usize]).clamp(0, 88);
+    (*predictor as f32) / 32768.
+}
+struct Track {
+    bytes: &'static [u8],
+    rate: usize,
+    frames: usize,
+    cursor: f64,
+    loaded: usize,
+    decoded: [[f32; 2]; BLOCK],
+}
+impl Track {
+    fn new(bytes: &'static [u8]) -> Self {
+        // Build-time assets, but reject an invalid/truncated header safely.
+        let (rate, frames) = if bytes.len() >= HEADER
+            && &bytes[..4] == b"WBS3"
+            && u16::from_le_bytes([bytes[12], bytes[13]]) as usize == BLOCK
+        {
+            let rate = u32_at(bytes, 4);
+            let frames = u32_at(bytes, 8);
+            if (8000..=48000).contains(&rate)
+                && frames > 1
+                && frames.div_ceil(BLOCK) <= (bytes.len() - HEADER) / PACKET
+            {
+                (rate, frames)
+            } else {
+                (24000, 0)
+            }
         } else {
-            self.target
+            (24000, 0)
         };
-        self.amp +=
-            (target - self.amp) * (dt * if target > self.amp { attack } else { release }).min(1.);
-        let mut out = 0.;
-        if self.osc.freq > 0. && self.amp > 0.000001 {
-            out = self.osc.sample(dt, color, motion) * self.amp;
-        }
-        if self.release.freq > 0. && self.release_amp > 0.000001 {
-            out += self.release.sample(dt, color, motion) * self.release_amp;
-            self.release_amp *= 1. - (dt * release).min(1.);
-        }
-        out
-    }
-}
-#[derive(Default)]
-struct Timpani {
-    envelope: f32,
-    phase: f32,
-    partial: f32,
-    noise: u32,
-    low: f32,
-}
-impl Timpani {
-    fn hit(&mut self, accent: f32) {
-        self.envelope = self.envelope.max(accent);
-    }
-    fn sample(&mut self, dt: f32) -> f32 {
-        if self.envelope < 0.00001 {
-            return 0.;
-        }
-        self.noise = self.noise.wrapping_mul(1664525).wrapping_add(1013904223);
-        let n = self.noise as i32 as f32 / (i32::MAX as f32);
-        self.low += (n - self.low) * (dt * 1800.).min(1.);
-        let env = self.envelope;
-        self.phase = (self.phase + dt * (69. + 21. * env)).fract();
-        self.partial = (self.partial + dt * (121. + 12. * env)).fract();
-        self.envelope *= 1. - (dt * 7.5).min(1.);
-        env * (0.58 * (self.phase * TAU).sin()
-            + 0.24 * (self.partial * TAU).sin()
-            + 0.28 * env * self.low)
-    }
-}
-struct Orchestra {
-    bar: usize,
-    beat: f32,
-    step: usize,
-    strings: [Voice; 4],
-    lead: Voice,
-    answer: Voice,
-    harp: Voice,
-    pulse: Voice,
-    timpani: Timpani,
-    motion: [f32; 2],
-}
-impl Orchestra {
-    fn new() -> Self {
         Self {
-            bar: 0,
-            beat: 0.,
-            step: usize::MAX,
-            strings: std::array::from_fn(|_| Voice::default()),
-            lead: Voice::default(),
-            answer: Voice::default(),
-            harp: Voice::default(),
-            pulse: Voice::default(),
-            timpani: Timpani::default(),
-            motion: [0.13, 0.27],
+            bytes,
+            rate,
+            frames,
+            cursor: 0.,
+            loaded: usize::MAX,
+            decoded: [[0.; 2]; BLOCK],
         }
     }
-    fn next(&mut self, dt: f32, combat: bool, dock: f32) -> [f32; 2] {
-        let bars: &[Measure] = if combat { &ENCOUNTER } else { &JOURNEY };
-        let m = &bars[self.bar];
-        let phrase = self.bar % 8;
-        let bpm = if combat {
-            if self.bar >= 12 {
-                122.
-            } else {
-                114.
-            }
-        } else if (8..16).contains(&self.bar) {
-            84.
-        } else if (16..24).contains(&self.bar) {
-            72.
-        } else {
-            78.
-        };
-        let step = (self.beat * 2.).min(7.) as usize;
-        let d = m.dynamics;
-        if self.step != step {
-            self.step = step;
-            if step == 0 {
-                for (i, v) in self.strings.iter_mut().enumerate() {
-                    let gain = if combat {
-                        [0.023, 0.019, 0.017, 0.013][i]
-                    } else {
-                        [0.030, 0.022, 0.018, 0.016][i]
-                    };
-                    v.cue(m.chord[i], gain * d, false);
-                }
-            }
-            let lead_gain = if combat {
-                0.043
-            } else {
-                0.043
-                    + if (8..16).contains(&self.bar) {
-                        0.008
-                    } else {
-                        0.
-                    }
-            };
-            self.lead.cue(m.melody[step], lead_gain * d, true);
-            if !combat {
-                // Uneven harp/pizzicato accompaniment: deliberately leave space
-                // around the melody and create variation at phrase cadences.
-                let pattern = match phrase {
-                    0 | 4 => [0, 1, 2, 4, 3, 0, 2, 4],
-                    1 | 5 => [0, 4, 2, 3, 4, 1, 4, 2],
-                    2 | 6 => [0, 2, 4, 1, 0, 3, 4, 2],
-                    _ => [0, 4, 1, 4, 2, 4, 3, 4],
-                };
-                let which = pattern[step];
-                let note = if which < 4 {
-                    m.chord[which] + if which < 2 { 12 } else { 0 }
-                } else {
-                    0
-                };
-                self.harp.cue(note, 0.019 * d, true);
-                // Horn answers the woodwind in alternate measures; quieter
-                // cadences let the string quartet carry the harmony.
-                let answer = match (phrase, step) {
-                    (1 | 5, 2) => m.chord[2],
-                    (1 | 5, 6) => m.chord[3],
-                    (3 | 7, 0) => m.chord[1] + 12,
-                    (3 | 7, 4) => m.chord[2],
-                    (_, 0) => 0,
-                    (_, 7) => 0,
-                    _ => TIE,
-                };
-                self.answer.cue(answer, 0.021 * d, true);
-            } else {
-                let pulse_pattern = match phrase {
-                    1 | 5 => [0, 2, 0, 1, 0, 4, 2, 1],
-                    3 | 7 => [0, 0, 2, 1, 0, 2, 4, 3],
-                    _ => [0, 2, 1, 0, 0, 2, 1, 3],
-                };
-                let which = pulse_pattern[step];
-                self.pulse.cue(
-                    if which < 4 {
-                        m.chord[which] + if which == 0 { 12 } else { 0 }
-                    } else {
-                        0
-                    },
-                    0.036 * d,
-                    true,
-                );
-                let answer = match step {
-                    0 => m.chord[2],
-                    3 if phrase % 2 == 0 => m.chord[3],
-                    4 => m.chord[1] + 12,
-                    6 if phrase == 7 => m.chord[2] + 12,
-                    7 => 0,
-                    _ => TIE,
-                };
-                self.answer.cue(answer, 0.027 * d, true);
-                let accent = match (phrase, step) {
-                    (_, 0) => 1.,
-                    (3 | 7, 3) => 0.72,
-                    (_, 4) => 0.67,
-                    (1 | 5, 6) => 0.52,
-                    (7, 7) => 0.61,
-                    _ => 0.,
-                };
-                if accent > 0. {
-                    self.timpani.hit(accent * d);
-                }
-            }
+    fn decode(&mut self, index: usize) {
+        let start = HEADER + index * PACKET;
+        let p = &self.bytes[start..start + PACKET];
+        let mut predict = [i16_at(p, 0) as i32, i16_at(p, 4) as i32];
+        let mut idx = [(p[2] as i32).min(88), (p[6] as i32).min(88)];
+        self.decoded[0] = predict.map(|x| x as f32 / 32768.);
+        for i in 1..BLOCK {
+            let bits = p[7 + i];
+            self.decoded[i] = [
+                delta(bits & 15, &mut predict[0], &mut idx[0]),
+                delta(bits >> 4, &mut predict[1], &mut idx[1]),
+            ];
         }
-        self.motion[0] = (self.motion[0] + dt * 5.1).fract();
-        self.motion[1] = (self.motion[1] + dt * 0.31).fract();
-        let vibrato = (self.motion[0] * TAU).sin();
-        let expression = 0.87 + 0.13 * (self.motion[1] * TAU).sin();
-        let mut out = [0.; 2];
-        let mut add = |x: f32, pan: f32| {
-            out[0] += x * (0.82 - 0.24 * pan);
-            out[1] += x * (0.82 + 0.24 * pan);
-        };
-        for (i, v) in self.strings.iter_mut().enumerate() {
-            let s = v.sample(
-                dt,
-                Color::String,
-                vibrato * (if i % 2 == 0 { 1. } else { -0.72 }),
-                9.,
-                5.,
-                false,
-            );
-            add(s * expression, [-0.44, -0.68, 0.48, 0.70][i]);
+        self.loaded = index;
+    }
+    fn frame(&mut self, n: usize) -> [f32; 2] {
+        let index = n / BLOCK;
+        if self.loaded != index {
+            self.decode(index);
         }
-        // Expressive string/woodwind solo during exploration, horn lead in combat.
-        let lead = self.lead.sample(
-            dt,
-            if combat { Color::Horn } else { Color::Wind },
-            vibrato,
-            if combat { 30. } else { 17. },
-            if combat { 27. } else { 15. },
-            false,
-        );
-        add(lead * expression * (1. - 0.12 * dock), 0.12);
-        let horn = self
-            .answer
-            .sample(dt, Color::Horn, vibrato * 0.36, 12., 9., false);
-        add(horn * expression, -0.36);
-        add(self.harp.sample(dt, Color::Harp, 0., 140., 25., true), 0.56);
-        add(
-            self.pulse
-                .sample(dt, Color::String, vibrato * 0.24, 85., 25., true),
-            -0.16,
-        );
-        add(self.timpani.sample(dt) * 0.030, 0.05);
-        self.beat += dt * bpm / 60.;
-        if self.beat >= 4. {
-            self.beat -= 4.;
-            self.bar = (self.bar + 1) % bars.len();
-            self.step = usize::MAX;
+        self.decoded[n % BLOCK]
+    }
+    fn reset(&mut self) {
+        self.cursor = 0.;
+    }
+    fn sample(&mut self, dt: f32) -> [f32; 2] {
+        if self.frames == 0 {
+            return [0.; 2];
         }
-        out
+        let i = self.cursor as usize;
+        let fraction = (self.cursor - i as f64) as f32;
+        let a = self.frame(i);
+        let b = self.frame((i + 1) % self.frames);
+        self.cursor = (self.cursor + self.rate as f64 * dt as f64) % self.frames as f64;
+        [
+            a[0] + (b[0] - a[0]) * fraction,
+            a[1] + (b[1] - a[1]) * fraction,
+        ]
     }
 }
-
 pub(super) struct Score {
-    journey: Orchestra,
-    encounter: Orchestra,
+    journey: Track,
+    encounter: Track,
     combat_hold: f32,
     blend: f32,
     opening: f32,
-    delay: Vec<[f32; 2]>,
-    taps: [usize; 3],
-    idx: usize,
-    filtered: [f32; 2],
 }
 impl Score {
-    pub fn new(rate: u32) -> Self {
-        let n = |ms: usize| (rate as usize * ms / 1000).max(1);
+    pub fn new(_rate: u32) -> Self {
         Self {
-            journey: Orchestra::new(),
-            encounter: Orchestra::new(),
+            journey: Track::new(EXPLORATION),
+            encounter: Track::new(COMBAT),
             combat_hold: 0.,
             blend: 0.,
             opening: 0.,
-            delay: vec![[0.; 2]; n(419) + 1],
-            taps: [n(127), n(263), n(419)],
-            idx: 0,
-            filtered: [0.; 2],
         }
     }
     pub fn combat_contact(&mut self) {
         self.combat_hold = COMBAT_HOLD;
     }
     pub fn next(&mut self, dt: f32, dock: f32, warp: f32, engaged: bool) -> [f32; 2] {
-        // Direct attacks refresh the hold. An approaching enemy that has
-        // actually entered aggro also keeps combat active, but a mere lock does not.
         if dock > 0.5 || warp > 0.8 {
             self.combat_hold = 0.;
         } else if engaged {
@@ -461,129 +155,109 @@ impl Score {
         }
         let target = self.combat_hold > 0.;
         if target && self.blend == 0. {
-            self.encounter = Orchestra::new();
+            self.encounter.reset();
         }
         self.blend = if target {
             (self.blend + dt / FADE_IN).min(1.)
         } else {
             (self.blend - dt / FADE_OUT).max(0.)
         };
-        let mix = smooth(self.blend);
         self.opening = (self.opening + dt).min(1.2);
+        let mix = smooth(self.blend);
+        let intro = smooth(self.opening / 1.2);
+        // Exploration pauses at its exact sample position only after the
+        // encounter is fully audible, and resumes that phrase on return.
+        // Constant power-ish smoothstep balance avoids level jumps.
         let a = if mix < 1. {
-            self.journey.next(dt, false, dock)
+            self.journey.sample(dt)
         } else {
             [0.; 2]
         };
         let b = if mix > 0. {
-            self.encounter.next(dt, true, dock)
+            self.encounter.sample(dt)
         } else {
             [0.; 2]
         };
-        let intro = smooth(self.opening / 1.2);
-        let dry = [
+        [
             (a[0] * (1. - mix) + b[0] * mix) * intro,
             (a[1] * (1. - mix) + b[1] * mix) * intro,
-        ];
-        let tap = |d| self.delay[(self.idx + self.delay.len() - d) % self.delay.len()];
-        let [a_l, a_r] = tap(self.taps[0]);
-        let [b_l, b_r] = tap(self.taps[1]);
-        let [c_l, c_r] = tap(self.taps[2]);
-        let tail = [
-            0.42 * a_r + 0.20 * b_l + 0.14 * b_r + 0.24 * c_r,
-            0.42 * b_l + 0.20 * a_r + 0.14 * a_l + 0.24 * c_l,
-        ];
-        for i in 0..2 {
-            self.filtered[i] += (tail[i] - self.filtered[i]) * (dt * 2400.).min(1.);
-        }
-        // Warm hall tail, slightly tighter during faster combat passages.
-        let feedback = 0.40 - 0.09 * mix;
-        self.delay[self.idx] = [
-            dry[0] + self.filtered[0] * feedback,
-            dry[1] + self.filtered[1] * feedback,
-        ];
-        self.idx = (self.idx + 1) % self.delay.len();
-        let wet = 0.47 - 0.09 * mix;
-        [
-            dry[0] + self.filtered[0] * wet,
-            dry[1] + self.filtered[1] * wet,
         ]
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn complete_movements_are_stereo_finite_and_leave_fx_headroom() {
-        let rate = 8000;
-        for battle in [false, true] {
-            let mut s = Score::new(rate);
+    fn compressed_score_covers_complete_loops_and_has_headroom() {
+        for bytes in [EXPLORATION, COMBAT] {
+            let mut t = Track::new(bytes);
+            assert!(t.frames > 24000 * 35 && t.rate == 24000);
+            assert!(bytes.len() < 3_000_000);
+            let frames = t.frames;
             let mut peak = 0f32;
-            let mut energy = 0.;
-            let mut stereo = 0.;
-            let mut seen = [false; 32];
-            for _ in 0..rate * 115 {
-                let [l, r] = s.next(1. / rate as f32, 0., 0., battle);
-                assert!(l.is_finite() && r.is_finite());
-                peak = peak.max(l.abs()).max(r.abs());
-                energy += l * l + r * r;
-                stereo += (l - r).abs();
-                let bar = if battle {
-                    s.encounter.bar
-                } else {
-                    s.journey.bar
-                };
-                seen[bar] = true;
+            let mut stereo = 0f32;
+            let mut energy = 0f64;
+            let mut prior = [0.; 2];
+            for i in 0..frames {
+                let a = t.frame(i);
+                assert!(a.iter().all(|x| x.is_finite()));
+                peak = peak.max(a[0].abs()).max(a[1].abs());
+                stereo += (a[0] - a[1]).abs();
+                energy += (a[0] * a[0] + a[1] * a[1]) as f64;
+                prior = a;
             }
-            assert!(seen[..if battle {
-                ENCOUNTER.len()
-            } else {
-                JOURNEY.len()
-            }]
-                .iter()
-                .all(|x| *x));
-            assert!(peak < 0.35 && peak > 0.04, "{peak}");
-            assert!(energy > 20. && stereo > 500.);
+            let first = t.frame(0);
+            assert!((first[0] - prior[0]).abs() < 0.025 && (first[1] - prior[1]).abs() < 0.025);
+            assert!(peak < 0.30 && peak > 0.055 && stereo > 100. && energy > 20.);
         }
     }
     #[test]
-    fn battle_reacts_holds_and_returns_without_restarting_or_pops() {
+    fn adaptive_transition_from_shot_to_battle_and_back_resumes_phrase() {
         let rate = 8000;
         let dt = 1. / rate as f32;
         let mut s = Score::new(rate);
+        let mut hold_cursor = 0.;
         let mut last = [0.; 2];
-        let mut max_step = 0f32;
+        let mut peak = 0f32;
         for i in 0..rate * 34 {
             let sec = i / rate;
             if i == rate * 5 {
                 s.combat_contact();
             }
-            let out = s.next(
+            let a = s.next(
                 dt,
                 if sec >= 30 { 1. } else { 0. },
                 0.,
                 (8..14).contains(&sec) || (24..30).contains(&sec),
             );
             for j in 0..2 {
-                max_step = max_step.max((out[j] - last[j]).abs());
+                peak = peak.max((a[j] - last[j]).abs());
             }
-            last = out;
+            last = a;
             if i == rate * 7 {
                 assert!(s.blend > 0.9);
             }
+            if i == rate * 12 {
+                hold_cursor = s.journey.cursor;
+                assert_eq!(s.blend, 1.);
+            }
             if i == rate * 18 {
-                assert!(s.blend > 0.99, "combat hold missing");
+                assert!(s.blend > 0.99);
+                assert_eq!(s.journey.cursor, hold_cursor);
             }
             if i == rate * 23 {
-                assert!(s.blend < 1. && s.blend > 0., "return must fade");
+                assert!(s.blend > 0. && s.blend < 1.);
             }
         }
         assert!(s.blend < 0.02 && s.combat_hold == 0.);
-        assert!(max_step < 0.22, "{max_step}");
         assert!(
-            s.journey.bar > 1,
-            "journey should resume rather than restart"
+            s.journey.cursor > hold_cursor && peak < 0.25,
+            "peak delta {peak}"
         );
+    }
+    #[test]
+    fn invalid_asset_is_silent() {
+        let mut t = Track::new(b"WBS3");
+        assert_eq!(t.sample(1. / 48000.), [0.; 2]);
     }
 }

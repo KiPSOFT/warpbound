@@ -141,7 +141,7 @@
         { "key": "H", "tr": "Yakındaki NPC konvoyunu kokpitten uyar ve yükünü talep et (Merkez dışında, 3,6 km içinde).", "en": "Hail a nearby NPC convoy and demand cargo from the cockpit (outside Core, within 3.6 km)." },
         { "key": "X", "tr": "Savaş lazerini (Fazer) ateşle (basılı tutarak seri atış)", "en": "Fire combat phaser laser (hold for rapid fire)" },
         { "key": "R / Shift+R", "tr": "Kragor hedefini değiştir / Otomatik hedef kilidini aç-kapat", "en": "Cycle Kragor target / Toggle Auto-Target Lock" },
-        { "key": "U / J / K", "tr": "Tüm sesi kapat-aç / Müziği kapat-aç / Türkçe-İngilizce Sesli Asistan (TTS) kapat-aç — diğer pilotların gelen mesajlarını ve NPC/Kragor telsiz yayınlarını da okur. Müzik açıksa keşif ve gerçek çatışma arasında senfonik temalar yumuşak geçişle değişir.", "en": "Mute all audio / Toggle background music / Toggle TR-EN Voice Assistant (TTS) — also reads incoming pilot messages and NPC/Kragor hails aloud. With music enabled, distinct symphonic themes crossfade between exploration and real combat." },
+        { "key": "U / J / K", "tr": "Tüm sesi kapat-aç / Müziği kapat-aç / Türkçe-İngilizce Sesli Asistan (TTS) kapat-aç — diğer pilotların gelen mesajlarını ve NPC/Kragor telsiz yayınlarını da okur. Müzik açıksa keşif ve gerçek çatışma arasında bilimkurgu temalı keşif ve savaş müzikleri yumuşak geçişle değişir.", "en": "Mute all audio / Toggle background music / Toggle TR-EN Voice Assistant (TTS) — also reads incoming pilot messages and NPC/Kragor hails aloud. With music enabled, distinct sci-fi exploration and combat tracks crossfade between exploration and real combat." },
         { "key": "Esc", "tr": "Açık pencereyi kapat", "en": "Close active overlay window" }
       ]
     },
