@@ -146,6 +146,10 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
+          elif [ -f "docs/releases/$TAG.md" ]; then
+            gh release create "$TAG" dist/* \
+              --title "WARPBOUND $TAG" \
+              --notes-file "docs/releases/$TAG.md"
           else
             gh release create "$TAG" dist/* \
               --title "WARPBOUND $TAG" \
