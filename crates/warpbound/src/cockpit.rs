@@ -1707,10 +1707,18 @@ impl Interface {
                                 } else {
                                     ap.target_name.clone()
                                 },
-                                if en {
-                                    pilot.flight_status().code().replace('_', " ").to_uppercase()
-                                } else {
-                                    pilot.flight_status().label_tr().to_owned()
+                                match ap.stage {
+                                    yorunge_core::flight::AutopilotStage::Aligning => tr(en, "HİZALANIYOR", "ALIGNING"),
+                                    yorunge_core::flight::AutopilotStage::Cruising => tr(en, "SEYİRDE", "CRUISING"),
+                                    _ => if en {
+                                        match pilot.flight_status() {
+                                            yorunge_core::flight::FlightStatus::WarpCharging => "WARP CHARGING",
+                                            yorunge_core::flight::FlightStatus::WarpTransit => "WARP TRANSIT",
+                                            yorunge_core::flight::FlightStatus::WarpArrival => "WARP ARRIVAL",
+                                            yorunge_core::flight::FlightStatus::Docking => "DOCKING",
+                                            _ => "EN ROUTE",
+                                        }
+                                    } else { pilot.flight_status().label_tr() },
                                 },
                                 ap.total_eta_sec
                             ),
@@ -2098,6 +2106,9 @@ mod tests {
             let hints=find(tr(en,"W’yi basılı tutarak","Hold W to accelerate"));
             let banner=find(tr(en,"Universea duyurusu","Universea announcement"));
             let radio=find(tr(en,"KONVOY TELSİZİ","CONVOY COMMS"));
+            // The selected navigation cue must use the same name as the
+            // localized mission and route panel, not raw Turkish metadata.
+            assert!(!find(tr(en,"Yörünge Pazarı · 7.56 km","Orbital Market · 7.56 km")).is_empty());
             assert!(!mission.is_empty() && !hints.is_empty() && !banner.is_empty() && !radio.is_empty(), "{w}: missing mission, hint, banner or radio");
             assert!(mission[0].right()<banner[0].left() && hints[0].right()<radio[0].left());
             assert!(banner[0].bottom() <= radio[0].top(), "the radio must be below the measured Universea banner");

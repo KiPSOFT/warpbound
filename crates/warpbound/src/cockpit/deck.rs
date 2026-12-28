@@ -324,7 +324,8 @@ impl Interface {
                             d > 0. && d < distance && eye.add(ray.scale(d)).dist(b.pos) < b.radius }
                 });
                 let safe = nav_window(r, if compact {54.} else {172.*k}, compact);
-                navigation_marker(p, r, safe, cam.world_to_local(delta), name.strip_prefix("🏗️ ").unwrap_or(name),
+                let name = english::name(self.en, target, name.strip_prefix("🏗️ ").unwrap_or(name));
+                navigation_marker(p, r, safe, cam.world_to_local(delta), name,
                     distance, blocked, self.en);
             }
         }
