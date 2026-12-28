@@ -1,6 +1,9 @@
 {
   "weapon": {
     "level_step": 2,
+    "cooldown_ms": 520,
+    "cooldown_step_ms": 55,
+    "minimum_cooldown_ms": 280,
     "max_level": 4,
     "base_by_ship": {
       "mekik": 8,
@@ -18,7 +21,7 @@
     "madenci": { "hull": 170, "shield": 15 },
     "kesif": { "hull": 150, "shield": 30 }
   },
-  "base": { "active_hull": 600, "construction_hull": 360 },
+  "base": { "active_hull": 600, "construction_hull": 360, "damage_divisor": 6 },
   "kragor": {
     "scout": { "damage": 6, "shield": 12 },
     "raider": { "damage": 8, "shield": 25 },

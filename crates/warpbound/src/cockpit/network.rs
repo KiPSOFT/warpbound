@@ -1085,10 +1085,27 @@ fn regular_cockpit_fire_queues_a_single_authoritative_base_strike() {
     assert_eq!(ui.net.queue.pop_front().unwrap(), ("action", json!({"cmd":"strike_kragor_base","base_id":"fixture"})));
     assert_eq!(sim.pilot.player_beam_target, Some(position));
     assert_eq!(sim.kragor_bases[0].hp, 120., "only a server reply updates shared hull");
+    assert_eq!(sim.pilot.weapon_cd, sim.pilot.ship.weapon_cooldown());
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert!(ui.net.queue.is_empty(), "holding fire cannot bypass weapon cooldown");
+    // Only the normal ship cooldown remains; another valid shot before three
+    // seconds must queue, but a pending sync/action must never flood the queue.
+    sim.time_sec = sim.pilot.ship.weapon_cooldown();
     sim.pilot.weapon_cd = 0.;
     ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
-    assert!(ui.net.queue.is_empty(), "holding fire cannot flood the strike queue");
-    sim.time_sec = 3.2;
+    assert_eq!(ui.net.queue.len(), 2);
+    sim.pilot.weapon_cd = 0.;
+    ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
+    assert_eq!(ui.net.queue.len(), 2);
+    ui.net.queue.clear();
+    // An authoritative action response updates the target health.
+    let (tx, rx) = mpsc::channel();
+    tx.send(Ok(json!({"ok":true, "sync":{"ok":true,"kragor_campaign":{"systems":[
+        {"system_id":"sinir","bases":[{"id":"fixture","state":"active","pos":[position.x,position.y,position.z],
+        "hp":119,"max_hp":120}]}]}}}))).unwrap();
+    ui.net.pending = Some(("action", rx));
+    assert!(ui.net.tick(&mut sim).unwrap().is_ok());
+    assert_eq!(sim.kragor_bases[0].hp, 119.);
     sim.pilot.basis.yaw(std::f64::consts::PI);
     ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
     assert!(ui.net.queue.is_empty(), "cannot hit a base behind the player");

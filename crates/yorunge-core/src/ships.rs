@@ -310,6 +310,6 @@ impl ShipConfig {
     }
 
     pub fn weapon_cooldown(&self) -> f64 {
-        (0.52 - (self.upgrades.weapon_level as f64) * 0.055).max(0.28)
+        crate::combat::weapon_cooldown(self.upgrades.weapon_level)
     }
 }

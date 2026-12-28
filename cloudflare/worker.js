@@ -1760,7 +1760,7 @@ export default {
       }
       if (cmd === "scan_kragor_base" || cmd === "strike_kragor_base") {
         const world = await loadDynamicUniverse(db, BASE_WORLD);
-        const result = await kragorCampaignAction(db, body, p, now, configForCampaign(db), world);
+        const result = await kragorCampaignAction(db, body, p, now, configForCampaign(db), world, Date.now());
         if (!result.ok) return jsonResp({ ok: false, error: result.error, error_en: result.error_en }, result.status);
         return jsonResp({ ok: true, message: result.message, message_en: result.message_en, sync: await buildSyncPayload(db, p, false, world) });
       }

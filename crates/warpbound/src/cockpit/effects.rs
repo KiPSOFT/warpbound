@@ -383,24 +383,40 @@ pub fn targets(
             col,
         );
     }
-    if s.shield < yorunge_core::combat::MAX_SHIELD
-        || s.raiders
-            .iter()
-            .any(|r| r.system_id == a.system_id && r.aggro)
+    // Only surveyed, operational/construction bases arrive with coordinates.
+    // Keep their server-synchronized hull readable even while reloading/fire
+    // cadence is active; do not reveal anything behind celestial bodies.
+    for base in s.kragor_bases.iter().filter(|base| base.system_id == a.system_id
+        && base.hp > 0. && base.max_hp > 0. && base.pos.dist(eye) <= 16000.)
     {
-        let at = if r.width() < 860. {
-            pos2(
-                r.left() + 64.,
-                (r.bottom() - deck - 176.).max(safe.top() + 24.),
-            )
-        } else {
-            safe.left_bottom() + vec2(56., -18.)
-        };
-        let label = if en { "SHIELD" } else { "KALKAN" };
-        text(p, at, format!("{} {:.0}/40", label, s.shield), 12., CYAN);
-        let start = at + vec2(-50., 11.);
-        line(p, start, start + vec2(100., 0.), 4., Color32::BLACK);
-        line(p, start, start + vec2(s.shield as f32 * 2.5, 0.), 4., CYAN);
+        if occluded(sys, eye, base.pos) { continue; }
+        let (at, visible) = project(base.pos);
+        if !visible { continue; }
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                let corner = at + vec2(x, y) * 16.;
+                line(p, corner, corner - vec2(x * 7., 0.), 1.5, RED);
+                line(p, corner, corner - vec2(0., y * 7.), 1.5, RED);
+            }
+        }
+        let padding = (safe.width() * 0.5).min(93.);
+        let x = at.x.clamp(safe.left() + padding, safe.right() - padding);
+        let y = (at.y - 44.).max(safe.top() + 7.);
+        let title = if base.constructing {
+            tr(en, "Kragor şantiyesi", "Kragor construction site")
+        } else { tr(en, "Kragor üssü", "Kragor base") };
+        let title_at = pos2(x, y);
+        let label = format!("{title} · {:.1} km", base.pos.dist(a.pos) / 1000.);
+        let hull = format!("{} {:.0}/{:.0}", tr(en, "GÖVDE", "HULL"), base.hp, base.max_hp);
+        let hull_at = title_at + vec2(0., 14.);
+        text(p, title_at + vec2(1., 1.), &label, 11., Color32::BLACK);
+        text(p, title_at, &label, 11., RED);
+        text(p, hull_at + vec2(1., 1.), &hull, 11., Color32::BLACK);
+        text(p, hull_at, &hull, 11., WHITE);
+        let bar = Rect::from_center_size(hull_at + vec2(0., 10.), vec2(90., 4.));
+        let fraction = (base.hp / base.max_hp).clamp(0., 1.) as f32;
+        p.rect_filled(bar, 1., Color32::BLACK);
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())), 1., RED);
     }
     let aimed_raider = s.aimed_raider();
     for enemy in &s.raiders {
@@ -616,17 +632,12 @@ pub fn damage(p: &Painter, r: Rect, s: &Simulation, en: bool, top_offset: f32) {
     p.galley(banner.min + vec2(16., 7.), galley, WHITE);
 }
 
-pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool, next_base_shot: f64) -> Option<&'static str> {
+pub fn target_controls(ui: &mut Ui, s: &Simulation, en: bool) -> Option<&'static str> {
     let a = &s.pilot;
     if let Some(base) = s.aimed_kragor_base() {
-        let remaining = (next_base_shot - s.time_sec).max(a.weapon_cd);
-        let label = if remaining > 0. {
-            format!("{} · {remaining:.1}s", tr(en, "Üs atışı hazırlanıyor", "Base shot recharging"))
-        } else {
-            format!("{} · {:.0}%", if s.base_in_reticle(base.pos) {
-                tr(en, "Üsse ateş et", "Fire at base")
-            } else { tr(en, "Yardımlı üs atışı", "Assisted base shot") }, 100. * base.hp / base.max_hp.max(1.))
-        };
+        let label = format!("{} · {:.0}/{:.0}", if s.base_in_reticle(base.pos) {
+            tr(en, "Üsse ateş et", "Fire at base")
+        } else { tr(en, "Yardımlı üs atışı", "Assisted base shot") }, base.hp, base.max_hp);
         return button(ui, &label, "X", RED).clicked().then_some("fire_weapon");
     }
     let aimed = s.aimed_raider();

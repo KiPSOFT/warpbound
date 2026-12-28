@@ -19,6 +19,12 @@ pub fn weapon_damage(ship_id: &str, level: u32) -> f64 {
     stat(&["weapon", "base_by_ship", ship_id]) + level * stat(&["weapon", "level_step"])
 }
 
+pub fn weapon_cooldown(level: u32) -> f64 {
+    let level = f64::from(level).min(stat(&["weapon", "max_level"]));
+    (stat(&["weapon", "cooldown_ms"]) - level * stat(&["weapon", "cooldown_step_ms"]))
+        .max(stat(&["weapon", "minimum_cooldown_ms"])) / 1000.
+}
+
 // Both sides use the same rule: shields absorb first; any overflow hits hull.
 pub fn shield_overflow(shield: &mut f64, damage: f64) -> f64 {
     let absorbed = shield.min(damage);
@@ -132,6 +138,12 @@ mod tests {
         s.ensure_raiders_for_system("merkez");
         s.raiders[0].pos = s.pilot.pos.add(s.pilot.basis.forward.scale(500.));
         s
+    }
+    #[test]
+    fn weapon_cadence_matches_server_balance() {
+        for (level, millis) in [(0,520.), (1,465.), (2,410.), (3,355.), (4,300.), (99,300.)] {
+            assert!((weapon_cooldown(level) * 1000. - millis).abs() < 1e-9);
+        }
     }
     #[test]
     fn guest_fleet_aim_shield_and_drop() {

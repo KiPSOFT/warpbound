@@ -95,7 +95,6 @@ struct Interface {
     touch_fwd: f64,
     deck_walk: Option<DeckWalk>,
     walk_exit_pending: bool,
-    next_base_shot: f64,
     next_convoy_shot: f64,
     touch_strafe: f64,
     touch_roll: f64,
@@ -505,7 +504,6 @@ impl Interface {
             touch_fwd: 0.,
             deck_walk: None,
             walk_exit_pending: false,
-            next_base_shot: 0.,
             next_convoy_shot: 0.,
             touch_strafe: 0.,
             touch_roll: 0.,
@@ -527,17 +525,10 @@ impl Interface {
         if !self.net.online() {
             return false;
         }
-        let remaining = (self.next_base_shot - s.time_sec).max(s.pilot.weapon_cd);
-        if remaining > 0. {
-            if show_hint {
-                self.toast = format!("{} · {remaining:.1} s", tr(self.en, "Üs atışı hazırlanıyor", "Base shot recharging"));
-                self.until = s.time_sec + remaining.min(3.1);
-            }
-            return true;
-        }
+        // Same firing cadence as other weapons; the Worker still enforces it.
+        if s.pilot.weapon_cd > 0. { return true; }
         let pos = base.pos;
         if self.net.queue_base_shot(s, &base.id) {
-            self.next_base_shot = s.time_sec + 3.1;
             s.paint_kragor_base_shot(pos);
         } else if show_hint {
             self.toast = tr(self.en, "Bağlantı meşgul, X tuşunu basılı tut veya tekrar dene.", "Connection busy; hold X or try again.").into();
@@ -820,7 +811,6 @@ impl Interface {
             self.bay_pitch *= 0.88;
         }
         if was_online != self.net.online() {
-            self.next_base_shot = 0.;
             self.docked = docked;
             self.entry = None;
         }
@@ -1733,7 +1723,7 @@ impl Interface {
                                 != yorunge_core::flight::FlightStatus::WarpTransit
                         {
                             if let Some(cmd) = convoy::controls(ui, s, &self.net, en)
-                                .or_else(|| effects::target_controls(ui, s, en, self.next_base_shot)) {
+                                .or_else(|| effects::target_controls(ui, s, en)) {
                                 command = Some(json!({"cmd":cmd}));
                             }
                         }
@@ -2025,6 +2015,60 @@ pub fn render_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_and_low_shield_and_revealed_base_hull_are_visible_on_desktop_and_compact_hud() {
+        use yorunge_core::math::Vec3;
+        fn labels(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(t) => out.push(t.galley.job.text.trim().to_owned()),
+                egui::epaint::Shape::Vec(children) => {
+                    for child in children { labels(child, out); }
+                }
+                _ => {}
+            }
+        }
+        for (w, h, touch, en) in [(1050., 650., false, true), (320., 568., true, false), (667., 270., true, true)] {
+            let ctx = Context::default();
+            let mut ui = Interface::new(&ctx);
+            ui.en = en;
+            ui.touch_ui = touch;
+            let mut sim = Simulation::new();
+            sim.pilot.system_id = "sinir".into();
+            sim.pilot.pos = Vec3::ZERO;
+            sim.pilot.docked_station_id = None;
+            let sys = sim.universe.systems.iter_mut().find(|s| s.id == "sinir").unwrap();
+            sys.bodies.clear();
+            sys.stations.clear();
+            let pos = sim.pilot.basis.forward.scale(1000.);
+            let rear = pos.scale(-1.);
+            sim.handle_command_json(&json!({"cmd":"sync_from_server","kragor_campaign":{"systems":[
+                {"system_id":"sinir","bases":[
+                    {"id":"visible","state":"active","pos":[pos.x,pos.y,pos.z],"hp":347,"max_hp":600},
+                    {"id":"unrevealed","state":"active","hp":293,"max_hp":600},
+                    {"id":"destroyed","state":"destroyed","pos":[pos.x,pos.y,pos.z],"hp":0,"max_hp":600},
+                    {"id":"rear","state":"active","pos":[rear.x,rear.y,rear.z],"hp":298,"max_hp":600}
+                ]},{"system_id":"kusak","bases":[{"id":"remote","state":"active","pos":[pos.x,pos.y,pos.z],"hp":299,"max_hp":600}]}]
+            }}).to_string());
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(w,h));
+            for shield in [yorunge_core::combat::MAX_SHIELD, 16., 0.] {
+                sim.shield = shield;
+                let output = ctx.run(RawInput {screen_rect:Some(screen), ..Default::default()}, |ctx| {
+                    ui.paint(&ctx.layer_painter(LayerId::background()), screen, &sim, None, (0.,0.));
+                });
+                let mut visible = Vec::new();
+                for clipped in output.shapes { labels(&clipped.shape, &mut visible); }
+                assert!(visible.iter().any(|t| t == tr(en,"KALKAN","SHIELD")), "{w}x{h} no shield label");
+                let shield_label = format!("{shield:.0}/40");
+                assert!(visible.iter().any(|t| t == &shield_label), "{w}x{h} no shield amount");
+                let hull_label = format!("{} 347/600", tr(en,"GÖVDE","HULL"));
+                assert!(visible.iter().any(|t| t == &hull_label), "{w}x{h} no base health");
+                for hidden in ["293/600","298/600","299/600","0/600"] {
+                    assert!(!visible.iter().any(|t| t.contains(hidden)), "hidden, rear or destroyed health leaked");
+                }
+            }
+        }
+    }
 
     #[test]
     fn mobile_deck_walk_holds_movement_and_automatically_returns() {

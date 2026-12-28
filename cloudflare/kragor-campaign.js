@@ -1,5 +1,5 @@
 // Persistent in-game campaign. Mobile Kragor raids and their tactical tick are independent.
-import { BASE_HULL, weaponDamage } from "./combat-balance.js";
+import { BASE_HULL, baseStrikeDamage, weaponCooldownMs } from "./combat-balance.js";
 import { chartedSystemGraph } from "./station-demand.js";
 const integer = (value, fallback, min, max) => {
   const n = Number.parseInt(value, 10);
@@ -8,7 +8,6 @@ const integer = (value, fallback, min, max) => {
 
 const SCAN_RANGE = 8000;
 const STRIKE_RANGE = 1800;
-const COOLDOWN = 3;
 // Legacy rows store a 0–120 hull scale. Preserve their existing health
 // percentage and record new actual damage separately, without rewriting D1.
 const LEGACY_HULL = 120;
@@ -62,7 +61,7 @@ async function installKragorTables(db) {
     )`),
     db.prepare(`CREATE TABLE IF NOT EXISTS kragor_strikes (
       id TEXT PRIMARY KEY, base_id TEXT NOT NULL, pilot_name TEXT NOT NULL,
-      damage INTEGER NOT NULL, ts_unix INTEGER NOT NULL
+      damage INTEGER NOT NULL, ts_unix REAL NOT NULL
     )`),
   ]);
   await db.batch([
@@ -295,7 +294,7 @@ export async function campaignSnapshot(db, now, config, world, pilot = null) {
 // Geometry is checked against the authenticated pilot's stored pose. The client
 // never gets to submit positions or damage, and discovery belongs to each pilot.
 const failure = (error, error_en, status = 400) => ({ ok: false, error, error_en, status });
-export async function kragorCampaignAction(db, body, pilot, now, config, world) {
+export async function kragorCampaignAction(db, body, pilot, now, config, world, strikeMs = now * 1000) {
   if (pilot.system_id === safeSystem || pilot.docked_station_id || pilot.autopilot_json) {
     return failure("Önce hedef yıldız sistemine uçun ve manuel uçuşa geçin.", "Fly to the target star system and switch to manual flight.");
   }
@@ -333,17 +332,21 @@ export async function kragorCampaignAction(db, body, pilot, now, config, world) 
   const placeEn = regionEn ? `${nameEn} / ${regionEn}` : nameEn;
   const noticeTr = `🌌 [UNIVERSEA] ${placeTr}: Kragor üssü yok edildi.`;
   const noticeEn = `🌌 [UNIVERSEA] ${placeEn}: A Kragor base has been destroyed.`;
-  const hit = weaponDamage(pilot.ship_id,pilot.weapon_level);
+  // Keep campaign/deadline timestamps in whole seconds. Strike timing uses
+  // the trusted Worker clock in milliseconds; legacy SQLite INTEGER-affinity
+  // ts_unix accepts fractional REAL seconds with no migration or history loss.
+  const hit = baseStrikeDamage(pilot.ship_id,pilot.weapon_level);
+  const cooldownMs = weaponCooldownMs(pilot.weapon_level);
   const writes = await db.batch([
     db.prepare(`INSERT INTO kragor_strikes (id, base_id, pilot_name, damage, ts_unix)
-      SELECT ?5, b.id, ?2, MIN(${currentHull}, ?8), ?6
+      SELECT ?5, b.id, ?2, MIN(${currentHull}, ?8), ?6 / 1000.0
       FROM kragor_bases b LEFT JOIN kragor_base_damage d ON d.base_id=b.id
       WHERE b.id = ?1 AND b.destroyed_unix IS NULL AND ${currentHull} > 0
       AND ${poseGuard("?3")}
       AND EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?2 AND ship_id=?9 AND COALESCE(weapon_level,0)=?10)
       AND EXISTS (SELECT 1 FROM kragor_surveys s WHERE s.base_id = b.id AND s.pilot_name = ?2)
-      AND NOT EXISTS (SELECT 1 FROM kragor_strikes h WHERE h.pilot_name = ?2 AND h.ts_unix > ?6 - ?7)
-    `).bind(id, pilot.pilot_name, STRIKE_RANGE ** 2, pilot.token, strike, now, COOLDOWN, hit, pilot.ship_id, pilot.weapon_level || 0),
+      AND NOT EXISTS (SELECT 1 FROM kragor_strikes h WHERE h.pilot_name = ?2 AND h.ts_unix > (?6 - ?7) / 1000.0)
+    `).bind(id, pilot.pilot_name, STRIKE_RANGE ** 2, pilot.token, strike, strikeMs, cooldownMs, hit, pilot.ship_id, pilot.weapon_level || 0),
     db.prepare(`INSERT INTO kragor_base_damage(base_id,damage)
       SELECT base_id,damage FROM kragor_strikes WHERE id=?1
       ON CONFLICT(base_id) DO UPDATE SET damage=kragor_base_damage.damage+excluded.damage`).bind(strike),
@@ -359,7 +362,7 @@ export async function kragorCampaignAction(db, body, pilot, now, config, world) 
       )`).bind(noticeTr, noticeEn, now, id),
     ...updateControl(db, now, config.threshold, pilot.system_id),
   ]);
-  if (!writes[0]?.meta?.changes) return failure("Önce hedefi tarayın; atışlar arasında üç saniye bekleyin.", "Scan the target first; wait three seconds between strikes.", 409);
+  if (!writes[0]?.meta?.changes) return failure("Üs atışı geçerli değil; tarama, menzil ve silah hazırlığını kontrol edin.", "Invalid base strike; check scan, range and weapon readiness.", 409);
   const destroyed = writes[3]?.meta?.changes === 1;
   const remaining = await db.prepare(`SELECT ${currentHull} AS hp,${maxHull} AS max_hp FROM kragor_bases b
     LEFT JOIN kragor_base_damage d ON d.base_id=b.id WHERE b.id=?1`).bind(id).first();

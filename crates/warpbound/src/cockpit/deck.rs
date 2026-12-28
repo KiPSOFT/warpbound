@@ -227,18 +227,6 @@ impl Interface {
                     mark(&b.id, name, b.pos, false);
                 }
             }
-            if let Some(systems) = self.net.data["kragor_campaign"]["systems"].as_array() {
-                for system in systems.iter().filter(|sys| sys["system_id"].as_str() == Some(a.system_id.as_str())) {
-                    if let Some(bases) = system["bases"].as_array() {
-                        for base in bases {
-                            if let (Some(id), Some(pos)) = (base["id"].as_str(), nav::kragor_campaign::base_position(base)) {
-                                let name = if self.en { "Kragor base" } else { "Kragor üssü" };
-                                mark(id, name, pos, false);
-                            }
-                        }
-                    }
-                }
-            }
             effects::targets(
                 p,
                 r,
@@ -299,7 +287,7 @@ impl Interface {
                 });
             let fs = (11.5 * k).max(10.);
             let val_fs = (13.5 * k).max(11.5);
-            let cols = 4.;
+            let cols = 5.;
             let cw = w / cols;
             let col_x = |i: f32| strip.left() + cw * (i + 0.5);
             let top_y = strip.top() + h * 0.30;
@@ -365,7 +353,14 @@ impl Interface {
                 hull_col,
             );
 
-            // Col 3: Target or Autopilot
+            // Col 3: Shield is always present, independent of damage or aggro.
+            let shield_max = yorunge_core::combat::MAX_SHIELD;
+            let shield = s.shield.clamp(0., shield_max);
+            text(p, pos2(col_x(3.), top_y), tr(self.en, "KALKAN", "SHIELD"), fs * 0.85, DIM);
+            text(p, pos2(col_x(3.), bot_y), format!("{shield:.0}/{shield_max:.0}"),
+                val_fs, if shield == 0. { RED } else { CYAN });
+
+            // Col 4: Target or Autopilot
             let (t_lbl, t_val, t_col) = if let Some(ap) = &a.autopilot {
                 (
                     tr(self.en, "OTOPİLOT", "AUTOPILOT"),
@@ -387,11 +382,11 @@ impl Interface {
             } else {
                 t_val
             };
-            text(p, pos2(col_x(3.), top_y), t_lbl, fs * 0.85, DIM);
-            text(p, pos2(col_x(3.), bot_y), t_short, val_fs * 0.9, t_col);
+            text(p, pos2(col_x(4.), top_y), t_lbl, fs * 0.85, DIM);
+            text(p, pos2(col_x(4.), bot_y), t_short, val_fs * 0.9, t_col);
 
             // Subtle column dividers
-            for i in 1..4 {
+            for i in 1..5 {
                 let dx = strip.left() + cw * i as f32;
                 line(
                     p,
@@ -671,9 +666,9 @@ impl Interface {
         line(p,pos2(x,cargo_meter.top()-2.*k),pos2(x,cargo_meter.bottom()+2.*k),1.25*k,WHITE);
         left(271., 0., tr(self.en, "WARP ÇEKİRDEĞİ", "WARP CORE"), DIM);
         right(490., 0., &range, PANEL_INK);
-        for y in [18., 49.] {
+        for y in [14., 55.] {
             p.rect(
-                Rect::from_center_size(pos(381., y), vec2(220., 21.) * k),
+                Rect::from_center_size(pos(381., y), vec2(220., 16.) * k),
                 1.,
                 Color32::from_rgb(4, 14, 23),
                 Stroke::new(
@@ -689,15 +684,25 @@ impl Interface {
         }
         // Real warp intensity as a status meter, not an invented oscilloscope.
         let fade=warp.clamp(0.,1.);
-        let meter=Rect::from_center_size(pos(381.,18.),vec2(215.,7.)*k);
+        let meter=Rect::from_center_size(pos(381.,14.),vec2(215.,7.)*k);
         p.rect_filled(meter,1.,Color32::from_rgb(30,40,41));
         if fade>0.0 {p.rect_filled(Rect::from_min_max(meter.left_top(),pos2(meter.left()+meter.width()*fade,meter.bottom())),1.,PANEL_AMBER);}
 
-        label(381.,18.,if fade>0. {format!("{:.0}%",fade*100.)}else{tr(self.en,"HAZIR","STANDBY").into()},9.,PANEL_INK);
+        label(381.,14.,if fade>0. {format!("{:.0}%",fade*100.)}else{tr(self.en,"HAZIR","STANDBY").into()},9.,PANEL_INK);
 
-        left(290., 49., "LATINUM", DIM);
+        // Always-visible combat shield readout on the actual instrument panel.
+        let shield_max = yorunge_core::combat::MAX_SHIELD;
+        let shield = s.shield.clamp(0., shield_max);
+        let shield_color = if shield == 0. { RED } else { CYAN };
+        left(271., 34., tr(self.en, "KALKAN", "SHIELD"), DIM);
+        right(490., 34., &format!("{shield:.0}/{shield_max:.0}"), shield_color);
+        let shield_meter = Rect::from_center_size(pos(394., 34.), vec2(92., 6.) * k);
+        p.rect_filled(shield_meter, 1., Color32::from_rgb(30, 40, 41));
+        p.rect_filled(Rect::from_min_size(shield_meter.min,
+            vec2(shield_meter.width() * (shield / shield_max) as f32, shield_meter.height())), 1., shield_color);
+        left(290., 55., "LATINUM", DIM);
         p.text(
-            pos(484., 49.),
+            pos(484., 55.),
             Align2::RIGHT_CENTER,
             credits,
             FontId::monospace(13. * k),
