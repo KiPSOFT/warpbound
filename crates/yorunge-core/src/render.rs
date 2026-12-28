@@ -61,27 +61,7 @@ pub struct CombatRenderData<'a> {
 }
 
 fn is_occluded_by_body(origin: Vec3, target: Vec3, bodies: &[crate::universe::CelestialBody]) -> bool {
-    let seg = target.sub(origin);
-    let seg_len = seg.len();
-    if seg_len < 1.0 {
-        return false;
-    }
-    let dir = seg.scale(1.0 / seg_len);
-    for b in bodies {
-        if !matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon) {
-            continue;
-        }
-        let to_b = b.pos.sub(origin);
-        let proj = to_b.dot(dir);
-        if proj <= 0.0 || proj >= seg_len {
-            continue;
-        }
-        let closest = origin.add(dir.scale(proj));
-        if closest.sub(b.pos).len() < b.radius * 0.98 {
-            return true;
-        }
-    }
-    false
+    crate::traffic::occluded_by_solids(bodies, origin, target)
 }
 
 #[allow(clippy::too_many_arguments)]

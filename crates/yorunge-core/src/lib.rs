@@ -8,6 +8,7 @@ pub mod json;
 pub mod math;
 pub mod render;
 pub mod ships;
+pub mod traffic;
 pub mod universe;
 
 use std::collections::BTreeMap;
@@ -469,7 +470,7 @@ impl Simulation {
         for i in 0..count {
             let anchor = anchors[i % anchors.len()];
             let ang = (i as f64) * 2.15 + 0.6;
-            let home = anchor.add(Vec3::new(ang.cos() * 1100.0, ((i as f64) - 1.0) * 220.0, ang.sin() * 1100.0));
+            let home = traffic::safe_point(sys, anchor.add(Vec3::new(ang.cos() * 1100.0, ((i as f64) - 1.0) * 220.0, ang.sin() * 1100.0)), traffic::CLEARANCE + 900.);
             let hp = base_hp + (i as f64) * 15.0;
             let bounty = base_bounty + (i as i64) * 50;
             self.raiders.push(RaiderShip {
@@ -516,7 +517,9 @@ impl Simulation {
                 let angle = i as f64 * std::f64::consts::TAU / 5.;
                 let side = Vec3::new(angle.cos() * 680., 145. * (i as f64 - 2.), angle.sin() * 680.);
                 let home = [1., 0.7, 0.4].into_iter().map(|scale| base.pos.add(side.scale(scale)))
-                    .find(|home| segment_blocked(sys, base.pos, *home).is_none()).unwrap_or(base.pos);
+                    .find(|home| traffic::point_clear(sys, *home, traffic::CLEARANCE)
+                        && segment_blocked(sys, base.pos, *home).is_none())
+                    .unwrap_or_else(|| traffic::safe_point(sys, base.pos.add(side), traffic::CLEARANCE));
                 let loadout = Loadout { class: Class::Scout, ..Loadout::default() };
                 self.raiders.push(RaiderShip {
                     guard_base: Some(base.id.clone()),
@@ -653,10 +656,15 @@ impl Simulation {
         self.step_recovery(dt, !docked && !in_warp);
         let mut incoming_hits: Vec<(f64, String)> = Vec::new();
         let mut nearby_hostiles = 0usize;
+        let system = self.universe.system(&sys_id);
 
         for r in &mut self.raiders {
             if r.system_id != sys_id {
                 continue;
+            }
+            if let Some(sys) = system {
+                r.home_pos = traffic::safe_point(sys, r.home_pos, traffic::CLEARANCE);
+                r.pos = traffic::safe_point(sys, r.pos, traffic::CLEARANCE);
             }
             r.hit_flash = (r.hit_flash - dt * 3.5).max(0.0);
             r.beam_timer = (r.beam_timer - dt).max(0.0);
@@ -695,7 +703,9 @@ impl Simulation {
                 if move_len > 15.0 {
                     let move_dir = move_vec.norm();
                     let spd = if dist > 1600.0 { 220.0 } else { 155.0 };
-                    r.pos = r.pos.add(move_dir.scale(spd * r.loadout.class.speed() * dt));
+                    let budget = spd * r.loadout.class.speed() * dt;
+                    r.pos = system.map_or_else(|| r.pos.add(move_dir.scale(budget.min(move_len))),
+                        |sys| traffic::steer(sys, r.pos, target_pt, budget));
                 }
                 if dist > 10.0 {
                     r.dir = to_player.norm();
@@ -727,9 +737,10 @@ impl Simulation {
                 ));
                 let mv = patrol_pt.sub(r.pos);
                 if mv.len() > 10.0 {
-                    let md = mv.norm();
-                    r.dir = md;
-                    r.pos = r.pos.add(md.scale(115.0 * dt));
+                    let previous = r.pos;
+                    r.pos = system.map_or_else(|| r.pos.add(mv.norm().scale((115.0 * dt).min(mv.len()))),
+                        |sys| traffic::steer(sys, r.pos, patrol_pt, 115.0 * dt));
+                    if r.pos.dist(previous) > 1e-6 { r.dir = r.pos.sub(previous).norm(); }
                 }
             }
         }
@@ -2384,6 +2395,11 @@ impl Simulation {
                         }
                         Some(orbit)
                     })();
+                    if orbit.as_ref().is_some_and(|o| !traffic::orbit_clear(sys, o.center, o.radius)) {
+                        // The Worker assigns safe dispatches. Never substitute a different
+                        // actionable position; skip an inconsistent snapshot until a valid one.
+                        continue;
+                    }
                     let (pos, origin_pos, target_pos) = if let Some(orbit) = &orbit {
                         orbit.pose()
                     } else if let (Some(p), Some(o), Some(t)) =
@@ -2398,6 +2414,18 @@ impl Simulation {
                         let frac = 0.25 + ((i % 3) as f64) * 0.25;
                         (def_origin.add(def_target.sub(def_origin).scale(frac)), def_origin, def_target)
                     };
+                    let actionable = c.get("raid_key").and_then(|v| v.as_str()).is_some();
+                    if actionable && orbit.is_none() {
+                        // Current server actionables always publish an orbit. A
+                        // malformed/partial record cannot establish the authoritative
+                        // trajectory, so don't draw a locally rerouted contact.
+                        continue;
+                    }
+                    let (pos, origin_pos, target_pos) = if orbit.is_none() && !actionable {
+                        (traffic::safe_point(sys, pos, traffic::CLEARANCE),
+                         traffic::safe_point(sys, origin_pos, traffic::CLEARANCE),
+                         traffic::safe_point(sys, target_pos, traffic::CLEARANCE))
+                    } else { (pos, origin_pos, target_pos) };
                     let (ship_name, speed) = match ship_id {
                         "madenci" => ("Kazıcı D-3 (NPC)", 195.0),
                         "kesif" => ("Ufuk K-7 (NPC)", 255.0),
@@ -2420,6 +2448,7 @@ impl Simulation {
                         amount,
                         speed,
                         orbit,
+                        local_waypoints: Vec::new(),
                         hail_tr: hail_tr.to_string(),
                         hail_en: hail_en.to_string(),
                     });
@@ -2810,7 +2839,7 @@ impl Simulation {
                 kind: "npc",
                 ship_name: n.ship_name.as_str(),
                 pos: n.pos,
-                dir: n.target_pos.sub(n.pos).norm(),
+                dir: n.travel_dir(),
                 in_sensor_range: self.pilot.pos.dist(n.pos) <= self.pilot.ship.spec().sensor_range,
             })
             .collect();
@@ -3875,6 +3904,134 @@ mod tests {
         sim.apply_server_sync(&parse_json(r#"{"kragor_campaign":{"systems":[]}}"#).unwrap());
         sim.step_raiders(0.01);
         assert!(sim.raiders.is_empty());
+    }
+
+    #[test]
+    fn local_traffic_detours_around_worlds_in_base_and_dynamic_systems() {
+        let mut sim = Simulation::new();
+        sim.apply_server_sync(&parse_json(r#"{
+            "dynamic_systems":[{"id":"traffic_fixture","bodies":[
+                {"id":"traffic_world","kind":"planet","pos":[0,0,0],"radius":2400},
+                {"id":"traffic_moon","kind":"moon","pos":[-4500,0,0],"radius":460}
+            ]}],
+            "dynamic_stations":[
+                {"id":"a_traffic","system_id":"traffic_fixture","pos":[-5100,0,0]},
+                {"id":"b_traffic","system_id":"traffic_fixture","pos":[5300,0,0]}
+            ],
+            "kragor_zones":[{"system_id":"traffic_fixture","count":3,"hp":100,"bounty":350}]
+        }"#).unwrap());
+        let mut economy = EconomyState::new(&sim.universe);
+        let systems = ["merkez", "kusak", "sinir", "karanlik_kusak", "traffic_fixture"];
+        for system in systems {
+            economy.ensure_ambient_convoys(&sim.universe, system);
+            let sys = sim.universe.system(system).unwrap();
+            let contacts: Vec<_> = economy.npcs.iter().filter(|n| n.system_id == system).collect();
+            assert_eq!(contacts.len(), 2, "{system} should still have both ambient convoys");
+            assert!(contacts.iter().all(|n| traffic::point_clear(sys, n.pos, traffic::CLEARANCE)), "{system}");
+        }
+        let fixture = sim.universe.system("traffic_fixture").unwrap();
+        let contact = economy.npcs.iter().find(|n| n.system_id == fixture.id).unwrap();
+        assert!(!traffic::segment_clear(fixture, contact.origin_pos, contact.target_pos, traffic::CLEARANCE),
+            "fixture must actually exercise an obstructed straight route");
+        assert!(contact.local_waypoints.len() > 1, "detour should have at least one intermediate waypoint");
+        let initial = contact.pos;
+        let initial_target = contact.target_pos;
+        let id = contact.id.clone();
+        let mut turned = false;
+        for _ in 0..1400 {
+            let old: BTreeMap<_,_> = economy.npcs.iter().map(|n| (n.id.clone(),n.pos)).collect();
+            economy.step(&sim.universe, 0.25);
+            for npc in &economy.npcs {
+                let sys = sim.universe.system(&npc.system_id).unwrap();
+                assert!(traffic::point_clear(sys, npc.pos, traffic::CLEARANCE), "{}", npc.id);
+                if let Some(before) = old.get(&npc.id) {
+                    assert!(traffic::segment_clear(sys, *before, npc.pos, traffic::CLEARANCE), "{}",npc.id);
+                }
+                if npc.id == id && npc.target_pos != initial_target { turned = true; }
+            }
+        }
+        let after = economy.npcs.iter().find(|n| n.id == id).unwrap();
+        assert!(after.pos.dist(initial) > 100., "NPCs must continue moving");
+        assert!(turned, "ambient traffic should reach the other port, not simply stop at the obstruction");
+    }
+
+    #[test]
+    fn kragor_spawn_patrol_chase_and_respawn_clear_solid_bodies() {
+        let mut sim = Simulation::new();
+        sim.apply_server_sync(&parse_json(r#"{
+            "dynamic_systems":[{"id":"kragor_fixture","bodies":[
+                {"id":"kragor_world","kind":"planet","pos":[5200,0,2750],"radius":2500}
+            ]}],
+            "dynamic_stations":[{"id":"kragor_station","system_id":"kragor_fixture","pos":[0,0,0]}],
+            "kragor_zones":[{"system_id":"kusak","count":5,"hp":100,"bounty":350},
+                {"system_id":"kragor_fixture","count":5,"hp":100,"bounty":350}]
+        }"#).unwrap());
+        for system in ["kusak","kragor_fixture"] {
+            sim.pilot.system_id = system.into();
+            sim.ensure_raiders_for_system(system);
+            let sys = sim.universe.system(system).unwrap();
+            assert_eq!(sim.raiders.iter().filter(|r| r.system_id == system).count(), 5);
+            assert!(sim.raiders.iter().filter(|r| r.system_id == system).all(|r|
+                traffic::point_clear(sys, r.home_pos, traffic::CLEARANCE)
+                && traffic::point_clear(sys, r.pos, traffic::CLEARANCE)), "{system}");
+        }
+        sim.pilot.system_id = "kragor_fixture".into();
+        sim.pilot.pos = Vec3::new(50000.,0.,50000.);
+        sim.pilot.docked_station_id = None;
+        // Near-surface guard fixture forces both a close patrol and player orbit
+        // against the planet; its safe home must survive respawn.
+        sim.apply_server_sync(&parse_json(r#"{"kragor_campaign":{"systems":[{
+            "system_id":"kragor_fixture","bases":[{"id":"near_world","state":"active","guard_count":5,"pos":[5200,0,-100]}]
+        }]}}"#).unwrap());
+        let center = Vec3::new(5200.,0.,2750.);
+        let mut previous = BTreeMap::new();
+        let mut chased = false;
+        let mut moved_during_chase = false;
+        // Isolate motion from player rescue when a large scripted guard group
+        // attacks repeatedly; separate existing combat tests verify damage.
+        for r in &mut sim.raiders { r.fire_cd = 1000.; }
+        for step in 0..900 {
+            if step == 300 { sim.pilot.pos = center.add(Vec3::new(0.,0.,-2800.)); }
+            if step == 650 { sim.pilot.pos = Vec3::new(50000.,0.,50000.); }
+            sim.step_raiders(0.1);
+            let sys = sim.universe.system("kragor_fixture").unwrap();
+            for r in sim.raiders.iter().filter(|r| r.system_id == sys.id) {
+                assert!(traffic::point_clear(sys, r.pos, traffic::CLEARANCE), "tick {step}: {}", r.id);
+                chased |= r.aggro;
+                if let Some(old) = previous.insert(r.id.clone(),r.pos) {
+                    assert!(traffic::segment_clear(sys, old, r.pos, traffic::CLEARANCE), "tick {step}: {}",r.id);
+                    moved_during_chase |= r.aggro && old.dist(r.pos) > 0.1;
+                }
+            }
+        }
+        assert!(chased && moved_during_chase, "guards must still engage and move instead of being hidden or frozen");
+        let index = sim.raiders.iter().position(|r| r.guard_base.is_some()).unwrap();
+        sim.raiders[index].respawn_timer = 0.01;
+        sim.raiders[index].hp = 0.;
+        sim.step_raiders(0.02);
+        let r = &sim.raiders[index];
+        assert_eq!(r.pos, r.home_pos);
+        assert!(traffic::point_clear(sim.universe.system("kragor_fixture").unwrap(),r.pos,traffic::CLEARANCE));
+    }
+
+    #[test]
+    fn synchronized_orbit_keeps_authoritative_pose_and_does_not_enter_new_world() {
+        let mut sim = Simulation::new();
+        let payload = r#"{"dynamic_systems":[{"id":"orbit_fixture","bodies":[
+            {"id":"orb_world","kind":"planet","pos":[0,0,0],"radius":2400}
+        ]}], "dynamic_stations":[{"id":"orb_port","system_id":"orbit_fixture","pos":[-4000,0,0]}],
+        "npc_convoys":[{"id":"uni_npc_fixture","system_id":"orbit_fixture","raid_key":"fixture:1",
+        "orbit":{"center":[0,0,0],"radius":5200,"phase":0,"angular_speed":0.03}}]}"#;
+        sim.apply_server_sync(&parse_json(payload).unwrap());
+        let npc = sim.economy.npcs.iter().find(|n| n.id == "uni_npc_fixture").unwrap();
+        assert_eq!(npc.pos, Vec3::new(5200.,0.,0.));
+        sim.economy.step(&sim.universe, 0.2);
+        let npc = sim.economy.npcs.iter().find(|n| n.id == "uni_npc_fixture").unwrap();
+        assert!((npc.pos.dist(Vec3::ZERO)-5200.).abs()<1e-6);
+        // A new invalid snapshot must not replace the real server track with
+        // a locally invented position eligible for a raid.
+        sim.apply_server_sync(&parse_json(&payload.replace("5200","2500")).unwrap());
+        assert!(sim.economy.npcs.iter().all(|n| n.id != "uni_npc_fixture"));
     }
 
     #[test]

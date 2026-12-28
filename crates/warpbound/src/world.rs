@@ -1046,7 +1046,7 @@ impl World {
                 "mekik" => ("mekik", 16.5),
                 _ => ("yuk_gemisi", 20.),
             };
-            ship(mesh_id, n.pos, scale, n.target_pos.sub(n.pos));
+            ship(mesh_id, n.pos, scale, n.travel_dir());
         }
         for r in sim
             .raiders
@@ -1428,7 +1428,7 @@ impl World {
                 "mekik" => ("mekik", 16.5),
                 _ => ("yuk_gemisi", 20.),
             };
-            let (right, up, fwd) = basis_from_dir(n.target_pos.sub(n.pos));
+            let (right, up, fwd) = basis_from_dir(n.travel_dir());
             emit_engines(
                 &mut add_vfx,
                 mesh_id,

@@ -155,13 +155,7 @@ impl Interface {
                 if dist > 45000. {
                     continue;
                 }
-                let ray = rp.pos.sub(eye).norm();
-                if sys.bodies.iter().any(|b| {
-                    matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon) && {
-                        let d = b.pos.sub(eye).dot(ray);
-                        d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
-                    }
-                }) {
+                if yorunge_core::traffic::occluded_by_solids(&sys.bodies, eye, rp.pos) {
                     continue;
                 }
                 let pcol = Color32::from_rgb(72, 245, 196);
@@ -195,13 +189,7 @@ impl Interface {
                 if dist > 18000. {
                     continue;
                 }
-                let ray = npc.pos.sub(eye).norm();
-                if sys.bodies.iter().any(|b| {
-                    matches!(b.kind, BodyKind::Star | BodyKind::Planet | BodyKind::Moon) && {
-                        let d = b.pos.sub(eye).dot(ray);
-                        d > 0. && d < dist && eye.add(ray.scale(d)).dist(b.pos) < b.radius
-                    }
-                }) {
+                if yorunge_core::traffic::occluded_by_solids(&sys.bodies, eye, npc.pos) {
                     continue;
                 }
                 let refused = self.net.data["npc_convoys"].as_array().is_some_and(|rows|

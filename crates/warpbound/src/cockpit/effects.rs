@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 use yorunge_core::{
     flight::FlightStatus,
     math::{Basis, Vec3},
-    universe::{BodyKind, StarSystem},
+    universe::StarSystem,
 };
 
 // Interpolate premultiplied colors between concentric ellipses in a single draw.
@@ -159,15 +159,7 @@ pub fn warp(p: &Painter, r: Rect, s: &Simulation, boost: bool, en: bool) {
     p.add(Shape::line(points, Stroke::new(1.8_f32, CYAN)));
 }
 pub fn occluded(sys: &StarSystem, eye: Vec3, pos: Vec3) -> bool {
-    let ray = pos.sub(eye);
-    let dir = ray.norm();
-    sys.bodies
-        .iter()
-        .filter(|b| matches!(b.kind, BodyKind::Planet | BodyKind::Star | BodyKind::Moon))
-        .any(|b| {
-            let d = b.pos.sub(eye).dot(dir);
-            d > 0. && d < ray.len() && eye.add(dir.scale(d)).dist(b.pos) < b.radius * 0.98
-        })
+    yorunge_core::traffic::occluded_by_solids(&sys.bodies, eye, pos)
 }
 // The periodic dust volume must fade to zero *before* a particle wraps
 // to the opposite side of the cube. In particular A/D strafing exposes

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "./worker.js";
-import { RAID_RANGE, HAIL_RANGE, WANTED_SECONDS, piracyConvoys, refusesDemand } from "./piracy.js";
+import { RAID_RANGE, HAIL_RANGE, WANTED_SECONDS, piracyConvoys, refusesDemand, orbitClearance } from "./piracy.js";
 
 import { convoyHealth, weaponDamage } from "./combat-balance.js";
 import { BASE_WORLD } from "./world-data.js";
@@ -183,6 +183,41 @@ test("a server dispatch follows a stable forward-only level route across its orb
     assert.ok(Math.abs(Math.hypot(...a)-speed)<0.1);
     assert.ok(a.reduce((sum,v,j)=>sum+v*b[j],0)>0,"never turns back");
   }
+});
+
+test("continuous convoy circle is clear of every celestial body across static and dynamic systems", () => {
+  // A point halfway between the old 36 sampled vertices lies exactly on
+  // the true circle, but not on the polygon chord.
+  const theta = Math.PI / 36;
+  const center = [100, 850, -200];
+  const point = [center[0]+5200*Math.cos(theta), center[1], center[2]+5200*Math.sin(theta)];
+  assert.ok(orbitClearance(center, 5200, point) < 1e-8);
+  const world = { allSystems:{...BASE_WORLD.SYSTEMS,traffic_fixture:{id:"traffic_fixture"}},
+    allStations:{...BASE_WORLD.STATIONS,traffic_port:{id:"traffic_port",system_id:"traffic_fixture",pos:[0,0,0],dock_r:620}},
+    allBodies:{...BASE_WORLD.BODIES,
+      traffic_world:{id:"traffic_world",system_id:"traffic_fixture",pos:point, radius:1500}}
+  };
+  const now = 1_828_001_000;
+  const config = Object.keys(world.allSystems).map(system_id=>({
+      id:"uni_npc_"+system_id,system_id,expires_unix:now+3600,ship_id:"yuk_gemisi",commodity:"metal",amount:12
+  }));
+  const first = piracyConvoys(config,world,now);
+  assert.equal(first.length,Object.keys(world.allSystems).length);
+  for (const contact of first) {
+    const {center,radius} = contact.orbit;
+    for (const body of Object.values(world.allBodies).filter(b=>b.system_id===contact.system_id)) {
+      assert.ok(orbitClearance(center,radius,body.pos)>=body.radius+550,
+        contact.system_id+" "+body.id);
+      for (let i=0;i<360;i++) {
+        const t=i*Math.PI/180;
+        const sample=[center[0]+radius*Math.cos(t),center[1],center[2]+radius*Math.sin(t)];
+        assert.ok(Math.hypot(...sample.map((v,j)=>v-body.pos[j]))>=body.radius+550);
+      }
+    }
+  }
+  const later=piracyConvoys(config,world,now+11);
+  assert.deepEqual(later.map(c=>[c.id,c.raid_key,c.orbit.center,c.orbit.radius]),
+    first.map(c=>[c.id,c.raid_key,c.orbit.center,c.orbit.radius]));
 });
 
 test("Ufuk K-7 scales from 18 to 20 damage; target hull and shield determine lethal hits", () => {

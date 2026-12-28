@@ -31,11 +31,12 @@ export function deniesSafeDock(wantedUntil, station, now) {
   return Number(wantedUntil) > now && station?.system_id === "merkez";
 }
 
-function distanceToLeg(point, from, to) {
-  const delta = to.map((v, i) => v - from[i]);
-  const dot = delta.reduce((sum, x, i) => sum + x * (point[i] - from[i]), 0);
-  const scale = Math.min(1, Math.max(0, dot / delta.reduce((sum, x) => sum + x * x, 0)));
-  return Math.hypot(...point.map((v, i) => v - from[i] - delta[i] * scale));
+// Exact distance to the full horizontal circle. Sampling polygon chords can
+// miss the small arcs between samples; every point of each dispatch must stay
+// outside station and celestial clearance spheres.
+export function orbitClearance(center, radius, point) {
+  const radial = Math.hypot(point[0]-center[0], point[2]-center[2]);
+  return Math.hypot(radial-radius, point[1]-center[1]);
 }
 
 const hash = text => [...text].reduce((h, ch) => (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0, 17);
@@ -57,15 +58,16 @@ function patrol(convoy, world, now) {
   const seed = hash(convoy.id);
   const speed = (speeds[convoy.ship_id] || speeds.yuk_gemisi) * 0.72;
   const tau = 2 * Math.PI;
-  for (let index = 0; index < 12; index++) {
+  // Keep the original near-port routes first. If a planet occupies those
+  // lanes, try higher/lower orbital planes before dropping the dispatch.
+  const elevations = [850, -1100, 1750, -1950, 3000, -3000, 4500, -4500, 6500, -6500, 8500, -8500];
+  for (let index = 0; index < elevations.length * 3; index++) {
     const anchor = ports[(seed + index) % ports.length];
     const radius = [5200, 7000, 8800][index % 3];
-    const center = [anchor.pos[0], anchor.pos[1] + [850, -1100, 1750, -1950][Math.floor(index / 3)], anchor.pos[2]];
+    const center = [anchor.pos[0], anchor.pos[1] + elevations[Math.floor(index / 3)], anchor.pos[2]];
     const point = theta => [center[0] + radius * Math.cos(theta), center[1], center[2] + radius * Math.sin(theta)];
-    // Validate the complete flight corridor, not just the current position.
-    const steps = 36;
-    if (Array.from({length:steps}, (_,i) => [point(i*tau/steps), point((i+1)*tau/steps)])
-        .some(([a,b]) => obstacles.some(o => o.pos?.length === 3 && distanceToLeg(o.pos,a,b) < o.radius))) continue;
+    // Validate the complete continuous corridor, including the orbit seam.
+    if (obstacles.some(o => o.pos?.length === 3 && orbitClearance(center, radius, o.pos) < o.radius)) continue;
     const angular_speed = speed / radius;
     const phase = (now % (tau / angular_speed)) * angular_speed + (seed % 360) * Math.PI / 180;
     const pos = point(phase);

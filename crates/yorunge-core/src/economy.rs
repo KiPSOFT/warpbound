@@ -3,6 +3,7 @@ pub const FIRST_FLIGHT_JOB: &str = "gorev_ilk_warp";
 use std::collections::BTreeMap;
 use crate::math::Vec3;
 use crate::universe::Universe;
+use crate::traffic;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Commodity {
@@ -180,8 +181,17 @@ pub struct NpcShip {
     pub amount: u32,
     pub speed: f64,
     pub orbit: Option<ConvoyOrbit>,
+    // Reversed route: last element is the next safe waypoint. Server-owned
+    // circular dispatches never use this local route.
+    pub(crate) local_waypoints: Vec<Vec3>,
     pub hail_tr: String,
     pub hail_en: String,
+}
+
+impl NpcShip {
+    pub fn travel_dir(&self) -> Vec3 {
+        self.local_waypoints.last().copied().unwrap_or(self.target_pos).sub(self.pos).norm()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -456,6 +466,11 @@ impl EconomyState {
         self.board_missions.retain(|m| m.time_remaining > 0.0);
 
         // 3. Move NPC freighters and deliver cargo when they arrive
+        // If a newly synchronized world invalidates an existing server dispatch,
+        // wait for its replacement from the Worker, never invent a client orbit.
+        self.npcs.retain(|npc| npc.orbit.as_ref().is_none_or(|orbit|
+            universe.system(&npc.system_id).is_some_and(|sys|
+                traffic::orbit_clear(sys, orbit.center, orbit.radius))));
         let mut delivered_indices = Vec::new();
         for (idx, npc) in self.npcs.iter_mut().enumerate() {
             if let Some(orbit) = &mut npc.orbit {
@@ -463,16 +478,39 @@ impl EconomyState {
                 (npc.pos, npc.origin_pos, npc.target_pos) = orbit.pose();
                 continue;
             }
-            let delta = npc.target_pos.sub(npc.pos);
-            let dist = delta.len();
-            if dist <= 340.0 {
+            let Some(sys) = universe.system(&npc.system_id) else { continue; };
+            // Legacy/local NPCs can have an unsafe starting position after
+            // systems are updated. Correct it once; all subsequent legs are swept.
+            npc.pos = traffic::safe_point(sys, npc.pos, traffic::CLEARANCE);
+            npc.origin_pos = traffic::safe_point(sys, npc.origin_pos, traffic::CLEARANCE);
+            npc.target_pos = traffic::safe_point(sys, npc.target_pos, traffic::CLEARANCE);
+            if npc.target_pos.dist(npc.pos) <= 340.0
+                && traffic::segment_clear(sys, npc.pos, npc.target_pos, traffic::CLEARANCE)
+            {
+                npc.local_waypoints.clear();
                 if npc.id.starts_with("uni_npc_") || npc.id.starts_with("amb_npc_") {
                     std::mem::swap(&mut npc.origin_pos, &mut npc.target_pos);
                 } else {
                     delivered_indices.push(idx);
                 }
+                continue;
+            }
+            if npc.local_waypoints.first() != Some(&npc.target_pos)
+                || !npc.local_waypoints.last().is_some_and(|next|
+                    traffic::segment_clear(sys, npc.pos, *next, traffic::CLEARANCE))
+            {
+                npc.local_waypoints = traffic::path(sys, npc.pos, npc.target_pos)
+                    .map(|route| route.into_iter().skip(1).rev().collect()).unwrap_or_default();
+            }
+            let Some(next) = npc.local_waypoints.last().copied() else { continue; };
+            let delta = next.sub(npc.pos);
+            let dist = delta.len();
+            let step = (npc.speed * dt).min(dist);
+            if dist <= step + 1e-6 {
+                npc.pos = next;
+                npc.local_waypoints.pop();
             } else {
-                npc.pos = npc.pos.add(delta.norm().scale(npc.speed * dt));
+                npc.pos = npc.pos.add(delta.scale(step / dist));
             }
         }
         for idx in delivered_indices.into_iter().rev() {
@@ -578,7 +616,9 @@ impl EconomyState {
                 if let Some((sys, st)) = universe.find_station(&m.target_station_id) {
                     self.next_npc_seq += 1;
                     let angle = (self.next_npc_seq as f64) * 1.7;
-                    let spawn_pos = st.pos.add(Vec3::new(angle.cos() * 4800.0, 140.0, angle.sin() * 4800.0));
+                    let spawn_pos = traffic::safe_point(sys, st.pos.add(Vec3::new(angle.cos() * 4800.0, 140.0, angle.sin() * 4800.0)), traffic::CLEARANCE);
+                    let target_pos = traffic::safe_point(sys, st.pos, traffic::CLEARANCE);
+                    let Some(route) = traffic::path(sys, spawn_pos, target_pos) else { continue; };
                     let partial_amt = (m.amount / 2).max(4);
                     self.npcs.push(NpcShip {
                         id: format!("npc_{}", self.next_npc_seq),
@@ -589,11 +629,12 @@ impl EconomyState {
                         pos: spawn_pos,
                         origin_pos: spawn_pos,
                         target_station_id: st.id.clone(),
-                        target_pos: st.pos,
+                        target_pos,
                         commodity: m.commodity,
                         amount: partial_amt,
                         speed: 240.0,
                         orbit: None,
+                        local_waypoints: route.into_iter().skip(1).rev().collect(),
                         hail_tr: "Lonca teslimatına gidiyoruz kaptan, iyi uçuşlar!".into(),
                         hail_en: "Heading out on a guild delivery captain, fly safe!".into(),
                     });
@@ -633,8 +674,12 @@ impl EconomyState {
                 (far, st_a.pos, st_a.id.clone())
             };
             let t = templates[i % templates.len()];
+            let origin = traffic::safe_point(sys, origin, traffic::CLEARANCE);
+            let target = traffic::safe_point(sys, target, traffic::CLEARANCE);
+            let Some(route) = traffic::path(sys, origin, target) else { continue; };
             let start_frac = 0.22 + (i as f64) * 0.34;
-            let pos = origin.add(target.sub(origin).scale(start_frac));
+            let pos = traffic::sample_path(&route, start_frac);
+            let Some(remaining) = traffic::path(sys, pos, target) else { continue; };
             self.npcs.push(NpcShip {
                 id,
                 name: t.0.into(),
@@ -649,6 +694,7 @@ impl EconomyState {
                 amount: 14,
                 speed: t.4,
                 orbit: None,
+                local_waypoints: remaining.into_iter().skip(1).rev().collect(),
                 hail_tr: match i % 3 {
                     0 => "İkmal konvoyundan selam kaptan, rotamız açık!".into(),
                     1 => "Asteroit kuşağında cevher damarları bereketli, dikkatli uç.".into(),
