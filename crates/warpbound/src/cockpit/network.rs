@@ -1193,6 +1193,8 @@ fn cockpit_hail_and_followup_fire_use_the_same_authoritative_contact() {
     let mut row = json!({
         "id":"uni_npc_sinir_fixture","system_id":"sinir","raid_key":"fixture",
         "pos":point,"origin_pos":point,"target_pos":point,
+        // Current actionable Worker contacts always provide a safe orbit.
+        "orbit":{"center":[at.x - 1000.,at.y,at.z],"radius":1000.,"phase":0.,"angular_speed":0.1},
     });
     sim.handle_command_json(&json!({"cmd":"sync_from_server","npc_convoys":[row.clone()]}).to_string());
     let mut ui = Interface::new(&Context::default());

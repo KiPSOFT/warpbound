@@ -122,11 +122,15 @@ mod tests {
     #[test]
     fn raid_convoy_renders_at_the_authoritative_server_position() {
         let mut sim = Simulation::new();
+        // This fixture represents an actionable server dispatch, whose complete
+        // orbit must be clear. Isolate coordinates from unrelated world bodies.
+        sim.universe.systems.iter_mut().find(|s| s.id == "kusak").unwrap().bodies.clear();
         sim.handle_command_json(&json!({
             "cmd":"sync_from_server",
             "npc_convoys":[
-                {"id":"uni_npc_kusak_test","system_id":"kusak","name":"Test Convoy",
-                 "pos":[6200,200,4100],"origin_pos":[6000,200,4000],"target_pos":[7000,300,4600]}
+                {"id":"uni_npc_kusak_test","system_id":"kusak","name":"Test Convoy","raid_key":"fixture",
+                 "pos":[6200,200,4100],"origin_pos":[6000,200,4000],"target_pos":[7000,300,4600],
+                 "orbit":{"center":[5400,200,4100],"radius":800,"phase":0,"angular_speed":0.1}}
             ]
         }).to_string());
         let npc = sim
