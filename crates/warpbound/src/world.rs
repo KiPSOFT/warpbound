@@ -213,10 +213,18 @@ pub struct World {
     layout: BindGroupLayout,
     texture: TextureView,
     panorama: TextureView,
+    sky_cube: TextureView,
+    sky_cube_faces: [TextureView; 6],
+    sky_bake_pipeline: RenderPipeline,
+    sky_bake_buf: Buffer,
+    sky_bake_bg: BindGroup,
+    baked_sky_key: Option<[u32; 8]>,
+    pending_sky: Option<([u32; 8], [f32; 4], [f32; 4], f32)>,
     sampler: Sampler,
     buffer: Buffer,
     bindings: BindGroup,
     depth: TextureView,
+    depth_size: (u32, u32),
     commands: Vec<(usize, &'static str)>,
     bytes: Vec<u8>,
     trails: HashMap<(TrailOwner, TrailSlot), Trail>,
@@ -233,12 +241,12 @@ pub struct World {
     #[cfg(test)]
     hide_rings: bool,
 }
-fn depth(d: &Device, c: &SurfaceConfiguration) -> TextureView {
+fn depth_sized(d: &Device, width: u32, height: u32) -> TextureView {
     d.create_texture(&TextureDescriptor {
         label: Some("World depth"),
         size: Extent3d {
-            width: c.width,
-            height: c.height,
+            width: width.max(1),
+            height: height.max(1),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -255,6 +263,7 @@ fn bindings(
     layout: &BindGroupLayout,
     texture: &TextureView,
     panorama: &TextureView,
+    sky_cube: &TextureView,
     sampler: &Sampler,
     count: u64,
 ) -> (Buffer, BindGroup) {
@@ -283,6 +292,10 @@ fn bindings(
             BindGroupEntry {
                 binding: 3,
                 resource: BindingResource::TextureView(panorama),
+            },
+            BindGroupEntry {
+                binding: 4,
+                resource: BindingResource::TextureView(sky_cube),
             },
             BindGroupEntry {
                 binding: 2,
@@ -446,6 +459,16 @@ impl World {
                     count: None,
                 },
                 BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                BindGroupLayoutEntry {
                     binding: 2,
                     visibility: ShaderStages::FRAGMENT,
                     ty: BindingType::Sampler(SamplerBindingType::Filtering),
@@ -453,7 +476,102 @@ impl World {
                 },
             ],
         });
-        let (buffer, bindings) = bindings(d, &layout, &texture, &panorama, &sampler, 64);
+        let sky_cube_tex = d.create_texture(&TextureDescriptor {
+            label: Some("Sky cube"),
+            size: Extent3d {
+                width: 512,
+                height: 512,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: target,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let sky_cube_faces: [TextureView; 6] = std::array::from_fn(|face| {
+            sky_cube_tex.create_view(&TextureViewDescriptor {
+                label: Some("Sky cube face"),
+                dimension: Some(TextureViewDimension::D2),
+                base_array_layer: face as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
+        let sky_cube = sky_cube_tex.create_view(&TextureViewDescriptor {
+            label: Some("Sky cube view"),
+            dimension: Some(TextureViewDimension::Cube),
+            base_array_layer: 0,
+            array_layer_count: Some(6),
+            ..Default::default()
+        });
+        let sky_bake_shader = d.create_shader_module(include_wgsl!("sky_bake.wgsl"));
+        let sky_bake_bgl = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Sky bake layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: BufferSize::new(48),
+                },
+                count: None,
+            }],
+        });
+        let sky_bake_buf = d.create_buffer(&BufferDescriptor {
+            label: Some("Sky bake uniform"),
+            size: 6 * SLOT,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sky_bake_bg = d.create_bind_group(&BindGroupDescriptor {
+            label: Some("Sky bake bindings"),
+            layout: &sky_bake_bgl,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: BindingResource::Buffer(BufferBinding {
+                    buffer: &sky_bake_buf,
+                    offset: 0,
+                    size: BufferSize::new(48),
+                }),
+            }],
+        });
+        let sky_bake_pl = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Sky bake pipeline layout"),
+            bind_group_layouts: &[&sky_bake_bgl],
+            push_constant_ranges: &[],
+        });
+        let sky_bake_pipeline = d.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Sky bake"),
+            layout: Some(&sky_bake_pl),
+            vertex: VertexState {
+                module: &sky_bake_shader,
+                entry_point: Some("vs_bake"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(FragmentState {
+                module: &sky_bake_shader,
+                entry_point: Some("fs_bake"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: target,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        let (buffer, bindings) = bindings(d, &layout, &texture, &panorama, &sky_cube, &sampler, 64);
         let pipeline_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[&layout],
@@ -509,7 +627,11 @@ impl World {
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: !transparent,
-                    depth_compare: CompareFunction::Less,
+                    depth_compare: if name == "SKY" {
+                        CompareFunction::LessEqual
+                    } else {
+                        CompareFunction::Less
+                    },
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -658,10 +780,18 @@ impl World {
             layout,
             texture,
             panorama,
+            sky_cube,
+            sky_cube_faces,
+            sky_bake_pipeline,
+            sky_bake_buf,
+            sky_bake_bg,
+            baked_sky_key: None,
+            pending_sky: None,
             sampler,
             buffer,
             bindings,
-            depth: depth(d, c),
+            depth: depth_sized(d, c.width, c.height),
+            depth_size: (c.width.max(1), c.height.max(1)),
             commands: vec![],
             bytes: vec![],
             trails: HashMap::new(),
@@ -679,8 +809,17 @@ impl World {
             hide_rings: false,
         }
     }
+    pub fn resize_scene(&mut self, d: &Device, width: u32, height: u32) {
+        let size = (width.max(1), height.max(1));
+        if size == self.depth_size {
+            return;
+        }
+        self.depth = depth_sized(d, size.0, size.1);
+        self.depth_size = size;
+    }
+    #[allow(dead_code)]
     pub fn resize(&mut self, d: &Device, c: &SurfaceConfiguration) {
-        self.depth = depth(d, c);
+        self.resize_scene(d, c.width, c.height);
     }
     pub fn bay_basis(&self, aspect: f64) -> Basis {
         if self.bay_progress < 1. && self.bay_camera.is_none() {
@@ -711,6 +850,7 @@ impl World {
                 &self.layout,
                 &self.texture,
                 &self.panorama,
+                &self.sky_cube,
                 &self.sampler,
                 self.commands.len().next_power_of_two() as u64,
             );
@@ -742,6 +882,55 @@ impl World {
             }
             q.write_buffer(&self.ribbon_ibuf, 0, &idx_bytes);
         }
+        if let Some((key, gas_mode, core_tilt, seed_f)) = self.pending_sky {
+            if self.baked_sky_key != Some(key) {
+                let mut bake_bytes = [0u8; 6 * SLOT as usize];
+                for face in 0..6usize {
+                    let off = face * SLOT as usize;
+                    let floats = [
+                        gas_mode[0],
+                        gas_mode[1],
+                        gas_mode[2],
+                        gas_mode[3],
+                        core_tilt[0],
+                        core_tilt[1],
+                        core_tilt[2],
+                        core_tilt[3],
+                        face as f32,
+                        seed_f,
+                        0.0,
+                        0.0,
+                    ];
+                    for (j, f) in floats.iter().enumerate() {
+                        bake_bytes[off + j * 4..off + (j + 1) * 4]
+                            .copy_from_slice(&f.to_le_bytes());
+                    }
+                }
+                q.write_buffer(&self.sky_bake_buf, 0, &bake_bytes);
+                for (face, face_view) in self.sky_cube_faces.iter().enumerate() {
+                    let mut bake_pass = encoder.begin_render_pass(&RenderPassDescriptor {
+                        label: Some("Sky bake"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: face_view,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Color::BLACK),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    bake_pass.set_pipeline(&self.sky_bake_pipeline);
+                    bake_pass.set_bind_group(
+                        0,
+                        &self.sky_bake_bg,
+                        &[(face as u64 * SLOT) as u32],
+                    );
+                    bake_pass.draw(0..3, 0..1);
+                }
+                self.baked_sky_key = Some(key);
+            }
+        }
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("World"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -763,7 +952,7 @@ impl World {
             ..Default::default()
         });
         let mut current = None;
-        for (i, &(p, id)) in self.commands.iter().enumerate() {
+        let mut draw_cmd = |i: usize, p: usize, id: &'static str| {
             if current != Some(p) {
                 pass.set_pipeline(&self.pipelines[p]);
                 current = Some(p);
@@ -773,6 +962,21 @@ impl World {
             pass.set_vertex_buffer(0, m.vertices.slice(..));
             pass.set_index_buffer(m.indices.slice(..), IndexFormat::Uint16);
             pass.draw_indexed(0..m.count, 0, 0..1);
+        };
+        for (i, &(p, id)) in self.commands.iter().enumerate() {
+            if !matches!(p, 3 | 4 | 5 | 8 | 9) {
+                draw_cmd(i, p, id);
+            }
+        }
+        for (i, &(p, id)) in self.commands.iter().enumerate() {
+            if p == 5 {
+                draw_cmd(i, p, id);
+            }
+        }
+        for (i, &(p, id)) in self.commands.iter().enumerate() {
+            if matches!(p, 3 | 4 | 8 | 9) {
+                draw_cmd(i, p, id);
+            }
         }
         if !self.ribbon_indices.is_empty() {
             pass.set_pipeline(&self.ribbon_pipeline);
@@ -814,6 +1018,7 @@ impl World {
     fn prepare(&mut self, sim: &Simulation, aspect: f64) {
         self.bytes.clear();
         self.commands.clear();
+        self.pending_sky = None;
         let pilot = &sim.pilot;
         let Some(sys) = sim
             .universe
@@ -989,13 +1194,36 @@ impl World {
         } else {
             (y,z,1.)
         };
+        let seed_mod = seed % 4096;
+        let is_dense = sky == Sky::Nebula;
+        let sky_key = [
+            seed_mod | ((is_dense as u32) << 16),
+            (tilt as f32).to_bits(),
+            (gas.x as f32).to_bits(),
+            (gas.y as f32).to_bits(),
+            (gas.z as f32).to_bits(),
+            (core.x as f32).to_bits(),
+            (core.y as f32).to_bits(),
+            (core.z as f32).to_bits(),
+        ];
+        self.pending_sky = Some((
+            sky_key,
+            [
+                gas.x as f32,
+                gas.y as f32,
+                gas.z as f32,
+                if is_dense { 1.0 } else { 0.0 },
+            ],
+            [core.x as f32, core.y as f32, core.z as f32, tilt as f32],
+            seed_mod as f32,
+        ));
         add(
             5,
             "sphere",
             eye,
             1000.,
             tilt,
-            f64::from(seed % 4096),
+            f64::from(seed_mod),
             gas,
             core,
             [Vec3::new(sky as u8 as f64, celestial.and_then(|(k,_,t)|

@@ -6,6 +6,8 @@ layout(set=0,binding=0,std140) uniform Scene {
 };
 layout(location=0) in vec3 direction;
 layout(location=0) out vec4 result;
+layout(set=0,binding=2) uniform sampler texSampler;
+layout(set=0,binding=4) uniform textureCube skyCube;
 
 // Vectorised lattice noise. Sample directions in 3D to avoid polar seams.
 vec4 hash4(vec4 p) {
@@ -22,16 +24,6 @@ float fog(vec3 p) {
     vec2 row = mix(h.xz,h.yw,t.x);
     return mix(row.x,row.y,t.y);
 }
-float cloud(vec3 p) {
-    float f = 0.0;
-    float a = 0.49;
-    for (int i=0; i<6; i++) {
-        f += a * fog(p);
-        p = p.yzx * 2.13 + vec3(8.1,2.7,4.3);
-        a *= 0.53;
-    }
-    return f;
-}
 void main() {
     vec3 ray = normalize(direction);
     float seed = forwardType.w;
@@ -39,36 +31,15 @@ void main() {
     vec3 d = vec3(c*ray.x+s*ray.y,c*ray.y-s*ray.x,ray.z);
     vec3 shift = 19.0*fract(seed*vec3(0.127,0.071,0.349));
     int mode = int(objX.x + 0.5);
-    vec3 rgb = vec3(0.014, 0.020, 0.044) + light.rgb * 0.032 + tint.rgb * 0.018;
-    vec3 p = d * 3.1 + shift;
-    float curl = cloud(p) - 0.5;
-    float latitude = d.y + 0.56 * curl + 0.13 * d.z;
-    float belt = (mode == 1)
-        ? max(exp(-5.5 * latitude * latitude), 0.24)
-        : max(exp(-8.5 * latitude * latitude), 0.10);
-    vec3 q = p * 2.6 + vec3(curl * 2.4, curl * 3.8, 0.0);
-    float gas = cloud(q);
-    float dust = cloud(q * 2.3 + vec3(gas * 2.6));
-    float ridge = latitude + 0.32 * (gas - 0.5) + 0.15 * (dust - 0.5);
-    float filament = exp(-52.0 * ridge * ridge);
-    float knots = smoothstep(0.38, 0.81, gas * 0.7 + dust * 0.3);
-    float lane = exp(-195.0 * ridge * ridge);
-    float veil = smoothstep(0.29, 0.76, dust);
-    vec3 neb = light.rgb * (0.08 + 0.66 * belt) * (0.13 + knots)
-             + tint.rgb * belt * (0.12 + 0.74 * knots) * (0.24 + veil)
-             + mix(tint.rgb, vec3(0.58, 0.78, 1.0), 0.45) * belt * filament * 0.54
-             + vec3(0.58, 0.78, 1.0) * belt * knots * knots * 0.36;
-    neb *= 1.0 - 0.87 * lane * (1.0 - 0.42 * veil);
-    neb *= 0.72 + 0.38 * veil;
-    if (mode != 1) {
-        neb *= 0.66;
-    }
-    rgb += neb;
+    vec3 rgb = texture(samplerCube(skyCube, texSampler), ray).rgb;
+    float belt = (mode == 1) ? max(exp(-5.5*d.y*d.y), 0.24) : max(exp(-8.5*d.y*d.y), 0.10);
     if (mode == 2) {
-        float lat = abs(d.y + 0.18 * curl);
+        float shimmer = fog(d * 4.5 + shift);
+        float lat = abs(d.y + 0.18 * (shimmer - 0.5));
         float curtain = exp(-pow((lat - 0.42) * 5.2, 2.0));
-        float rays = 0.45 + 0.55 * sin(atan(d.z, d.x) * 14.0 + gas * 8.0 + rightTime.w * 0.45);
-        vec3 auroraCol = mix(vec3(0.12, 0.92, 0.68), vec3(0.46, 0.32, 0.98), smoothstep(0.25, 0.75, dust));
+        float rays = 0.45 + 0.55 * sin(atan(d.z, d.x) * 14.0 + shimmer * 8.0 + rightTime.w * 0.45);
+        float veil = smoothstep(0.25, 0.75, shimmer);
+        vec3 auroraCol = mix(vec3(0.12, 0.92, 0.68), vec3(0.46, 0.32, 0.98), veil);
         rgb += auroraCol * curtain * rays * (0.22 + 0.28 * veil);
     }
     // Gentle highlight shoulder compression before adding HDR celestial phenomena.

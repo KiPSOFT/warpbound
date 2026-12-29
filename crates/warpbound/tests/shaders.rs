@@ -67,3 +67,8 @@ fn post_shader_validates() {
 fn ribbon_shader_validates() {
     validate_wgsl("src/ribbon.wgsl");
 }
+
+#[test]
+fn sky_bake_shader_validates() {
+    validate_wgsl("src/sky_bake.wgsl");
+}

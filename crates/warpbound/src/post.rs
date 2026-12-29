@@ -6,7 +6,7 @@ const BLOOM_SCATTER: f32 = 0.66;
 const BLOOM_INTENSITY: f32 = 0.30;
 const EXPOSURE: f32 = 1.05;
 const VIGNETTE: f32 = 0.12;
-const MAX_BLOOM_MIPS: usize = 5;
+const MAX_BLOOM_MIPS: usize = 4;
 
 struct BloomMip {
     _texture: wgpu::Texture,

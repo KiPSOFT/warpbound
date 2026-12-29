@@ -136,6 +136,23 @@ mod web_renderer_limit_tests {
 }
 
 const STRIDE: u64 = 20;
+
+fn scene_render_size(surface_w: u32, surface_h: u32, scale_factor: f64) -> (u32, u32) {
+    let sw = surface_w.max(1);
+    let sh = surface_h.max(1);
+    let dpr_scale = if scale_factor > 1.25 { 1.25 / scale_factor } else { 1.0 };
+    let w1 = (sw as f64 * dpr_scale).round().max(1.0);
+    let h1 = (sh as f64 * dpr_scale).round().max(1.0);
+    let max_pixels = 2_073_600.0; // 1920x1080 3D pixel budget
+    let budget_scale = if w1 * h1 > max_pixels {
+        (max_pixels / (w1 * h1)).sqrt()
+    } else {
+        1.0
+    };
+    let rw = ((w1 * budget_scale).round() as u32).clamp(1, sw);
+    let rh = ((h1 * budget_scale).round() as u32).clamp(1, sh);
+    (rw, rh)
+}
 impl Renderer {
     async fn new(window: Arc<Window>, count: usize) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
@@ -207,7 +224,12 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         web_startup_stage("graphics-pipelines");
         let shader = device.create_shader_module(wgpu::include_wgsl!("stars.wgsl"));
-        let post = post::PostProcess::new(&device, &adapter, config.width, config.height, target);
+        let (scene_w, scene_h) =
+            scene_render_size(config.width, config.height, window.scale_factor());
+        let mut scene_config = config.clone();
+        scene_config.width = scene_w;
+        scene_config.height = scene_h;
+        let post = post::PostProcess::new(&device, &adapter, scene_w, scene_h, target);
         let hdr_format = post.hdr_format();
         window.set_cursor(winit::window::CursorIcon::Crosshair);
         let make_pipeline = |label, shader: &wgpu::ShaderModule, blend, format| {
@@ -262,7 +284,7 @@ impl Renderer {
         web_startup_stage("cockpit-world");
         Self {
             cockpit: cockpit::Cockpit::new(&window, &device, target),
-            world: world::World::new(&device, &queue, &config, hdr_format),
+            world: world::World::new(&device, &queue, &scene_config, hdr_format),
             post,
             window,
             surface,
@@ -285,8 +307,13 @@ impl Renderer {
             self.config.width = size.width;
             self.config.height = size.height;
             self.surface.configure(&self.device, &self.config);
-            self.world.resize(&self.device, &self.config);
-            self.post.resize(&self.device, self.config.width, self.config.height);
+            let (scene_w, scene_h) = scene_render_size(
+                self.config.width,
+                self.config.height,
+                self.window.scale_factor(),
+            );
+            self.world.resize_scene(&self.device, scene_w, scene_h);
+            self.post.resize(&self.device, scene_w, scene_h);
             self.window.request_redraw();
         }
     }
@@ -320,6 +347,12 @@ impl Renderer {
         };
         let w = self.config.width as f64;
         let h = self.config.height as f64;
+        let scale = self.window.scale_factor();
+        let (scene_w, scene_h) = scene_render_size(self.config.width, self.config.height, scale);
+        self.world.resize_scene(&self.device, scene_w, scene_h);
+        self.post.resize(&self.device, scene_w, scene_h);
+        let logical_w = w / scale;
+        let logical_h = h / scale;
         self.data.clear();
         for star in &sim.stars {
             let z = star.dir.dot(basis.forward);
@@ -328,13 +361,13 @@ impl Renderer {
             }
             let x = star.dir.dot(basis.right) * 1.66 * h / (z * w);
             let y = star.dir.dot(basis.up) * 1.66 / z;
-            let radius = star.size * 5.0 * self.window.scale_factor();
-            for value in [x, y, radius / w, radius / h, star.brightness] {
+            let radius_ndc_x = (star.size * 5.0 / logical_w).max(1.1 / scene_w as f64);
+            let radius_ndc_y = (star.size * 5.0 / logical_h).max(1.1 / scene_h as f64);
+            for value in [x, y, radius_ndc_x, radius_ndc_y, star.brightness] {
                 self.data.extend_from_slice(&(value as f32).to_ne_bytes());
             }
         }
         let stars = (self.data.len() as u64 / STRIDE) as u32;
-        let scale = self.window.scale_factor();
         for value in [
             2. * scale / w,
             -2. * scale / h,
@@ -420,6 +453,8 @@ struct App {
     steer_touch: Option<u64>,
     touches: HashMap<u64, (f64, f64)>,
     last: Instant,
+    #[cfg(not(target_arch = "wasm32"))]
+    next_frame: Instant,
     acc: f64,
     hidden: bool,
     backgrounded: bool,
@@ -464,6 +499,10 @@ impl ApplicationHandler for App {
                 self.sim.stars.len(),
             )));
             self.last = Instant::now();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.next_frame = self.last;
+            }
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(renderer) = &self.renderer {
@@ -729,8 +768,22 @@ impl ApplicationHandler for App {
                 if size.width == 0 || size.height == 0 {
                     return;
                 }
+                let target_dt = if r.cockpit.menu() && !r.cockpit.entry_active() {
+                    1.0 / 31.0 // ~30 FPS while browsing modal menus / Star Map / Handbook
+                } else {
+                    1.0 / 63.0 // ~60 FPS cap on 120Hz+ ProMotion displays without dropping 60Hz VSync ticks
+                };
                 let now = Instant::now();
                 let elapsed = (now - self.last).as_secs_f64();
+                if !self.smoke_test && elapsed < target_dt {
+                    #[cfg(target_arch = "wasm32")]
+                    r.window.request_redraw();
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.next_frame = self.last + std::time::Duration::from_secs_f64(target_dt);
+                    }
+                    return;
+                }
                 if elapsed > 2.5 || std::mem::take(&mut self.backgrounded) {
                     r.cockpit.on_resume();
                 }
@@ -842,7 +895,12 @@ impl ApplicationHandler for App {
                             !muted && r.cockpit.tts(),
                             r.cockpit.en(),
                         );
+                        #[cfg(target_arch = "wasm32")]
                         r.window.request_redraw();
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            self.next_frame = now + std::time::Duration::from_secs_f64(target_dt);
+                        }
                     }
                     Err(wgpu::SurfaceError::Timeout) => r.window.request_redraw(),
                     Err(err) => panic!("{err}"),
@@ -857,6 +915,17 @@ impl ApplicationHandler for App {
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
+    fn new_events(&mut self, el: &ActiveEventLoop, cause: winit::event::StartCause) {
+        if matches!(cause, winit::event::StartCause::ResumeTimeReached { .. })
+            && !self.hidden
+            && !el.exiting()
+        {
+            if let Some(r) = &self.renderer {
+                r.window.request_redraw();
+            }
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let hidden = self.hidden
             || self
@@ -868,6 +937,13 @@ impl ApplicationHandler for App {
                 Instant::now() + std::time::Duration::from_secs(2),
             ));
             self.background_step();
+        } else if let Some(r) = &self.renderer {
+            if Instant::now() >= self.next_frame {
+                r.window.request_redraw();
+                el.set_control_flow(winit::event_loop::ControlFlow::Wait);
+            } else {
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(self.next_frame));
+            }
         } else {
             el.set_control_flow(winit::event_loop::ControlFlow::Wait);
         }
@@ -893,6 +969,8 @@ fn main() {
         steer_touch: None,
         touches: HashMap::new(),
         last: Instant::now(),
+        #[cfg(not(target_arch = "wasm32"))]
+        next_frame: Instant::now(),
         acc: 0.,
         hidden: false,
         backgrounded: false,

@@ -10,5 +10,6 @@ layout(location=0) out vec3 direction;
 void main() {
     direction = aPos;
     vec3 local = vec3(dot(aPos,rightTime.xyz),dot(aPos,upSpin.xyz),dot(aPos,forwardType.xyz));
-    gl_Position = uProj * vec4(local * centerRadius.w,1.0);
+    vec4 clip = uProj * vec4(local * centerRadius.w, 1.0);
+    gl_Position = vec4(clip.xy, clip.w * 0.999998, clip.w);
 }

@@ -60,12 +60,28 @@ layout(set=0,binding=2) uniform sampler texSampler;
       return v;
     }
 
+    float fbm3(vec3 p) {
+      float v = 0.0;
+      float a = 0.5;
+      for (int i = 0; i < 3; i++) {
+        v += a * noise(p);
+        p = p * 2.08 + vec3(3.1, 1.7, 2.3);
+        a *= 0.48;
+      }
+      return v;
+    }
+
     float terranCloud(vec3 pt) {
       vec3 cloudP = pt * 7.4 + vec3(uTime * 0.012, 0.0, uTime * 0.004);
       vec3 wind = vec3(noise(cloudP * 1.4), noise(cloudP * 1.7 + 3.0), noise(cloudP * 1.9 - 3.0)) - 0.5;
       float veil = fbm(cloudP + wind * 0.66);
       float cloudDetail = fbm(cloudP * 3.8 + wind * 0.7);
       return smoothstep(0.47, 0.72, veil * 0.73 + cloudDetail * 0.27);
+    }
+
+    float terranCloudShadow(vec3 pt) {
+      vec3 cloudP = pt * 7.4 + vec3(uTime * 0.012, 0.0, uTime * 0.004);
+      return smoothstep(0.42, 0.70, fbm3(cloudP));
     }
 
     vec3 worldToObjDir(vec3 w, mat3 invAxes, float cs, float sn) {
@@ -215,15 +231,21 @@ layout(set=0,binding=2) uniform sampler texSampler;
       }
 
       // Object-space ridges stay attached to the rotating crust.
-      float grain = fbm(p * 36.0 + vec3(noise(p * 7.0) * 3.0));
-      float relief = abs(grain - 0.49);
-      vec3 tangent = normalize(cross(abs(p.y) < 0.95 ? vec3(0,1,0) : vec3(1,0,0), p));
-      vec3 bitangent = cross(p, tangent);
-      float base = noise(p * 24.0);
-      vec3 slope = tangent * (base - noise(p * 24.0 + tangent * 0.18))
-                 + bitangent * (base - noise(p * 24.0 + bitangent * 0.18));
+      float pixSize = length(fwidth(p));
+      float detailLod = smoothstep(0.035, 0.015, pixSize);
       float cs = cos(uSpin), sn = sin(uSpin);
-      vec3 bumpN = normalize(n + vec3(cs*slope.x + sn*slope.z, slope.y, cs*slope.z - sn*slope.x));
+      float grain = 0.49;
+      vec3 bumpN = n;
+      if (detailLod > 0.001) {
+        grain = mix(0.49, fbm(p * 36.0 + vec3(noise(p * 7.0) * 3.0)), detailLod);
+        vec3 tangent = normalize(cross(abs(p.y) < 0.95 ? vec3(0,1,0) : vec3(1,0,0), p));
+        vec3 bitangent = cross(p, tangent);
+        float base = noise(p * 24.0);
+        vec3 slope = (tangent * (base - noise(p * 24.0 + tangent * 0.18))
+                   + bitangent * (base - noise(p * 24.0 + bitangent * 0.18))) * detailLod;
+        bumpN = normalize(n + vec3(cs*slope.x + sn*slope.z, slope.y, cs*slope.z - sn*slope.x));
+      }
+      float relief = abs(grain - 0.49);
       mat3 invAxes = transpose(mat3(cross(uObjUp, uObjFwd), uObjUp, uObjFwd));
       vec3 objSunTan = worldToObjDir(l - n * dot(n, l), invAxes, cs, sn);
       vec3 objViewTan = worldToObjDir(v - n * dot(n, v), invAxes, cs, sn);
@@ -304,7 +326,9 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float polar=smoothstep(.75,.88,abs(p.y)+(h-.5)*.18);
         albedo=mix(albedo,vec3(.86,.90,.94),polar);
         clouds = terranCloud(p_cloud);
-        cloudShadow = terranCloud(p_shadow);
+        if (dot(n, l) > -0.18) {
+          cloudShadow = terranCloudShadow(p_shadow);
+        }
         cloudOpacity = 0.86;
         cloudCol = vec3(0.86, 0.90, 0.93);
         specStrength = mix(.32, .045, isLand);
@@ -317,7 +341,9 @@ layout(set=0,binding=2) uniform sampler texSampler;
         vec3 sea = mix(vec3(0.02, 0.15, 0.38), vec3(0.08, 0.58, 0.74), smoothstep(0.35, 0.66, h));
         albedo = mix(sea, vec3(0.28, 0.64, 0.38), isle);
         clouds = smoothstep(0.54, 0.76, fbm(p_cloud * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
-        cloudShadow = smoothstep(0.54, 0.76, fbm(p_shadow * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
+        if (dot(n, l) > -0.18) {
+          cloudShadow = smoothstep(0.49, 0.71, fbm3(p_shadow * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
+        }
         cloudOpacity = 0.76;
         cloudCol = vec3(0.95, 0.99, 1.0);
         specStrength = (1.0 - isle) * 0.65;
@@ -339,7 +365,9 @@ layout(set=0,binding=2) uniform sampler texSampler;
         vec3 canopy = mix(vec3(0.06, 0.34, 0.16), vec3(0.22, 0.62, 0.28), fbm(p * 9.0));
         albedo = mix(sea, canopy, isLand);
         clouds = smoothstep(0.50, 0.72, fbm(p_cloud * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
-        cloudShadow = smoothstep(0.50, 0.72, fbm(p_shadow * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
+        if (dot(n, l) > -0.18) {
+          cloudShadow = smoothstep(0.45, 0.67, fbm3(p_shadow * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
+        }
         cloudOpacity = 0.66;
         cloudCol = vec3(0.92, 0.98, 0.96);
         useN = normalize(mix(n, bumpN, isLand * 0.7));
@@ -351,7 +379,9 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float isLand = smoothstep(0.44, 0.48, h);
         albedo = mix(vec3(0.08, 0.38, 0.52), mix(vec3(0.68, 0.52, 0.24), vec3(0.46, 0.52, 0.22), fbm(p * 8.0)), isLand);
         clouds = smoothstep(0.55, 0.78, fbm(p_cloud * 5.4 + vec3(uTime * 0.013, 0.0, 0.0)));
-        cloudShadow = smoothstep(0.55, 0.78, fbm(p_shadow * 5.4 + vec3(uTime * 0.013, 0.0, 0.0)));
+        if (dot(n, l) > -0.18) {
+          cloudShadow = smoothstep(0.50, 0.72, fbm3(p_shadow * 5.4 + vec3(uTime * 0.013, 0.0, 0.0)));
+        }
         cloudOpacity = 0.52;
         cloudCol = vec3(0.95, 0.96, 0.94);
         useN = normalize(mix(n, bumpN, isLand * 0.8));
