@@ -623,7 +623,7 @@ fn tab_contents(
                     let site = v["under_construction"] == true;
                     services::row(
                         ui,
-                        if stars { 98. } else { 149. },
+                        if stars { 98. } else { 166. },
                         |ui| {
                             let name = name_localized(v, en);
                             ui.label(RichText::new(name.strip_prefix("🏗️ ").unwrap_or(name)).size(13.).strong().color(if stars {
@@ -717,17 +717,20 @@ fn tab_contents(
                                     tr(en, "yakıt", "fuel")
                                 )
                             };
+                            if selected && !preview.can_start {
+                                ui.add(Label::new(RichText::new(&hint).size(11.).color(RED)).wrap());
+                            }
                             if panel_button(
                                 ui,
                                 if stars {
                                     tr(en, "Warp Rotası", "Warp Route")
                                 } else {
-                                    tr(en, "Otopilot", "Autopilot")
+                                    tr(en, "Otopilotu başlat", "Start autopilot")
                                 },
                                 "",
                                 GOLD,
-                                if stars { 98. } else { 78. },
-                                preview.can_start,
+                                if stars { 98. } else { 95. },
+                                preview.can_start && !net.autopilot_pending(),
                             )
                             .on_hover_text(&hint)
                             .on_disabled_hover_text(hint)

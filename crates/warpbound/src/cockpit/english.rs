@@ -20,6 +20,7 @@ pub fn message(text: &str) -> String {
         .replace("İlk Warp Teslimatı", "First Warp Delivery")
         .replace("Nakliye Sözleşmesi", "Freight Contract")
         .replace("Otopilot başlatıldı", "Autopilot engaged")
+        .replace("(yakıt:", "(fuel:")
         .replace("Hedef kilitlendi", "Target locked");
     for pair in EN["replacements"].as_array().unwrap() {
         let from = pair[0].as_str().unwrap();

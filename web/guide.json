@@ -11,14 +11,14 @@
       "accent": "gold",
       "title_tr": "İlk Uçuş",
       "title_en": "First Flight",
-      "intro_tr": "Hesap açmadan misafir olarak başlayabilirsin. İlk kurye görevin hazır. Fareyi altın hedef işaretine yönelt, W tuşunu basılı tutarak hızlan (dokunmatik: sürükle ve İleri'yi basılı tut). Hedef ekran dışındaysa altın yön okunu takip et. Kokpitteki liste yaptığın adımları otomatik işaretler ve son adım tamamlanınca gizlenir.",
-      "intro_en": "You can start as a guest without signing up. Your first courier job is ready. Move the mouse toward the gold destination marker and hold W to accelerate (touch: drag and hold Forward). Follow the gold direction arrow if the destination leaves the screen. The cockpit checklist updates as you complete each step and disappears after the final step.",
+      "intro_tr": "Hesap açmadan misafir olarak başlayabilirsin. İlk kurye görevin hazır. Fareyi altın hedef işaretine yönelt, W tuşunu basılı tutarak hızlan veya L ile sabit gazı aç (dokunmatik: sürükle, İleri ya da Sabit ileri). Hedef ekran dışındaysa altın yön okunu takip et. Kokpitteki liste yaptığın adımları otomatik işaretler ve son adım tamamlanınca gizlenir.",
+      "intro_en": "You can start as a guest without signing up. Your first courier job is ready. Move the mouse toward the gold destination marker and hold W to accelerate or press L once for cruise (touch: drag, hold Forward or tap Cruise). Follow the gold direction arrow if the destination leaves the screen. The cockpit checklist updates as you complete each step and disappears after the final step.",
       "items": [
         {
           "key": "1. İlk yükü teslim et",
           "key_en": "1. Deliver your first cargo",
-          "tr": "Seyrüsefer [M] → Sistem Haritası’nda Yörünge Pazarı’nı seç ve Otopilot’a bas. OTOPİLOT AKTİF bildirimi hedefi ve kalan süreyi gösterir. İstasyona yanaştığında ambardaki 4 ton tıbbi malzeme otomatik teslim edilir.",
-          "en": "Open Navigation [M] → System Map, select Orbital Market, and choose Autopilot. AUTOPILOT ACTIVE confirms the destination and remaining time. The 4 tonnes of medical supplies aboard are delivered automatically when you dock."
+          "tr": "Kokpitte ilk görev kartındaki Otopilotu başlat düğmesine bas veya P tuşuna bir kez bas. İstersen Seyrüsefer [M] → Sistem Haritası’nda Yörünge Pazarı’na Otopilotu başlat seçeneğini kullan. OTOPİLOT AKTİF bildirimi hedefi ve kalan süreyi gösterir. İstasyona yanaştığında ambardaki 4 ton tıbbi malzeme otomatik teslim edilir.",
+          "en": "Click Start autopilot on the first mission card, or press P once. Alternatively, open Navigation [M] → System Map and choose Start autopilot at Orbital Market. AUTOPILOT ACTIVE confirms the destination and remaining time. The 4 tonnes of medical supplies aboard are delivered automatically when you dock."
         },
         {
           "key": "2. Yeni görev al",
@@ -129,8 +129,10 @@
         { "key": "W / S / ↑ / ↓", "tr": "İleri / geri itki (hızlanma ve fren)", "en": "Forward / reverse thrust" },
         { "key": "A / D / ← / →", "tr": "Yana kayma (strafe) manevrası", "en": "Lateral strafe thrusters" },
         { "key": "Q / E", "tr": "Gemi yuvarlanma (roll) dönüşü", "en": "Ship roll left / right" },
-        { "key": "Fare / Dokun", "tr": "Yönlendirme (sürükle veya kokpit merkezinden uzaklaştır; mobilde dokunmatik uçuş pedi, 🔒 hız sabitleyici, ↶/↷ yuvarlanma, 📷 kamera geçişi ve dış kamerada iki parmakla yakınlaştırma)", "en": "Steer pitch & yaw (drag or aim from center; on mobile use touch flight pad, 🔒 cruise lock, ↶/↷ roll, 📷 camera toggle, and two-finger pinch-to-zoom in 3rd-person view)" },
+        { "key": "Fare / Dokun", "tr": "Yönlendirme (sürükle veya kokpit merkezinden uzaklaştır; arayüz üzerinde yönlendirme durur, nişangâha dön veya camda sürükle; mobilde dokunmatik uçuş pedi, 🔒 hız sabitleyici, ↶/↷ yuvarlanma, 📷 kamera geçişi ve dış kamerada iki parmakla yakınlaştırma)", "en": "Steer pitch & yaw (drag or aim from center; steering pauses over controls, return to the center or drag in the windscreen to resume; on mobile use touch flight pad, 🔒 cruise lock, ↶/↷ roll, 📷 camera toggle, and two-finger pinch-to-zoom in 3rd-person view)" },
         { "key": "Shift", "tr": "İmpuls Boost (serbest uçuş) / Otopilot Turbo 2.2x (otopilotta)", "en": "Impulse Boost (free flight) / Autopilot Turbo 2.2x" },
+        { "key": "L", "tr": "Sabit normal ileri gazı aç/kapat; S veya geri ok ile iptal et. Menü, otopilot, yanaşma, güverte ve odak kaybında kapanır.", "en": "Toggle sustained normal forward thrust; press S or Down to cancel. Cruise cancels when opening the menu, engaging autopilot, docking, walking on deck or losing focus." },
+        { "key": "P", "tr": "Kokpitten otopilotu başlat/iptal et; ilk kurye görevinde doğrudan teslimat istasyonuna, sonrasında seçili hedefe gider.", "en": "Start/cancel autopilot from the cockpit; on the first courier job it targets the delivery station directly, otherwise the selected destination." },
         { "key": "M", "tr": "Seyrüsefer Merkezi (Haritalar, Görev, Ticaret, Tersane, Keşif, İkmal)", "en": "Navigation Center (Maps, Missions, Trade, Shipyard, Exploration, Services)" },
         { "key": "C", "tr": "Kokpitte galaksi sohbetini aç. Dokunmatik ekranda Yardım → Galaksi Sohbeti. Enter mesajı gönderir, Esc sohbeti kapatır.", "en": "Open galaxy chat in the cockpit. On touch screens, use Help → Galaxy Chat. Enter sends the message; Esc closes chat." },
         { "key": "V", "tr": "Kokpit / 3. Şahıs Dış Kamera geçişi (kompakt hız/yakıt/gövde/hedef HUD şeridi ile)", "en": "Toggle Cockpit / 3rd-Person External Camera (with compact speed/fuel/hull/target HUD strip)" },

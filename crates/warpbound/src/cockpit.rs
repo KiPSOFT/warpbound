@@ -94,6 +94,10 @@ struct Interface {
     uni_banner_until: f64,
     touch_ui: bool,
     flight_ui_regions: [Option<Rect>; 3],
+    mission_ui_region: Option<Rect>,
+    flight_mouse_bottom: f32,
+    pointer_in_flight_ui: bool,
+    manual_cruise: bool,
     touch_fwd: f64,
     deck_walk: Option<DeckWalk>,
     walk_exit_pending: bool,
@@ -197,6 +201,16 @@ impl Cockpit {
             self.ui.touch_boost,
         )
     }
+    pub fn resolve_thrust(&mut self, s: &Simulation, requested: f64) -> f64 {
+        let allowed = !self.menu() && self.ui.deck_walk.is_none()
+            && manual_flight_available(s) && !self.ui.net.autopilot_pending();
+        resolve_manual_thrust(&mut self.ui.manual_cruise, requested, allowed)
+    }
+    pub fn flight_steering_blocked(&self) -> bool {
+        !self.ui.touch_ui && !self.ui.docked && self.ui.deck_walk.is_none()
+            && (self.ui.mouse_blocked || self.state.egui_ctx().pointer_hover_pos()
+                .is_some_and(|p| self.ui.flight_pointer_blocked(p)))
+    }
     pub fn music(&self) -> bool {
         !self.ui.music_off
     }
@@ -284,6 +298,8 @@ impl Cockpit {
             WindowEvent::Focused(false) | WindowEvent::Occluded(true) | WindowEvent::Resized(_)
         ) {
             self.ui.reset_touch_flight();
+            self.ui.manual_cruise = false;
+            self.ui.pointer_in_flight_ui = false;
         }
         let touches_hud = if let WindowEvent::Touch(touch) = e {
             let pos = touch.location.to_logical::<f32>(w.scale_factor());
@@ -292,10 +308,23 @@ impl Cockpit {
                 .iter()
                 .flatten()
                 .any(|rect| rect.contains(pos2(pos.x, pos.y)))
+                || self.ui.mission_ui_region.is_some_and(|r| r.contains(pos2(pos.x,pos.y)))
         } else {
             false
         };
-        self.menu() || response.consumed || self.ui.mouse_blocked || touches_hud
+        let pointer_hud = match e {
+            WindowEvent::CursorMoved { position, .. } => {
+                let p = position.to_logical::<f32>(w.scale_factor());
+                let pos = pos2(p.x, p.y);
+                self.ui.pointer_in_flight_ui = !self.ui.touch_ui && !self.ui.docked
+                    && self.ui.deck_walk.is_none() && self.ui.flight_pointer_blocked(pos);
+                self.ui.pointer_in_flight_ui
+            }
+            WindowEvent::MouseInput { .. } => self.ui.pointer_in_flight_ui,
+            WindowEvent::CursorLeft { .. } => { self.ui.pointer_in_flight_ui = false; false }
+            _ => false,
+        };
+        self.menu() || response.consumed || self.ui.mouse_blocked || touches_hud || pointer_hud
     }
     pub fn repeat_fire(&mut self, s: &mut Simulation) {
         if !self.ui.try_fire_convoy(s) && !self.ui.try_fire_base(s, false) {
@@ -354,7 +383,18 @@ impl Cockpit {
             ui.refresh = 0.;
             return;
         }
-        if ui.menu {
+        if ui.menu { return; }
+        if matches!(k, KeyS | ArrowDown) && ui.manual_cruise {
+            ui.manual_cruise = false;
+            ui.toast = tr(ui.en,"Sabit gaz kapalı", "Cruise off").into();
+            ui.until = s.time_sec + 3.;
+        }
+        if k == KeyL {
+            ui.command(s, json!({"cmd":"toggle_manual_cruise"}));
+            return;
+        }
+        if k == KeyP {
+            ui.quick_autopilot(s);
             return;
         }
         let cmd = match k {
@@ -413,6 +453,34 @@ impl Cockpit {
         );
     }
 }
+// The keyboard toggle is a persistent normal-thrust input, not a speed
+// override. Every frame uses the same simulation acceleration/fuel rules.
+fn manual_flight_available(s: &Simulation) -> bool {
+    s.pilot.docked_station_id.is_none() && s.pilot.autopilot.is_none()
+        && s.pilot.fuel > 0. && !s.awaiting_online_rescue
+}
+fn resolve_manual_thrust(latched: &mut bool, requested: f64, allowed: bool) -> f64 {
+    if !allowed || requested < 0. { *latched = false; }
+    if *latched { 1. } else { requested }
+}
+fn quick_autopilot_route(s: &Simulation) -> Option<Value> {
+    if s.pilot.docked_station_id.is_some() || s.awaiting_online_rescue { return None; }
+    if s.pilot.autopilot.is_some() { return Some(json!({"cmd":"cancel_autopilot"})); }
+    // During the first courier mission, the button and P always refer to the
+    // actual delivery destination, without depending on a navigation selection.
+    if let Some(m) = s.pilot.active_missions.iter().find(|m| m.id == "gorev_ilk_kurye") {
+        return Some(json!({"cmd":"start_autopilot","system_id":m.target_system_id,"station_id":m.target_station_id}));
+    }
+    let id = s.pilot.target_id.as_deref()?;
+    if let Some((sys, station)) = s.universe.find_station(id) {
+        return Some(json!({"cmd":"start_autopilot","system_id":sys.id,"station_id":station.id}));
+    }
+    if let Some((sys, body)) = s.universe.find_body(id) {
+        return Some(json!({"cmd":"start_autopilot","system_id":sys.id,"body_id":body.id}));
+    }
+    None
+}
+
 impl Interface {
     fn new(ctx: &Context) -> Self {
         ctx.style_mut(controls::style);
@@ -516,6 +584,10 @@ impl Interface {
             uni_banner_until: 0.,
             touch_ui: false,
             flight_ui_regions: [None; 3],
+            mission_ui_region: None,
+            flight_mouse_bottom: f32::INFINITY,
+            pointer_in_flight_ui: false,
+            manual_cruise: false,
             touch_fwd: 0.,
             deck_walk: None,
             walk_exit_pending: false,
@@ -552,7 +624,43 @@ impl Interface {
         true
     }
 
+    fn flight_pointer_blocked(&self, pos: Pos2) -> bool {
+        pos.y < 56. || pos.y >= self.flight_mouse_bottom
+            || self.flight_ui_regions.iter().flatten().any(|r| r.expand(8.).contains(pos))
+            || self.mission_ui_region.is_some_and(|r| r.expand(8.).contains(pos))
+    }
+    fn quick_autopilot(&mut self, s: &mut Simulation) {
+        if let Some(cmd) = quick_autopilot_route(s) {
+            self.command(s, cmd);
+        } else {
+            self.toast = if s.pilot.docked_station_id.is_some() {
+                tr(self.en, "Kokpit kısayolundan önce istasyondan ayrıl.", "Undock before using the cockpit shortcut.")
+            } else { tr(self.en, "Önce Seyrüsefer [M] menüsünde bir hedef seç.", "Select a target in Navigation [M] first.") }.into();
+            self.until = s.time_sec + 5.;
+        }
+    }
     fn command(&mut self, s: &mut Simulation, cmd: Value) {
+        if cmd["cmd"] == "quick_autopilot" { self.quick_autopilot(s); return; }
+        if cmd["cmd"] == "toggle_manual_cruise" {
+            if manual_flight_available(s) && !self.menu && !self.net.auth && !self.guide_open
+                && self.entry.is_none() && !self.quick_chat.open && self.deck_walk.is_none()
+                && !self.net.autopilot_pending() {
+                self.manual_cruise = !self.manual_cruise;
+                // The live status already shows cruise ON, so don't leave a
+                // transient ON message behind when reversing or opening menus.
+                if self.manual_cruise {
+                    self.until = 0.;
+                } else {
+                    self.toast = tr(self.en,"Sabit gaz kapalı", "Cruise off").into();
+                    self.until = s.time_sec + 3.;
+                }
+            }
+            return;
+        }
+        if cmd["cmd"] == "start_autopilot" || cmd["cmd"] == "undock" || cmd["cmd"] == "dock" {
+            self.manual_cruise = false;
+            self.reset_touch_flight();
+        }
         if cmd["cmd"] == "hail_convoy" {
             self.hail_convoy(s);
             return;
@@ -585,6 +693,11 @@ impl Interface {
             cmd["cmd"].as_str(),
             Some("start_autopilot" | "undock" | "select_target")
         );
+        if cmd["cmd"] == "start_autopilot" && self.net.autopilot_pending() {
+            self.toast = tr(self.en,"Otopilot isteği gönderildi · Sunucu bekleniyor", "Autopilot requested · Awaiting server").into();
+            self.until = s.time_sec + 8.;
+            return;
+        }
         if self.net.route(s, cmd.clone()) {
             self.refresh = 0.;
             if cmd["cmd"] == "start_autopilot" {
@@ -675,6 +788,8 @@ impl Interface {
             self.docked = s.pilot.docked_station_id.is_some();
             self.refresh = 0.;
             self.flight_ui_regions.fill(None);
+            self.mission_ui_region = None;
+            self.manual_cruise = false;
             self.mouse_blocked = true;
             if self.quick_chat.open { self.quick_chat.close(ctx); }
         }
@@ -791,7 +906,12 @@ impl Interface {
             effects::aim_assist_bounds(rect, deck)
         } else { None });
         self.flight_ui_regions.fill(None);
+        self.mission_ui_region = None;
         let docked = s.pilot.docked_station_id.is_some();
+        if !manual_flight_available(s) || !ctx.input(|i| i.focused) || self.menu || self.net.auth
+            || self.guide_open || self.quick_chat.open || self.entry.is_some() || self.net.autopilot_pending() {
+            self.manual_cruise = false;
+        }
         let show_pad = ctx.input(|i| i.focused)
             && !self.menu
             && !self.net.auth
@@ -1336,6 +1456,7 @@ impl Interface {
         }
         let data = &self.snapshot;
         let bottom = rect.bottom() - height;
+        self.flight_mouse_bottom = bottom;
         self.mouse_blocked = ctx.pointer_hover_pos().is_some_and(|p| p.y >= bottom);
         if !self.menu && !self.mouse_blocked && !ctx.is_pointer_over_area() {
             ctx.set_cursor_icon(CursorIcon::Crosshair);
@@ -1508,14 +1629,14 @@ impl Interface {
                 // Keep Navigation outside the scrollable strip so it is
                 // visible even with a long account label or a narrow window.
                 let nav_width = 144.;
-                Area::new("pinned-navigation".into())
+                let pinned = Area::new("pinned-navigation".into())
                     .anchor(Align2::RIGHT_TOP, [-8., 8.])
                     .show(ctx, |ui| {
                         if button(ui, tr(en, "Seyrüsefer", "Navigation"), "M", GOLD).clicked() {
                             self.menu = true;
                         }
                     });
-                Area::new("controls".into())
+                let controls = Area::new("controls".into())
                     .anchor(Align2::RIGHT_TOP, [-nav_width - 8., 8.])
                     .show(ctx, |ui| {
                         ScrollArea::horizontal()
@@ -1608,6 +1729,7 @@ impl Interface {
                                 });
                             });
                     });
+                self.flight_ui_regions[0] = Some(pinned.response.rect.union(controls.response.rect));
             }
         }
         if show_pad {
@@ -1671,6 +1793,7 @@ impl Interface {
                                     WHITE,
                                 ) {
                                     self.touch_cruise = false;
+                                    self.manual_cruise = false;
                                     self.touch_turbo = false;
                                     self.touch_fwd = -1.;
                                 }
@@ -1705,8 +1828,8 @@ impl Interface {
             if let Some(m) = data["active_missions"].get(0) {
                 let mission_w = if rect.width() < 560. { 195. } else { 245. };
                 let mission = Area::new("mission".into())
+                    .movable(false)
                     .fixed_pos(pos2(14., mission_y))
-                    .interactable(false)
                     .show(ctx, |ui| {
                         panel().show(ui, |ui| {
                             ui.set_max_width(mission_w);
@@ -1727,24 +1850,33 @@ impl Interface {
                                 && m["id"] == "gorev_ilk_kurye" {
                                 ui.separator();
                                 let hint = if mobile.short && mobile.compact {
-                                    if self.touch_ui { tr(en, "Sürükle · İleri basılı", "Drag · Hold Forward") }
-                                    else { tr(en, "Fareyle dön · W basılı", "Mouse to turn · Hold W") }
+                                    if self.touch_ui { tr(en, "Sürükle · İleri / 🔒", "Drag · Forward / 🔒") }
+                                    else { tr(en, "Fareyle dön · W veya L", "Mouse to turn · W or L") }
                                 } else if self.touch_ui {
-                                    tr(en, "Altın hedefe doğru sürükle. İleri tuşunu basılı tut.",
-                                        "Drag toward the gold target. Hold Forward.")
+                                    tr(en, "Altın hedefe doğru sürükle. İleri'yi basılı tut veya Sabit ileri'ye dokun.",
+                                        "Drag toward the gold target. Hold Forward or tap Cruise.")
                                 } else {
-                                    tr(en, "Fareyi altın hedefe yönelt. W’yi basılı tutarak hızlan.",
-                                        "Move the mouse toward the gold target. Hold W to accelerate.")
+                                    tr(en, "Fareyi altın hedefe yönelt. W’yi basılı tutarak hızlan veya L ile sabit gazı aç.",
+                                        "Move the mouse toward the gold target. Hold W to accelerate, or tap L for cruise.")
                                 };
                                 ui.label(RichText::new(hint).size(12.).color(WHITE));
-                                ui.label(RichText::new(if self.touch_ui {
-                                    tr(en,"Otopilot: Seyir menüsü", "Autopilot: Nav menu")
-                                } else {
-                                    tr(en,"M: Otopilot", "M: Autopilot")
-                                }).size(11.5).color(GOLD));
+                                if self.net.autopilot_pending() {
+                                    ui.colored_label(GOLD, tr(en, "Otopilot: sunucu bekleniyor", "Autopilot: awaiting server"));
+                                } else if mobile.compact && mobile.short {
+                                    ui.colored_label(GOLD, tr(en,"Otopilot ↓", "Autopilot ↓"));
+                                } else if button(ui, tr(en, "Otopilotu başlat", "Start autopilot"), "P", GOLD).clicked() {
+                                    command = Some(json!({"cmd":"quick_autopilot"}));
+                                }
+                                if !mobile.short { ui.label(RichText::new(tr(en,"M: Seyrüsefer", "M: Navigation")).size(11.5).color(DIM)); }
+                            } else if !docked && !external && m["id"] == "gorev_ilk_kurye" {
+                                if let Some(ap) = &pilot.autopilot {
+                                    ui.colored_label(CYAN, tr(en,"OTOPİLOT AKTİF", "AUTOPILOT ACTIVE"));
+                                    ui.label(RichText::new(if en { english::message(&ap.target_name) } else { ap.target_name.clone() }).size(12.).color(CYAN));
+                                }
                             }
                         });
                     });
+                self.mission_ui_region = Some(mission.response.rect);
                 checklist_y = mission.response.rect.bottom() + 8.;
             }
             if !external {
@@ -1813,6 +1945,12 @@ impl Interface {
                                 ap.total_eta_sec
                             ),
                         );
+                    }
+                    if self.net.autopilot_pending() && pilot.autopilot.is_none() {
+                        notice(ui, GOLD, tr(en,"OTOPİLOT İSTEĞİ · SUNUCU BEKLENİYOR", "AUTOPILOT REQUESTED · AWAITING SERVER").into());
+                    }
+                    if self.manual_cruise && pilot.autopilot.is_none() && !docked {
+                        notice(ui, CYAN, tr(en,"SABİT GAZ AÇIK · L / S İLE KAPAT", "CRUISE ON · L / S TO STOP").into());
                     }
                     if pilot.scan_active {
                         ui.add(
@@ -1901,6 +2039,18 @@ impl Interface {
                                 "cancel_autopilot",
                             );
                         } else {
+                            if !show_pad && !self.net.autopilot_pending() {
+                                action(if self.manual_cruise { tr(en,"Sabit gazı kapat  L","Cruise off  L") }
+                                    else { tr(en,"Sabit gaz  L","Cruise  L") }, "toggle_manual_cruise");
+                            }
+                            let starter = pilot.active_missions.iter().any(|m|m.id == "gorev_ilk_kurye");
+                            if quick_autopilot_route(s).is_some() && !self.net.autopilot_pending() {
+                                if starter && ((mobile.compact && mobile.short) || external) {
+                                    action(tr(en,"Otopilotu başlat  P","Start autopilot  P"), "quick_autopilot");
+                                } else if !starter {
+                                    action(tr(en,"Hedefe otopilot  P","Autopilot to target  P"), "quick_autopilot");
+                                }
+                            }
                             if !data["can_dock_station"].is_null() {
                                 action(tr(en, "Yanaş  F", "Dock  F"), "dock");
                             }
@@ -2169,6 +2319,85 @@ pub fn render_test(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_press_cruise_obeys_normal_thrust_and_cancels_safely() {
+        let mut ui = Interface::new(&Context::default());
+        let mut s = Simulation::new();
+        ui.command(&mut s, json!({"cmd":"toggle_manual_cruise"}));
+        assert!(ui.manual_cruise);
+        for _ in 0..120 {
+            let thrust = resolve_manual_thrust(&mut ui.manual_cruise, 0., manual_flight_available(&s));
+            s.set_input(thrust, 0., 0., 0., 0.);
+            s.step(1./60.);
+        }
+        assert!(s.pilot.vel.len() > 100., "one tap must accelerate over multiple frames");
+        assert_eq!(resolve_manual_thrust(&mut ui.manual_cruise, -1., true), -1.);
+        assert!(!ui.manual_cruise);
+        ui.manual_cruise = true;
+        assert_eq!(resolve_manual_thrust(&mut ui.manual_cruise, 0., false), 0.);
+        assert!(!ui.manual_cruise);
+        ui.manual_cruise = true;
+        ui.quick_autopilot(&mut s);
+        assert!(!ui.manual_cruise && s.pilot.autopilot.is_some());
+    }
+
+    #[test]
+    fn first_courier_autopilot_shortcut_uses_actual_destination_and_delivers() {
+        let ctx=Context::default();
+        let mut ui=Interface::new(&ctx);
+        let mut s=Simulation::new();
+        s.pilot.target_id=Some("merkez_limani".into());
+        assert_eq!(quick_autopilot_route(&s).unwrap()["station_id"], "yorunge_pazari");
+        ui.quick_autopilot(&mut s);
+        assert_eq!(s.pilot.autopilot.as_ref().unwrap().target_station_id.as_deref(),Some("yorunge_pazari"));
+        // No keyboard hold, aim alignment or other steps needed.
+        for _ in 0..24000 { s.step(0.02); if s.pilot.docked_station_id.is_some() { break; } }
+        assert_eq!(s.pilot.docked_station_id.as_deref(), Some("yorunge_pazari"));
+        assert!(s.pilot.active_missions.iter().all(|m| m.id!="gorev_ilk_kurye"));
+    }
+
+    #[test]
+    fn clicking_first_mission_and_navigation_autopilot_from_actual_layout() {
+        fn centers(shape:&egui::epaint::Shape, needle:&str, out:&mut Vec<Pos2>) {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.job.text.contains(needle) => out.push(t.pos + t.galley.rect.center().to_vec2()),
+                egui::epaint::Shape::Vec(children) => children.iter().for_each(|s|centers(s,needle,out)),
+                _=>{}
+            }
+        }
+        for (menu,w,h,touch,same_frame) in [(false,1280.,720.,false,false),(true,1280.,720.,false,true),(false,390.,844.,true,true),(false,667.,270.,true,true)] {
+            let ctx=Context::default(); let mut ui=Interface::new(&ctx); ui.en=true; ui.menu=menu; ui.touch_ui=touch;
+            ui.net.initialized=true; let mut s=Simulation::new();
+            let screen=Rect::from_min_size(Pos2::ZERO,vec2(w,h));
+            let frame=|ui:&mut Interface,s:&mut Simulation,t,events| ctx.run(RawInput{screen_rect:Some(screen),time:Some(t),focused:true,events,..Default::default()},|c|ui.show(c,s,&mut None,(0.,0.)));
+            let _=frame(&mut ui,&mut s,0.,vec![]); let out=frame(&mut ui,&mut s,0.03,vec![]);
+            let points=|needle:&str|{ let mut result=Vec::new(); for shape in &out.shapes { let mut p=Vec::new(); centers(&shape.shape,needle,&mut p); result.extend(p.into_iter().filter(|p| screen.contains(*p)&&shape.clip_rect.contains(*p))); } result };
+            let ap=points("Start autopilot");
+            let click=if menu { let selected=points("Selected"); assert!(!selected.is_empty(), "Selected row not visible"); *ap.iter().min_by(|a,b| (a.y-selected[0].y).abs().total_cmp(&(b.y-selected[0].y).abs())).unwrap() }
+                else { assert_eq!(ap.len(),1,"starter AP is a single direct action"); ap[0] };
+            let _=frame(&mut ui,&mut s,0.06,vec![Event::PointerMoved(click)]);
+            let event=|pressed|Event::PointerButton{pos:click,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            if same_frame { let _=frame(&mut ui,&mut s,0.09,vec![event(true),event(false)]); }
+            else { for (t,pressed) in [(0.09,true),(0.12,false)] { let _=frame(&mut ui,&mut s,t,vec![event(pressed)]); } }
+            assert_eq!(s.pilot.autopilot.as_ref().and_then(|a|a.target_station_id.as_deref()),Some("yorunge_pazari"),"{w}x{h} menu={menu} click {click:?}");
+            assert!(!ui.menu);
+        }
+    }
+
+    #[test]
+    fn desktop_flight_pointer_excludes_controls_and_windscreen_remains_steerable() {
+        let ctx=Context::default(); let mut ui=Interface::new(&ctx); let mut s=Simulation::new();
+        let screen=Rect::from_min_size(Pos2::ZERO,vec2(1280.,720.));
+        for t in [0.,0.03] {let _=ctx.run(RawInput{screen_rect:Some(screen),time:Some(t),focused:true,..Default::default()},|c|ui.show(c,&mut s,&mut None,(0.,0.)));}
+        let top=ui.flight_ui_regions[0].expect("desktop top controls");
+        let mission=ui.mission_ui_region.expect("mission hitbox");
+        assert!(ui.flight_pointer_blocked(top.center()));
+        assert!(ui.flight_pointer_blocked(mission.center()));
+        assert!(ui.flight_pointer_blocked(pos2(1270.,40.)));
+        assert!(ui.flight_pointer_blocked(pos2(640.,710.)));
+        assert!(!ui.flight_pointer_blocked(pos2(640.,360.)));
+    }
 
     #[test]
     fn first_flight_hints_and_autopilot_feedback_survive_long_simultaneous_notices() {

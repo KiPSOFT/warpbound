@@ -5,6 +5,7 @@ pub struct Steering {
     hover: (f64, f64),
     drag: Option<(f64, f64)>,
     touch: bool,
+    hover_suspended: bool,
 }
 
 fn axis(v: f64) -> f64 {
@@ -29,6 +30,14 @@ impl Steering {
         self.touch = touch;
     }
 
+    // Entering a control must stop both the existing hover vector and any
+    // drag impulse. Resume hover only at the neutral center or on a deliberate
+    // click-drag in the windscreen, not while returning from a menu corner.
+    pub fn suspend_hover(&mut self) {
+        self.reset();
+        self.hover_suspended = true;
+    }
+
     pub fn touch_start(&mut self, x: f64, y: f64) {
         self.touch = true;
         self.last = Some((x, y));
@@ -46,13 +55,20 @@ impl Steering {
                 );
             }
         } else if !self.touch && width > 0. && height > 0. {
-            self.hover = (axis(x / width * 2. - 1.), axis(1. - y / height * 2.));
+            let requested = (axis(x / width * 2. - 1.), axis(1. - y / height * 2.));
+            if self.hover_suspended && requested != (0., 0.) {
+                self.hover = (0., 0.);
+            } else {
+                self.hover_suspended = false;
+                self.hover = requested;
+            }
         }
     }
     pub fn button(&mut self, pressed: bool) {
         if !pressed {
             self.last = None;
         }
+        if pressed { self.hover_suspended = false; self.hover = (0., 0.); }
         self.drag = pressed.then_some((0., 0.));
     }
     pub fn leave(&mut self) {
@@ -95,6 +111,24 @@ mod tests {
         assert_eq!(s.tick(), (0.6, -0.39));
         s.button(false);
         assert_eq!(s.tick(), (0., 0.));
+    }
+    #[test]
+    fn hud_hover_clears_drag_and_requires_neutral_or_deliberate_drag() {
+        let mut s = Steering::default();
+        s.moved(90., 20., 100., 100.);
+        assert_ne!(s.tick(), (0., 0.));
+        s.suspend_hover();
+        assert_eq!(s.tick(), (0., 0.));
+        s.moved(80., 30., 100., 100.);
+        assert_eq!(s.tick(), (0., 0.));
+        s.moved(50., 50., 100., 100.);
+        s.moved(80., 50., 100., 100.);
+        assert!(s.tick().0 > 0.);
+        s.suspend_hover();
+        s.moved(70., 50., 100., 100.);
+        s.button(true);
+        s.moved(80., 50., 100., 100.);
+        assert!(s.tick().0 > 0.);
     }
     #[test]
     fn touch_start_no_snap_and_no_hover_drift() {

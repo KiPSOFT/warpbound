@@ -166,6 +166,7 @@ pub(super) struct Network {
     pub(super) first_flight_registered: bool,
     pub(super) first_flight_refueled: bool,
     refuel_in_flight: bool,
+    autopilot_in_flight: bool,
     // Reuse one opaque id for every retry of a particular lost ship.
     rescue_id: Option<String>,
     pub incoming_voice: VecDeque<(crate::tts::VoiceRole, String, String, String)>,
@@ -403,6 +404,10 @@ impl Network {
     pub(super) fn resuming(&self) -> bool {
         self.pending.as_ref().is_some_and(|(path, _)| *path == "resume")
     }
+    pub fn autopilot_pending(&self) -> bool {
+        self.autopilot_in_flight || self.queue.iter().any(|(path, body)|
+            *path == "action" && body["cmd"] == "start_autopilot")
+    }
     pub fn online(&self) -> bool {
         self.backup.is_some()
     }
@@ -579,7 +584,8 @@ impl Network {
             | "claim_bounty"
             | "email_preferences"
             | "resend_verification" => {
-                if (cmd["cmd"] == "deliver_discoveries" && self.delivering())
+                if (cmd["cmd"] == "start_autopilot" && self.autopilot_pending())
+                    || (cmd["cmd"] == "deliver_discoveries" && self.delivering())
                     || (FrontierAction::from_body(&cmd).is_some() && self.frontier_busy())
                 {
                     return true;
@@ -670,6 +676,7 @@ impl Network {
                 Err(_) => Err("Bağlantı kesildi".into()),
             };
             self.pending = None;
+            self.autopilot_in_flight = false;
             let refuel = std::mem::take(&mut self.refuel_in_flight);
             let prior_fuel = s.pilot.fuel;
             self.delivering_in_flight = false;
@@ -908,10 +915,26 @@ impl Network {
             self.delivering_in_flight = body["cmd"] == "deliver_discoveries";
             self.frontier_in_flight = FrontierAction::from_body(&body);
             self.refuel_in_flight = body["cmd"] == "refuel";
+            self.autopilot_in_flight = body["cmd"] == "start_autopilot";
             self.pending = Some((path, request(path, body)));
         }
         None
     }
+}
+
+#[cfg(test)]
+#[test]
+fn autopilot_pending_survives_unrelated_sync_and_rejects_duplicate_start() {
+    let mut net=Network::default(); net.backup=Some(Box::new(Simulation::new()));
+    let mut s=Simulation::new(); let route=json!({"cmd":"start_autopilot","system_id":"merkez","station_id":"yorunge_pazari"});
+    assert!(net.route(&mut s,route.clone())); assert!(net.autopilot_pending());
+    assert!(net.route(&mut s,route.clone())); assert_eq!(net.queue.len(),1);
+    let (tx,rx)=mpsc::channel(); tx.send(Ok(json!({"ok":true}))).unwrap(); net.pending=Some(("sync",rx));
+    let _=net.tick(&mut s); assert!(net.autopilot_pending());
+    let _=net.queue.pop_front(); net.autopilot_in_flight=true;
+    let (tx,rx)=mpsc::channel(); tx.send(Ok(json!({"ok":false,"error":"Rota başlatılamadı."}))).unwrap(); net.pending=Some(("action",rx));
+    assert!(net.tick(&mut s).is_some_and(|r|r.is_err()));
+    assert!(!net.autopilot_pending()); assert!(s.pilot.autopilot.is_none());
 }
 
 #[cfg(test)]

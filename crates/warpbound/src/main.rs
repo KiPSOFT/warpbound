@@ -495,7 +495,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorMoved { position, .. } if r.window.has_focus() => {
                 if blocked {
                     if let Some(walk) = r.cockpit.walk_mut() { walk.button(false); }
-                    self.mouse.reset();
+                    self.mouse.suspend_hover();
                     return;
                 }
                 let scale = r.window.scale_factor();
@@ -678,7 +678,7 @@ impl ApplicationHandler for App {
                         && (r.cockpit.menu() || matches!(key, KeyM | KeyC))
                     {
                         self.keys.clear();
-                        self.mouse.reset();
+                        self.mouse.suspend_hover();
                         r.cockpit.key(
                             key,
                             &mut self.sim,
@@ -689,7 +689,7 @@ impl ApplicationHandler for App {
                     if key == Escape && event.state.is_pressed() && !event.repeat {
                         r.cockpit.save(&self.sim);
                         self.keys.clear();
-                        self.mouse.reset();
+                        self.mouse.suspend_hover();
                         r.cockpit.key(KeyM, &mut self.sim, false);
                     } else if event.state.is_pressed() {
                         if !event.repeat {
@@ -732,7 +732,7 @@ impl ApplicationHandler for App {
                     self.keys.clear();
                     self.touches.clear();
                     self.steer_touch = None;
-                    self.mouse.reset();
+                    self.mouse.suspend_hover();
                 }
                 let was_walking = r.cockpit.walk().is_some();
                 let walking = r.cockpit.ensure_walk_available(&self.sim);
@@ -744,7 +744,8 @@ impl ApplicationHandler for App {
                 let held = |key| self.keys.contains(&key);
                 let pair = |a, b| (held(a) || held(b)) as u8 as f64;
                 let (t_fwd, t_strafe, t_roll, t_boost) = r.cockpit.touch_controls();
-                let thrust = (pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS) + t_fwd).clamp(-1., 1.);
+                let requested = (pair(ArrowUp, KeyW) - pair(ArrowDown, KeyS) + t_fwd).clamp(-1., 1.);
+                let thrust = r.cockpit.resolve_thrust(&self.sim, requested);
                 let strafe = (pair(ArrowRight, KeyD) - pair(ArrowLeft, KeyA) + t_strafe).clamp(-1., 1.);
                 let roll = (held(KeyE) as u8 as f64 - held(KeyQ) as u8 as f64 + t_roll).clamp(-1., 1.);
                 self.sim.set_boost(!walking && (held(ShiftLeft) || held(ShiftRight) || t_boost));
@@ -764,6 +765,7 @@ impl ApplicationHandler for App {
                     if let Some(o) = &mut r.world.orbit {
                         o.bank += (-strafe * 0.22 - o.bank) * bank_blend;
                     }
+                    if r.cockpit.flight_steering_blocked() { self.mouse.suspend_hover(); }
                     let (yaw, pitch) = self.mouse.tick();
                     for _ in 0..substeps {
                         if walking || self.sim.pilot.docked_station_id.is_some() {
