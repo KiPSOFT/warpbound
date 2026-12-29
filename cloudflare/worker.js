@@ -29,7 +29,7 @@ import { relocateFrontierStations } from "./frontier-station-layout.js";
 import { ensurePilotEmailSchema, emailPreferences, handlePilotEmailLink, registerPilotEmail,
   runPilotEmailTick, setEmailPreferences, resendVerification } from "./pilot-email.js";
 
-const APP_VERSION = "0.2.3";
+const APP_VERSION = "0.2.4";
 const PRESENCE_TTL_SEC = GUEST_ONLINE_SECONDS;
 
 const CORS_HEADERS = {
