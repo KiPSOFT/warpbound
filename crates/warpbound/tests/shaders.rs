@@ -45,3 +45,25 @@ fn world_shaders_validate() {
         }
     }
 }
+
+fn validate_wgsl(path: &str) {
+    let src = std::fs::read_to_string(path).unwrap();
+    let module = naga::front::wgsl::parse_str(&src)
+        .unwrap_or_else(|e| panic!("{path}: {}", e.emit_to_string(&src)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{path}: {e}"));
+}
+
+#[test]
+fn post_shader_validates() {
+    validate_wgsl("src/post.wgsl");
+}
+
+#[test]
+fn ribbon_shader_validates() {
+    validate_wgsl("src/ribbon.wgsl");
+}

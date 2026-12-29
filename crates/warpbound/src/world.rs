@@ -1,7 +1,7 @@
 mod crew;
 mod explosion;
 mod landing;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use wgpu::{util::DeviceExt, *};
 use yorunge_core::{
     math::{Basis, Vec3},
@@ -125,6 +125,50 @@ fn ship_engines(mesh_id: &str) -> (&'static [(f64, f64, f64)], Vec3) {
         ),
     }
 }
+fn ship_wingtips(mesh_id: &str) -> &'static [(f64, f64, f64)] {
+    match mesh_id {
+        "poyraz" => &[(-1.128, 0.059, -0.802), (1.128, 0.059, -0.802)],
+        "siper" => &[(-1.003, 0.023, -0.606), (1.003, 0.023, -0.606)],
+        "atlas" => &[(-1.150, -0.256, -0.880), (1.150, -0.256, -0.880)],
+        "kesif" => &[(-0.842, 0.366, -1.074), (0.842, 0.366, -1.074)],
+        "madenci" => &[(-0.866, -0.066, -0.697), (0.866, -0.066, -0.697)],
+        "yuk_gemisi" => &[(-0.881, -0.068, -0.888), (0.881, -0.068, -0.888)],
+        "kragor" => &[(-1.697, 0.150, -0.550), (1.697, 0.150, -0.550)],
+        _ => &[(-0.840, 0.038, -0.840), (0.840, 0.038, -0.840)],
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum TrailOwner {
+    Player,
+    Npc(String),
+    Raider(String),
+    Remote(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TrailSlot {
+    Engine(usize),
+    Wing(usize),
+}
+
+struct TrailSample {
+    pos: Vec3,
+    time: f64,
+    width: f64,
+    color: Vec3,
+    alpha: f64,
+}
+
+struct Trail {
+    samples: VecDeque<TrailSample>,
+    max_age: f64,
+    jump_limit: f64,
+    min_step: f64,
+}
+
+const RIBBON_STRIDE: u64 = 36;
+
 fn player_ship_scale(id: &str) -> f64 {
     match id {
         "atlas" => 19.,
@@ -175,6 +219,17 @@ pub struct World {
     depth: TextureView,
     commands: Vec<(usize, &'static str)>,
     bytes: Vec<u8>,
+    trails: HashMap<(TrailOwner, TrailSlot), Trail>,
+    trail_time: f64,
+    trail_system: String,
+    ribbon_pipeline: RenderPipeline,
+    ribbon_cam_buf: Buffer,
+    ribbon_bindings: BindGroup,
+    ribbon_vbuf: Buffer,
+    ribbon_ibuf: Buffer,
+    ribbon_cam_bytes: [u8; 112],
+    ribbon_vertices: Vec<u8>,
+    ribbon_indices: Vec<u32>,
     #[cfg(test)]
     hide_rings: bool,
 }
@@ -501,6 +556,96 @@ impl World {
             ),
             pipeline("DECK", include_str!("../assets/SHIP.VS"), include_str!("../assets/DECK.FS")),
         ];
+        let ribbon_shader = d.create_shader_module(include_wgsl!("ribbon.wgsl"));
+        let ribbon_bgl = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
+            label: Some("Ribbon layout"),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX_FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: BufferSize::new(112),
+                },
+                count: None,
+            }],
+        });
+        let ribbon_cam_buf = d.create_buffer(&BufferDescriptor {
+            label: Some("Ribbon cam"),
+            size: 112,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ribbon_bindings = d.create_bind_group(&BindGroupDescriptor {
+            label: Some("Ribbon bindings"),
+            layout: &ribbon_bgl,
+            entries: &[BindGroupEntry {
+                binding: 0,
+                resource: ribbon_cam_buf.as_entire_binding(),
+            }],
+        });
+        let ribbon_pl = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("Ribbon pipeline layout"),
+            bind_group_layouts: &[&ribbon_bgl],
+            push_constant_ranges: &[],
+        });
+        let ribbon_pipeline = d.create_render_pipeline(&RenderPipelineDescriptor {
+            label: Some("Ribbon"),
+            layout: Some(&ribbon_pl),
+            vertex: VertexState {
+                module: &ribbon_shader,
+                entry_point: Some("vs_ribbon"),
+                compilation_options: Default::default(),
+                buffers: &[VertexBufferLayout {
+                    array_stride: RIBBON_STRIDE,
+                    step_mode: VertexStepMode::Vertex,
+                    attributes: &vertex_attr_array![0=>Float32x3, 1=>Float32x2, 2=>Float32x4],
+                }],
+            },
+            fragment: Some(FragmentState {
+                module: &ribbon_shader,
+                entry_point: Some("fs_ribbon"),
+                compilation_options: Default::default(),
+                targets: &[Some(ColorTargetState {
+                    format: target,
+                    blend: Some(BlendState {
+                        color: BlendComponent {
+                            src_factor: BlendFactor::One,
+                            dst_factor: BlendFactor::One,
+                            operation: BlendOperation::Add,
+                        },
+                        alpha: BlendComponent::OVER,
+                    }),
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            primitive: PrimitiveState {
+                topology: PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: false,
+                depth_compare: CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview: None,
+            cache: None,
+        });
+        let ribbon_vbuf = d.create_buffer(&BufferDescriptor {
+            label: Some("Ribbon vertices"),
+            size: 256 * RIBBON_STRIDE,
+            usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ribbon_ibuf = d.create_buffer(&BufferDescriptor {
+            label: Some("Ribbon indices"),
+            size: 768 * 4,
+            usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             bay_progress: 1.,
             bay_camera: None,
@@ -519,6 +664,17 @@ impl World {
             depth: depth(d, c),
             commands: vec![],
             bytes: vec![],
+            trails: HashMap::new(),
+            trail_time: f64::NEG_INFINITY,
+            trail_system: String::new(),
+            ribbon_pipeline,
+            ribbon_cam_buf,
+            ribbon_bindings,
+            ribbon_vbuf,
+            ribbon_ibuf,
+            ribbon_cam_bytes: [0; 112],
+            ribbon_vertices: vec![],
+            ribbon_indices: vec![],
             #[cfg(test)]
             hide_rings: false,
         }
@@ -560,6 +716,32 @@ impl World {
             );
         }
         q.write_buffer(&self.buffer, 0, &self.bytes);
+        if !self.ribbon_indices.is_empty() {
+            q.write_buffer(&self.ribbon_cam_buf, 0, &self.ribbon_cam_bytes);
+            if self.ribbon_vbuf.size() < self.ribbon_vertices.len() as u64 {
+                self.ribbon_vbuf = d.create_buffer(&BufferDescriptor {
+                    label: Some("Ribbon vertices"),
+                    size: (self.ribbon_vertices.len() as u64).next_power_of_two(),
+                    usage: BufferUsages::VERTEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            let idx_bytes_len = self.ribbon_indices.len() as u64 * 4;
+            if self.ribbon_ibuf.size() < idx_bytes_len {
+                self.ribbon_ibuf = d.create_buffer(&BufferDescriptor {
+                    label: Some("Ribbon indices"),
+                    size: idx_bytes_len.next_power_of_two(),
+                    usage: BufferUsages::INDEX | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            q.write_buffer(&self.ribbon_vbuf, 0, &self.ribbon_vertices);
+            let mut idx_bytes = Vec::with_capacity(idx_bytes_len as usize);
+            for &idx in &self.ribbon_indices {
+                idx_bytes.extend_from_slice(&idx.to_le_bytes());
+            }
+            q.write_buffer(&self.ribbon_ibuf, 0, &idx_bytes);
+        }
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("World"),
             color_attachments: &[Some(RenderPassColorAttachment {
@@ -591,6 +773,13 @@ impl World {
             pass.set_vertex_buffer(0, m.vertices.slice(..));
             pass.set_index_buffer(m.indices.slice(..), IndexFormat::Uint16);
             pass.draw_indexed(0..m.count, 0, 0..1);
+        }
+        if !self.ribbon_indices.is_empty() {
+            pass.set_pipeline(&self.ribbon_pipeline);
+            pass.set_bind_group(0, &self.ribbon_bindings, &[]);
+            pass.set_vertex_buffer(0, self.ribbon_vbuf.slice(..));
+            pass.set_index_buffer(self.ribbon_ibuf.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..self.ribbon_indices.len() as u32, 0, 0..1);
         }
     }
     /// The onboard cabin occupies the same local berth as the landed hull.
@@ -672,6 +861,82 @@ impl World {
         // Keep the cabin's near clip proportional at berth scale.
         let near = 2.5 * walk_frame.map_or(1., |(_,_,scale)| scale);
         let k = far / (far - near);
+        // Keep the live 3D nebula skybox centered on the eye — both in space AND visible through the open hangar front!
+        let seed = sys.id.bytes().fold(2166136261u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(16777619)
+        });
+        let palettes = [
+            (
+                Vec3::new(0.09, 0.35, 0.57),
+                Vec3::new(0.56, 0.28, 0.68),
+                0.38,
+            ),
+            (
+                Vec3::new(0.68, 0.25, 0.09),
+                Vec3::new(0.95, 0.63, 0.29),
+                -0.54,
+            ),
+            (
+                Vec3::new(0.13, 0.27, 0.75),
+                Vec3::new(0.18, 0.85, 0.88),
+                0.65,
+            ),
+            (
+                Vec3::new(0.34, 0.11, 0.52),
+                Vec3::new(0.81, 0.19, 0.36),
+                -0.24,
+            ),
+            (
+                Vec3::new(0.07, 0.44, 0.38),
+                Vec3::new(0.32, 0.88, 0.62),
+                0.48,
+            ),
+            (
+                Vec3::new(0.52, 0.10, 0.22),
+                Vec3::new(0.96, 0.46, 0.32),
+                -0.42,
+            ),
+            (
+                Vec3::new(0.18, 0.16, 0.62),
+                Vec3::new(0.74, 0.34, 0.92),
+                0.26,
+            ),
+            (
+                Vec3::new(0.56, 0.38, 0.10),
+                Vec3::new(0.24, 0.76, 0.82),
+                -0.68,
+            ),
+        ];
+        let (gas, core, tilt) = palettes[match sys.id.as_str() {
+            "merkez" => 0,
+            "kusak" => 1,
+            "sinir" => 2,
+            "karanlik_kusak" => 3,
+            _ => seed as usize % palettes.len(),
+        }];
+        let sun_hex = star
+            .map(|s| s.color.as_str())
+            .unwrap_or(sys.sun_color.as_str());
+        let sun_u32 = u32::from_str_radix(sun_hex.trim_start_matches('#'), 16).unwrap_or(0xffdf9e);
+        let sun_rgb = Vec3::new(
+            ((sun_u32 >> 16) & 255) as f64 / 255.,
+            ((sun_u32 >> 8) & 255) as f64 / 255.,
+            (sun_u32 & 255) as f64 / 255.,
+        );
+        use yorunge_core::celestial::CelestialKind;
+        let celestial = sim.local_celestial_event();
+        let sky = match celestial.map(|e| e.0) {
+            Some(CelestialKind::CometPassage) => Sky::Comet,
+            Some(CelestialKind::MeteorOutburst) => Sky::MeteorShower,
+            _ => sys.sky,
+        };
+        let ibl_strength = if berth.is_some() {
+            0.32
+        } else if sky == Sky::Nebula {
+            1.0
+        } else {
+            0.76
+        };
         let mut add = |pipeline,
                        id: &'static str,
                        pos: Vec3,
@@ -702,52 +967,15 @@ impl World {
                 row(axes[0], if pipeline == 10 {pilot.basis.heading_deg()} else {0.}),
                 row(axes[1], if pipeline == 10 {pilot.basis.pitch_deg()} else {0.}),
                 row(axes[2], if pipeline == 10 {pilot.basis.right.y.atan2(pilot.basis.up.y)} else {0.}),
+                row(gas, ibl_strength),
+                row(core, tilt),
+                row(sun_rgb, sky as u8 as f64),
             ] {
                 for f in block {
                     self.bytes.extend_from_slice(&(f as f32).to_le_bytes());
                 }
             }
-            self.bytes.resize(start + SLOT as usize, 0);
-        };
-        // Keep the live 3D nebula skybox centered on the eye — both in space AND visible through the open hangar front!
-        let seed = sys.id.bytes().fold(2166136261u32, |h, b| {
-            (h ^ u32::from(b)).wrapping_mul(16777619)
-        });
-        let palettes = [
-            (
-                Vec3::new(0.09, 0.35, 0.57),
-                Vec3::new(0.56, 0.28, 0.68),
-                0.38,
-            ),
-            (
-                Vec3::new(0.68, 0.25, 0.09),
-                Vec3::new(0.95, 0.63, 0.29),
-                -0.54,
-            ),
-            (
-                Vec3::new(0.13, 0.27, 0.75),
-                Vec3::new(0.18, 0.85, 0.88),
-                0.65,
-            ),
-            (
-                Vec3::new(0.34, 0.11, 0.52),
-                Vec3::new(0.81, 0.19, 0.36),
-                -0.24,
-            ),
-        ];
-        let (gas, core, tilt) = palettes[match sys.id.as_str() {
-            "merkez" => 0,
-            "kusak" => 1,
-            "sinir" => 2,
-            "karanlik_kusak" => 3,
-            _ => seed as usize % palettes.len(),
-        }];
-        use yorunge_core::celestial::CelestialKind;
-        let celestial = sim.local_celestial_event();
-        let sky = match celestial.map(|e| e.0) {
-            Some(CelestialKind::CometPassage) => Sky::Comet,
-            Some(CelestialKind::MeteorOutburst) => Sky::MeteorShower,
-            _ => sys.sky,
+            debug_assert_eq!(self.bytes.len() - start, SLOT as usize);
         };
         let timed_comet = sim.comet_observation_geometry();
         let (comet_dir, away, comet_scale) = if sky == Sky::Comet {
@@ -910,6 +1138,7 @@ impl World {
             }
         }
         let mut stars = Vec::new();
+        let mut atmo_planets = Vec::new();
         for b in &sys.bodies {
             if !matches!(b.kind, BodyKind::Planet | BodyKind::Moon | BodyKind::Star) {
                 continue;
@@ -931,6 +1160,29 @@ impl World {
             let color = Vec3::new(channel(16), channel(8), channel(0));
             if sun {
                 stars.push((b, color));
+            } else if b.kind == BodyKind::Planet && !matches!(kind, 1 | 19 | 20) {
+                let (atmo_col, atmo_density) = match kind {
+                    0 => (Vec3::new(1.0, 0.36, 0.10), 0.78),
+                    2 => (Vec3::new(0.98, 0.80, 0.24), 0.55),
+                    3 => (Vec3::new(1.0, 0.82, 0.42), 1.05),
+                    4 => (Vec3::new(1.0, 0.46, 0.18), 0.78),
+                    5 => (Vec3::new(0.23, 0.51, 0.80), 0.70),
+                    6 => (Vec3::new(0.24, 0.84, 1.0), 0.78),
+                    7 => (Vec3::new(0.96, 0.76, 0.44), 0.55),
+                    8 => (Vec3::new(0.32, 0.90, 0.72), 0.78),
+                    9 => (Vec3::new(0.52, 0.82, 0.94), 0.78),
+                    10 => (Vec3::new(0.92, 0.48, 0.28), 0.78),
+                    11 => (Vec3::new(0.48, 0.52, 1.0), 0.78),
+                    12 => (Vec3::new(0.58, 0.84, 1.0), 0.78),
+                    13 => (Vec3::new(0.42, 0.78, 1.0), 0.78),
+                    14 => (Vec3::new(0.95, 0.84, 0.58), 0.78),
+                    15 => (Vec3::new(0.96, 0.62, 0.40), 0.78),
+                    16 => (Vec3::new(0.32, 0.95, 0.76), 0.78),
+                    17 => (Vec3::new(0.58, 0.90, 1.0), 0.78),
+                    18 => (Vec3::new(0.96, 0.68, 0.32), 1.0),
+                    _ => (Vec3::new(0.35, 0.72, 1.0), 0.78),
+                };
+                atmo_planets.push((b, light, atmo_col, atmo_density));
             }
             // Airless rocks and moons never acquire an atmospheric effect.
             let effect = match (sky, kind) {
@@ -1167,8 +1419,94 @@ impl World {
                 3, "ring", b.pos, b.radius, 0., 0., light, tint,
                 [axes.right, axes.up, axes.forward],
             );
+            // Close-range 3D orbiting ring ice & rock boulders
+            let rel_eye = eye.sub(b.pos);
+            let local_x = rel_eye.dot(axes.right);
+            let local_y = rel_eye.dot(axes.up);
+            let local_z = rel_eye.dot(axes.forward);
+            let radial_r = (local_x * local_x + local_z * local_z).sqrt();
+            if radial_r > b.radius * 1.22 && radial_r < b.radius * 2.45 && local_y.abs() < b.radius * 0.35 {
+                let omega = 0.00035;
+                let (so, co) = (omega * time).sin_cos();
+                let rx = local_x * co + local_z * so;
+                let rz = -local_x * so + local_z * co;
+                let cell = 540.0;
+                let cgx = (rx / cell).floor() as i64;
+                let cgz = (rz / cell).floor() as i64;
+                let hash_u = |a: i64, c: i64, s: u64| -> f64 {
+                    let mut h = (a as u64).wrapping_mul(0x9E3779B97F4A7C15)
+                        ^ (c as u64).wrapping_mul(0xBF58476D1CE4E5B9)
+                        ^ s.wrapping_mul(0x94D049BB133111EB);
+                    h ^= h >> 30;
+                    h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+                    h ^= h >> 27;
+                    h = h.wrapping_mul(0x94D049BB133111EB);
+                    h ^= h >> 31;
+                    (h & 0xFFFF_FFFF) as f64 / 4294967296.0
+                };
+                let mut idx = 0usize;
+                for dz in -3_i64..=3 {
+                    for dx in -3_i64..=3 {
+                        let gx = cgx + dx;
+                        let gz = cgz + dz;
+                        if hash_u(gx, gz, 1) < 0.14 {
+                            continue;
+                        }
+                        let h1 = hash_u(gx, gz, 2);
+                        let h2 = hash_u(gx, gz, 3);
+                        let h3 = hash_u(gx, gz, 4);
+                        let h4 = hash_u(gx, gz, 5);
+                        let h5 = hash_u(gx, gz, 6);
+                        let h6 = hash_u(gx, gz, 7);
+                        let bx = (gx as f64 + 0.15 + 0.70 * h1) * cell;
+                        let bz = (gz as f64 + 0.15 + 0.70 * h2) * cell;
+                        let lx = bx * co - bz * so;
+                        let lz = bx * so + bz * co;
+                        let br = (lx * lx + lz * lz).sqrt();
+                        let t = (br / b.radius - 1.38) / (2.25 - 1.38);
+                        if br < b.radius * 1.39 || br > b.radius * 2.23 || (t - 0.58).abs() < 0.05 || (t - 0.84).abs() < 0.02 {
+                            continue;
+                        }
+                        let ly = (h3 - 0.5) * (b.radius * 0.022).clamp(24.0, 95.0);
+                        let wpos = b.pos
+                            .add(axes.right.scale(lx))
+                            .add(axes.up.scale(ly))
+                            .add(axes.forward.scale(lz));
+                        let dist = wpos.dist(eye);
+                        let fade = 1.0 - ((dist - 1250.0) / 550.0).clamp(0.0, 1.0);
+                        if fade <= 0.01 {
+                            continue;
+                        }
+                        let boulder_r = (9.0 + 26.0 * h4 * h4) * fade;
+                        let yaw = h6 * std::f64::consts::TAU + time * (0.08 + 0.22 * h5);
+                        let pitch = (h3 - 0.5) * 1.4 + time * (0.05 + 0.12 * h4);
+                        let (sy, cy) = yaw.sin_cos();
+                        let (sp, cp) = pitch.sin_cos();
+                        let b_fwd = Vec3::new(sy * cp, sp, cy * cp).norm();
+                        let ref_up = if b_fwd.y.abs() > 0.9 { x } else { y };
+                        let b_right = ref_up.cross(b_fwd).norm();
+                        let b_up = b_fwd.cross(b_right).norm();
+                        let mesh = ["asteroid0", "asteroid1", "asteroid2", "rock0", "rock1", "rock2"][idx % 6];
+                        idx += 1;
+                        add(0, mesh, wpos, boulder_r, 0., 25., light, tint, [b_right, b_up, b_fwd]);
+                    }
+                }
+            }
         }
-        // Draw after opaque bodies so foreground planets eclipse the corona.
+        // Draw after opaque bodies so foreground planets eclipse the corona & atmosphere shells.
+        for (b, light, atmo_col, atmo_density) in atmo_planets {
+            add(
+                4,
+                "sphere",
+                b.pos,
+                b.radius * 1.052,
+                0.,
+                24.,
+                light,
+                atmo_col,
+                [Vec3::new(atmo_density, 0., 0.), y, z],
+            );
+        }
         for (b, color) in stars {
             let flare = if let Some((CelestialKind::SolarFlareDisplay,phase,elapsed)) = celestial {
                 (0.20+0.80*(std::f64::consts::PI*phase).sin().max(0.)) * (0.82+0.18*(elapsed*0.041).sin())
@@ -1555,6 +1893,127 @@ impl World {
             );
         }
 
+        // 5) 3D HDR Blinking Station & Kragor Base Navigation Strobe Beacons
+        for (si, st) in sys.stations.iter().enumerate() {
+            if st.pos.dist(eye) > 9500. {
+                continue;
+            }
+            use StationKind::*;
+            let rate = if st.under_construction {
+                0.035
+            } else {
+                match st.kind {
+                    TradeHub | Research | Outpost | Refinery => 0.1,
+                    MiningPost => 0.04,
+                    Shipyard => 0.,
+                }
+            };
+            let spin = time * rate;
+            let (s_spin, c_spin) = spin.sin_cos();
+            let r_mesh = st.radius * 1.18;
+            let beacon_r = (r_mesh * 0.095).clamp(16., 55.);
+            let tilt = -0.49_f64;
+            let (st_t, ct_t) = tilt.sin_cos();
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Vec3 {
+                let px = lx * c_spin + lz * s_spin;
+                let pz = -lx * s_spin + lz * c_spin;
+                let wy = ly * ct_t - pz * st_t;
+                let wz = ly * st_t + pz * ct_t;
+                st.pos.add(Vec3::new(px, wy, wz).scale(r_mesh))
+            };
+            // Spire aviation collision strobes (double-flash red/amber pulse)
+            for (k, sy_off) in [-0.88_f64, 0.88].iter().enumerate() {
+                let phase = si as f64 * 0.37 + k as f64 * 0.5;
+                let p1 = (time * 2.1 + phase).fract();
+                let flash = (1.0 - (p1 / 0.11).min(1.0)).powi(2)
+                    + 0.65 * (1.0 - (((p1 - 0.16).max(0.0)) / 0.10).min(1.0)).powi(2)
+                        * if p1 >= 0.16 { 1.0 } else { 0.0 };
+                let intensity = 0.18 + 1.35 * flash.min(1.0);
+                let col = if k == 0 {
+                    Vec3::new(1.0, 0.22, 0.08)
+                } else {
+                    Vec3::new(1.0, 0.58, 0.14)
+                };
+                add_vfx.push((
+                    to_world(0., *sy_off, 0.),
+                    beacon_r,
+                    0.,
+                    8.,
+                    col,
+                    zero,
+                    Vec3::new(intensity, 0., 0.),
+                ));
+            }
+            // Sequenced outer ring cardinal docking / worksite beacons
+            let ring_col = if st.under_construction {
+                Vec3::new(1.0, 0.54, 0.10)
+            } else {
+                Vec3::new(0.24, 0.95, 0.86)
+            };
+            for k in 0..4 {
+                let ang = k as f64 * std::f64::consts::FRAC_PI_2;
+                let (sa, ca) = ang.sin_cos();
+                let p = (time * 1.4 - k as f64 * 0.25 + si as f64 * 0.19).fract();
+                let seq = (-((p - 0.18) * 10.0).powi(2)).exp();
+                let intensity = 0.20 + 1.25 * seq;
+                add_vfx.push((
+                    to_world(ca * 0.94, 0., sa * 0.94),
+                    beacon_r * 0.90,
+                    0.,
+                    8.,
+                    ring_col,
+                    zero,
+                    Vec3::new(intensity, 0., 0.),
+                ));
+            }
+        }
+        for (bi, base) in sim
+            .kragor_bases
+            .iter()
+            .filter(|base| base.system_id == pilot.system_id)
+            .enumerate()
+        {
+            if base.pos.dist(eye) > 9500. {
+                continue;
+            }
+            let spin = time * 0.028;
+            let (s_spin, c_spin) = spin.sin_cos();
+            let r_mesh = Simulation::KRAGOR_BASE_RADIUS;
+            let beacon_r = (r_mesh * 0.10).clamp(16., 52.);
+            let tilt = -0.49_f64;
+            let (st_t, ct_t) = tilt.sin_cos();
+            let to_world = |lx: f64, ly: f64, lz: f64| -> Vec3 {
+                let px = lx * c_spin + lz * s_spin;
+                let pz = -lx * s_spin + lz * c_spin;
+                let wy = ly * ct_t - pz * st_t;
+                let wz = ly * st_t + pz * ct_t;
+                base.pos.add(Vec3::new(px, wy, wz).scale(r_mesh))
+            };
+            let scarlet = Vec3::new(1.0, 0.12, 0.10);
+            for (k, &(lx, ly, lz)) in [
+                (0., 0.86, 0.),
+                (0., -0.86, 0.),
+                (0.92, 0., 0.),
+                (-0.46, 0., 0.80),
+                (-0.46, 0., -0.80),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let pulse = (0.5 + 0.5 * (time * 4.2 + bi as f64 * 1.1 + k as f64 * 0.85).sin()).powi(4);
+                let intensity = 0.22 + 1.45 * pulse;
+                add_vfx.push((
+                    to_world(lx, ly, lz),
+                    beacon_r,
+                    0.,
+                    8.,
+                    scarlet,
+                    zero,
+                    Vec3::new(intensity, 0., 0.),
+                ));
+            }
+        }
+
         // Sort alpha-blended volumetric smoke back-to-front so overlapping puffs composite cleanly.
         smoke_puffs.sort_by(|a, b| b.0.total_cmp(&a.0));
         let smoke_tint = Vec3::new(0.32, 0.35, 0.41);
@@ -1596,6 +2055,317 @@ impl World {
                 [axis, params, zero],
             );
         }
+
+        // 3D Curved Engine & Wingtip Ribbon Trails
+        self.ribbon_vertices.clear();
+        self.ribbon_indices.clear();
+        if berth.is_some() || deck_walk.is_some() {
+            self.trails.clear();
+            return;
+        }
+        if sys.id != self.trail_system || time < self.trail_time - 1e-5 {
+            self.trails.clear();
+            self.trail_system = sys.id.clone();
+            self.trail_time = f64::NEG_INFINITY;
+        }
+        let time_advanced = time > self.trail_time + 1e-5;
+        if time_advanced {
+            self.trail_time = time;
+            let mut push_sample = |key: (TrailOwner, TrailSlot),
+                                   pos: Vec3,
+                                   width: f64,
+                                   color: Vec3,
+                                   alpha: f64,
+                                   max_age: f64,
+                                   scale: f64| {
+                if alpha <= 0.02 {
+                    return;
+                }
+                let trail = self.trails.entry(key).or_insert_with(|| Trail {
+                    samples: VecDeque::with_capacity(48),
+                    max_age,
+                    jump_limit: scale * 30.0,
+                    min_step: scale * 0.12,
+                });
+                trail.max_age = max_age;
+                if let Some(front) = trail.samples.front() {
+                    if pos.dist(front.pos) > trail.jump_limit {
+                        trail.samples.clear();
+                    }
+                }
+                let should_push = match trail.samples.front() {
+                    None => true,
+                    Some(front) => {
+                        pos.dist(front.pos) >= trail.min_step || (time - front.time) >= 0.025
+                    }
+                };
+                if should_push {
+                    trail.samples.push_front(TrailSample {
+                        pos,
+                        time,
+                        width,
+                        color,
+                        alpha,
+                    });
+                    if trail.samples.len() > 48 {
+                        trail.samples.pop_back();
+                    }
+                }
+            };
+
+            let emit_ship_ribbons = |push: &mut dyn FnMut((TrailOwner, TrailSlot), Vec3, f64, Vec3, f64, f64, f64),
+                                     owner: TrailOwner,
+                                     mesh_id: &str,
+                                     pos: Vec3,
+                                     right: Vec3,
+                                     up: Vec3,
+                                     fwd: Vec3,
+                                     scale: f64,
+                                     thrust: f64,
+                                     is_boost: bool,
+                                     wing_alpha: f64| {
+                let (nozzles, base_col) = ship_engines(mesh_id);
+                let eng_col = if is_boost {
+                    Vec3::new(0.58, 0.96, 1.0)
+                } else {
+                    base_col
+                };
+                let eng_w = scale * if is_boost { 0.16 } else { 0.11 };
+                let eng_alpha = (0.48 + thrust * 0.52).min(1.0);
+                let eng_age = if is_boost { 1.15 } else { 0.85 };
+                for (idx, &(nx, ny, nz)) in nozzles.iter().enumerate() {
+                    let wp = pos
+                        .add(right.scale(nx * scale))
+                        .add(up.scale(ny * scale))
+                        .add(fwd.scale(nz * scale));
+                    push(
+                        (owner.clone(), TrailSlot::Engine(idx)),
+                        wp,
+                        eng_w,
+                        eng_col,
+                        eng_alpha,
+                        eng_age,
+                        scale,
+                    );
+                }
+                let wing_col = if mesh_id == "kragor" {
+                    Vec3::new(1.0, 0.36, 0.28)
+                } else {
+                    Vec3::new(0.68, 0.88, 1.0)
+                };
+                let wing_w = scale * 0.048;
+                for (idx, &(wx, wy, wz)) in ship_wingtips(mesh_id).iter().enumerate() {
+                    let wp = pos
+                        .add(right.scale(wx * scale))
+                        .add(up.scale(wy * scale))
+                        .add(fwd.scale(wz * scale));
+                    push(
+                        (owner.clone(), TrailSlot::Wing(idx)),
+                        wp,
+                        wing_w,
+                        wing_col,
+                        wing_alpha,
+                        0.75,
+                        scale,
+                    );
+                }
+            };
+
+            // 1) Player ship when self.orbit.is_some()
+            if let Some(orbit) = &self.orbit {
+                let id = pilot.ship.spec().id;
+                let scale = player_ship_scale(id);
+                let b = pilot.basis;
+                let (s, c) = orbit.bank.sin_cos();
+                let right = b.right.scale(c).add(b.up.scale(s));
+                let up = b.up.scale(c).sub(b.right.scale(s));
+                let pos = pilot.pos.add(up.scale((time * 2.2).sin() * 0.28));
+                let boost = (sim.input.boost && sim.input.thrust_fwd > 0.)
+                    || pilot.autopilot.as_ref().is_some_and(|ap| ap.turbo);
+                let speed_f = (pilot.vel.len() / 260.).clamp(0., 1.);
+                let thrust = if boost {
+                    1.0
+                } else if sim.input.thrust_fwd > 0. || pilot.autopilot.is_some() {
+                    speed_f.max(0.45)
+                } else {
+                    (speed_f * 0.78).max(0.14)
+                };
+                let wing_alpha = (speed_f * 0.55 + if boost { 0.35 } else { 0.0 }).clamp(0.0, 0.85);
+                emit_ship_ribbons(
+                    &mut push_sample,
+                    TrailOwner::Player,
+                    id,
+                    pos,
+                    right,
+                    up,
+                    b.forward,
+                    scale,
+                    thrust,
+                    boost,
+                    wing_alpha,
+                );
+            }
+
+            // 2) NPC convoys
+            for n in sim.economy.npcs.iter().filter(|n| n.system_id == sys.id) {
+                if n.pos.dist(eye) > 14000. {
+                    continue;
+                }
+                let (mesh_id, scale) = match n.ship_id.as_str() {
+                    "madenci" => ("madenci", 18.),
+                    "kesif" => ("kesif", 19.5),
+                    "mekik" => ("mekik", 16.5),
+                    _ => ("yuk_gemisi", 20.),
+                };
+                let (right, up, fwd) = basis_from_dir(n.travel_dir());
+                emit_ship_ribbons(
+                    &mut push_sample,
+                    TrailOwner::Npc(n.id.clone()),
+                    mesh_id,
+                    n.pos,
+                    right,
+                    up,
+                    fwd,
+                    scale,
+                    0.78,
+                    false,
+                    0.40,
+                );
+            }
+
+            // 3) Kragor raiders
+            for r in sim
+                .raiders
+                .iter()
+                .filter(|r| r.system_id == sys.id && r.respawn_timer <= 0.)
+            {
+                if r.pos.dist(eye) > 12000. {
+                    continue;
+                }
+                let scale = 26. / r.loadout.class.speed();
+                let (right, up, fwd) = basis_from_dir(r.dir);
+                emit_ship_ribbons(
+                    &mut push_sample,
+                    TrailOwner::Raider(r.id.clone()),
+                    "kragor",
+                    r.pos,
+                    right,
+                    up,
+                    fwd,
+                    scale,
+                    if r.aggro { 0.95 } else { 0.68 },
+                    false,
+                    if r.aggro { 0.65 } else { 0.35 },
+                );
+            }
+
+            // 4) Remote players
+            for p in sim
+                .remote_players
+                .iter()
+                .filter(|p| p.system_id == sys.id && p.docked_station_id.is_none())
+            {
+                if p.pos.dist(eye) > 14000. {
+                    continue;
+                }
+                let (id, scale) = remote_ship_mesh(&p.ship_name);
+                let (right, up, fwd) = basis_from_dir(p.dir);
+                emit_ship_ribbons(
+                    &mut push_sample,
+                    TrailOwner::Remote(p.pilot_name.clone()),
+                    id,
+                    p.pos,
+                    right,
+                    up,
+                    fwd,
+                    scale,
+                    0.82,
+                    false,
+                    0.42,
+                );
+            }
+
+            // Prune expired samples & dead trails
+            self.trails.retain(|_, trail| {
+                let cutoff = time - trail.max_age;
+                while let Some(back) = trail.samples.back() {
+                    if back.time < cutoff {
+                        trail.samples.pop_back();
+                    } else {
+                        break;
+                    }
+                }
+                !trail.samples.is_empty()
+            });
+        }
+
+        // Write RibbonCam uniform & build ribbon geometry
+        let cam_rows = [
+            [1.66 / aspect, 0., 0., 0.],
+            [0., 1.66, 0., 0.],
+            [0., 0., k, 1.],
+            [0., 0., -near * k, 0.],
+            [cam.right.x, cam.right.y, cam.right.z, time],
+            [cam.up.x, cam.up.y, cam.up.z, 0.],
+            [cam.forward.x, cam.forward.y, cam.forward.z, 0.],
+        ];
+        for (idx, row) in cam_rows.iter().enumerate() {
+            for (c, &val) in row.iter().enumerate() {
+                let off = (idx * 4 + c) * 4;
+                self.ribbon_cam_bytes[off..off + 4].copy_from_slice(&(val as f32).to_le_bytes());
+            }
+        }
+        let push_vert = |verts: &mut Vec<u8>, rel: Vec3, u: f32, v: f32, col: Vec3, alpha: f32| {
+            for f in [
+                rel.x as f32,
+                rel.y as f32,
+                rel.z as f32,
+                u,
+                v,
+                col.x as f32,
+                col.y as f32,
+                col.z as f32,
+                alpha,
+            ] {
+                verts.extend_from_slice(&f.to_le_bytes());
+            }
+        };
+        for trail in self.trails.values() {
+            let n = trail.samples.len();
+            if n < 2 {
+                continue;
+            }
+            let base_vert = (self.ribbon_vertices.len() / RIBBON_STRIDE as usize) as u32;
+            for i in 0..n {
+                let s = &trail.samples[i];
+                let tangent = if i == 0 {
+                    s.pos.sub(trail.samples[1].pos)
+                } else if i + 1 == n {
+                    trail.samples[n - 2].pos.sub(s.pos)
+                } else {
+                    trail.samples[i - 1].pos.sub(trail.samples[i + 1].pos)
+                };
+                let to_eye = eye.sub(s.pos);
+                let cross = tangent.cross(to_eye);
+                let side = if cross.len_sq() > 1e-10 {
+                    cross.norm()
+                } else {
+                    cam.right
+                };
+                let u_idx = i as f32 / (n - 1) as f32;
+                let u_age = ((time - s.time) / trail.max_age).clamp(0.0, 1.0) as f32;
+                let u = u_idx.max(u_age);
+                let half_w = s.width * (1.0 - 0.55 * u as f64);
+                let rel = s.pos.sub(eye);
+                let a = s.alpha as f32;
+                push_vert(&mut self.ribbon_vertices, rel.sub(side.scale(half_w)), u, -1.0, s.color, a);
+                push_vert(&mut self.ribbon_vertices, rel.add(side.scale(half_w)), u, 1.0, s.color, a);
+            }
+            for i in 0..(n - 1) as u32 {
+                let b = base_vert + i * 2;
+                self.ribbon_indices.extend_from_slice(&[b, b + 1, b + 2, b + 2, b + 1, b + 3]);
+            }
+        }
     }
 }
 
@@ -1619,7 +2389,14 @@ mod tests {
             alpha_mode: CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
-        let mut world = World::new(&d, &q, &config, config.format.add_srgb_suffix());
+        let post = crate::post::PostProcess::new(
+            &d,
+            &adapter,
+            config.width,
+            config.height,
+            config.format.add_srgb_suffix(),
+        );
+        let mut world = World::new(&d, &q, &config, post.hdr_format());
         let size = Extent3d {
             width: 1280,
             height: 720,
@@ -1687,7 +2464,7 @@ mod tests {
             let mut enc = d.create_command_encoder(&Default::default());
             enc.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: &[Some(RenderPassColorAttachment {
-                    view: &view,
+                    view: post.hdr_view(),
                     resolve_target: None,
                     ops: Operations {
                         load: LoadOp::Clear(Color::BLACK),
@@ -1746,7 +2523,7 @@ mod tests {
                     "bay_approach" | "construction_approach" => 0.85,
                     _ => 1.,
                 };
-                world.draw(&d, &q, &mut enc, &view, &docked, 1280. / 720.);
+                world.draw(&d, &q, &mut enc, post.hdr_view(), &docked, 1280. / 720.);
                 if world.bay_progress < 1. {
                     // The arriving ship is its own draw, not one of the parked extras.
                     assert_eq!(world.commands[1], (2, docked.pilot.ship.spec().id));
@@ -1758,8 +2535,9 @@ mod tests {
                     }
                 }
             } else if name != "transit" {
-                world.draw(&d, &q, &mut enc, &view, sim, 1280. / 720.);
+                world.draw(&d, &q, &mut enc, post.hdr_view(), sim, 1280. / 720.);
             }
+            post.resolve(&mut enc, &view);
             if name.starts_with("ship_loss_") || matches!(
                 name,
                 "cockpit"

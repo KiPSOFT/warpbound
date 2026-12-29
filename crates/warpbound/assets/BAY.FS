@@ -2,6 +2,7 @@
 layout(set=0,binding=0,std140) uniform Scene {
   mat4 uProj;
   vec4 rightTime, upSpin, forwardType, centerRadius, light, tint, objX, objY, objZ;
+  vec4 envGas, envCore, envSun;
 };
 #define uCamPos vec3(0.0)
 #define uCamRight rightTime.xyz
@@ -75,7 +76,7 @@ void main() {
             }
             if (code > .5) {
                 if (code > .65) {
-                    finish = port * (1.15 + .18*pool) + vec3(.12);
+                    finish = (port * (1.15 + .18*pool) + vec3(.12)) * 1.42;
                 } else if (vColor.b < .3) {
                     finish = display * 1.15;
                 } else {
@@ -93,7 +94,7 @@ void main() {
         return;
     }
     if (code > .5) {
-        col = code>.65 ? port*1.24+.16 : vColor.rgb;
+        col = code>.65 ? (port*1.24+.16)*1.42 : vColor.rgb;
         if (code>.75) col *= .32+.85*pow(.5+.5*cos(p.z*.19-uTime*5.),4.);
     } else {
         vec3 base = code>.15 ? port : vColor.rgb;

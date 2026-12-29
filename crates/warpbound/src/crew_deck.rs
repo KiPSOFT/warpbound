@@ -433,6 +433,7 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
     let floor = [0.27,0.29,0.29,0.21];
     let console = [0.28,0.30,0.32,0.31];
     let accent = [layout.accent[0]*0.60,layout.accent[1]*0.60,layout.accent[2]*0.60,0.60];
+    let led_accent = [layout.accent[0],layout.accent[1],layout.accent[2],0.60];
     let white = [0.70,0.72,0.74,0.70];
     let hazard = [0.42,0.33,0.18,0.80];
     // Interlocking deck panels, enclosed overhead, aft bulkhead.
@@ -514,6 +515,8 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
             for zz in [-3.3,3.3] { for yy in [4.0,8.57] {
                 g.cuboid([side*(w-6.06),yy,z+zz],[0.04,0.07,0.07],[0.34,0.35,0.35,0.31]);
             }}
+            // Subtle under-console indirect kick-strip accent
+            g.cuboid([side*(w-5.75),0.22,z],[0.04,0.04,4.4],led_accent);
             }
             // Floor maintenance trench with repeated dark grating, flush
             // with the deck so it does not create invisible obstacles.
@@ -521,6 +524,8 @@ pub fn mesh(layout: Layout) -> Vec<u8> {
             for n in 0..((length*2.)/0.62) as usize {
                 g.cuboid([side*(w-9.4),0.095,z-length+n as f32*0.62],[0.93,0.055,0.14],trim);
             }
+            // Flush floor-aisle guide LED strip beside the floor maintenance trench
+            g.cuboid([side*(w-8.32),0.016,z],[0.035,0.016,(length-0.25).max(1.0)],led_accent);
             // Recessed light panel, no large luminous rail.
             g.chamfer([side*5.5,29.6,z],[1.1,0.38,(spacing*0.27).min(6.)],0.2,dark);
             g.chamfer([side*5.5,29.13,z],[0.72,0.08,(spacing*0.24).min(5.7)],0.05,white);

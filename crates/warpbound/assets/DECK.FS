@@ -2,6 +2,7 @@
 layout(set=0,binding=0,std140) uniform Scene {
   mat4 uProj;
   vec4 rightTime, upSpin, forwardType, centerRadius, light, tint, objX, objY, objZ;
+  vec4 envGas, envCore, envSun;
 };
 layout(set=0,binding=1) uniform texture2D hull;
 layout(set=0,binding=2) uniform sampler texSampler;
@@ -122,8 +123,12 @@ void main() {
     vec2 uv = an.y > .65 ? p.xz : (an.x > .65 ? p.zy : p.xy);
     vec3 grain = texture(sampler2D(hull,texSampler),uv * .056).rgb;
     vec3 fine = texture(sampler2D(hull,texSampler),uv * .23).rgb;
+    vec3 fineX = texture(sampler2D(hull,texSampler),uv * .23 + vec2(0.004, 0.0)).rgb;
+    vec3 fineY = texture(sampler2D(hull,texSampler),uv * .23 + vec2(0.0, 0.004)).rgb;
     float g = dot(grain,vec3(.299,.587,.114));
     float f = dot(fine,vec3(.299,.587,.114));
+    float fx = dot(fineX,vec3(.299,.587,.114));
+    float fy = dot(fineY,vec3(.299,.587,.114));
     float code = vColor.a;
     // Scuffed brushed alloy. Fine machining, gentle panel-to-panel colour,
     // tarnished low points and roughness change under the ceiling lights.
@@ -142,6 +147,16 @@ void main() {
     float nearestZ = -halfLength+baySpacing*(floor((p.z+halfLength)/baySpacing)+.5);
     vec3 eye = normalize(vec3(dot(vViewDir,objX.xyz),dot(vViewDir,objY.xyz),dot(vViewDir,objZ.xyz)));
     float ndv = max(dot(n,eye),0.0);
+    // Subtle brushed-metal micro-normal relief on alloy walls, ribs, consoles & floor tiles;
+    // keep display glass (code 0.45..0.55) smooth using n.
+    vec2 microSlope = vec2(f - fx, f - fy);
+    vec3 tangentOff = an.y > .65
+        ? vec3(microSlope.x, 0.0, microSlope.y)
+        : (an.x > .65 ? vec3(0.0, microSlope.y, microSlope.x) : vec3(microSlope.x, microSlope.y, 0.0));
+    tangentOff -= n * dot(tangentOff, n);
+    vec3 bumpN = normalize(n + tangentOff * mix(1.15, 0.68, cockpit));
+    vec3 litN = (code > .45 && code < .55) ? n : bumpN;
+    float ndvLit = max(dot(litN, eye), 0.0);
     float micro=fract(sin(dot(floor(uv*vec2(42.,9.)),vec2(21.37,73.19)))*9375.2);
     float beaten=fract(sin(dot(floor(uv*vec2(11.,27.)),vec2(49.17,3.14)))*6239.1);
     // Satin alloy has directional fine abrasion; fabric is woven rather
@@ -161,8 +176,8 @@ void main() {
             vec3 delta=lamp-p;
             vec3 l=normalize(delta);
             float power=mix(2.25,0.92,cockpit)/(1.0+dot(delta,delta)*.010);
-            float nl=max(dot(n,l),0.0);
-            float sh=pow(max(dot(n,normalize(l+eye)),0.0),code>.26 && code<.36 ? 36.0 : 19.0);
+            float nl=max(dot(litN,l),0.0);
+            float sh=pow(max(dot(litN,normalize(l+eye)),0.0),code>.26 && code<.36 ? 36.0 : 19.0);
             irradiance += vec3(1.0,.91,.79)*nl*power;
             float gloss=mix(.13,.28,metallic*cockpit)*(1.-.82*fabric);
             highlight += mix(vec3(.79,.86,.93),vec3(.78,.83,.88),cockpit)*sh*power*gloss;
@@ -178,11 +193,23 @@ void main() {
             vec3 delta=task-p;
             vec3 l=normalize(delta);
             float power=2.1/(1.+dot(delta,delta)*.019);
-            irradiance+=vec3(.89,.94,1.)*max(0.,dot(n,l))*power*cockpit;
+            irradiance+=vec3(.89,.94,1.)*max(0.,dot(litN,l))*power*cockpit;
         }
         float spill=exp(-abs(p.y-10.5)*.52)*exp(-abs(p.z-(halfLength-5.2))*.20);
         irradiance+=cockpit*vec3(.04,.11,.13)*spill;
     }
+    // Exterior starlight & nebula window spill entering through side windows & bridge windshield
+    float winSide = smoothstep(light.x - 11.0, light.x - 1.5, abs(p.x))
+                  * smoothstep(4.0, 14.0, p.y)
+                  * (1.0 - smoothstep(22.0, 27.0, p.y));
+    float winFront = smoothstep(halfLength - 18.0, halfLength - 1.5, p.z)
+                   * smoothstep(7.0, 16.0, p.y);
+    float winSpill = winSide * 0.24 + winFront * 0.30;
+    vec3 extNebula = (envGas.rgb * 0.55 + envCore.rgb * 0.35) * envGas.w;
+    vec3 extLight = extNebula + envSun.rgb * 0.30;
+    vec3 extDir = normalize(vec3(p.x >= 0.0 ? 0.65 : -0.65, 0.35, 0.15 + 0.70 * winFront));
+    irradiance += extLight * winSpill * (0.35 + 0.65 * max(dot(litN, extDir), 0.0)) * 0.58;
+    highlight += extLight * winSpill * pow(1.0 - ndvLit, 2.6) * mix(0.26, 0.48, metallic * cockpit) * (1.0 - 0.75 * fabric);
     float ribZ=abs(abs(p.z-nearestZ)-baySpacing*.5);
     float edge=light.x-abs(p.x);
     float corner=min(edge,halfLength-abs(p.z));
@@ -239,8 +266,8 @@ void main() {
             vec2 q=vColor.rg;
             float edgeDist=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
             float frame=smoothstep(.009,.018,edgeDist);
-            vec3 grey=vec3(.32,.43,.46),white=vec3(.79,.83,.80),amber=vec3(.94,.63,.26),green=vec3(.36,.71,.58);
-            vec3 ink=vec3(.003,.008,.014);
+            vec3 grey=vec3(.32,.43,.46),white=vec3(.79,.83,.80)*1.18,amber=vec3(.94,.63,.26)*1.28,green=vec3(.36,.71,.58)*1.26;
+            vec3 ink=vec3(.003,.007,.012);
             float heading=mod(objX.w+360.,360.);
             float speed=max(light.w,0.);
             float lineTop=(1.-smoothstep(.001,.004,abs(q.y-.825)))*step(.035,q.x)*step(q.x,.965);
@@ -382,13 +409,14 @@ void main() {
             // Anti-reflective glass: subtle diagonal reflection and soft edge seal.
             float refl=exp(-pow((q.x-q.y*.68-.18)*9.,2.))*.010+pow(1.-ndv,4.)*.029;
             refl+=.009*smoothstep(.73,1.,q.y);
-            col=mix(vec3(.003,.006,.009),ink*.88,frame)+vec3(.75,.82,.92)*refl+highlight*.07;
+            vec3 glassTint=mix(vec3(0.75,0.82,0.92),envGas.rgb*0.7+vec3(0.55),0.35*envGas.w);
+            col=mix(vec3(.003,.007,.012),ink*.94,frame)+glassTint*refl+highlight*.07;
         } else {
             // Recessed deck monitor: all values come from the same uniform
             // payload as the main cockpit. No imaginary waveform/heatmaps.
             vec2 q=vColor.rg;
-            vec3 ink=vec3(.003,.008,.013),dim=vec3(.37,.48,.51),white=vec3(.78,.83,.80);
-            vec3 amber=vec3(.87,.59,.28),green=vec3(.31,.67,.53);
+            vec3 ink=vec3(.003,.007,.012),dim=vec3(.37,.48,.51),white=vec3(.78,.83,.80)*1.18;
+            vec3 amber=vec3(.87,.59,.28)*1.28,green=vec3(.31,.67,.53)*1.26;
             float autoMode=step(0.,tint.w);
             ink+=dim*label4((q-vec2(.052,.865))/vec2(.16,.072),ivec4(83,89,83,32));
             ink+=white*label4((q-vec2(.21,.865))/vec2(.16,.072),ivec4(77,79,78,32));
@@ -419,15 +447,24 @@ void main() {
             ink+=dim*label4((q-vec2(.83,.145))/vec2(.11,.056),autoMode>.5?ivec4(83,32,32,32):ivec4(77,47,83,32));
             float edge=min(min(q.x,1.-q.x),min(q.y,1.-q.y));
             float refl=exp(-pow((q.x-q.y*.68-.18)*9.,2.))*.008;
-            col=mix(vec3(.003,.006,.009),ink*.88,smoothstep(.008,.02,edge))+vec3(.75,.82,.92)*refl;
+            vec3 glassTint=mix(vec3(0.75,0.82,0.92),envGas.rgb*0.7+vec3(0.55),0.35*envGas.w);
+            col=mix(vec3(.003,.007,.012),ink*.94,smoothstep(.008,.02,edge))+glassTint*refl;
         }
     } else if (code > .55 && code < .65) {
-        col = base*.52 + tint.rgb*.17;
+        vec3 led = tint.rgb * 1.65 + vec3(0.16, 0.20, 0.24);
+        if (p.z > halfLength - 4.0 && p.y > 13.0) {
+            led = mix(led, base * 2.2 + vec3(0.10, 0.34, 0.18), 0.78);
+        } else if (forwardType.w < 0.32) {
+            float alert = 0.5 + 0.5 * sin(rightTime.w * 5.5);
+            float aftZone = 1.0 - smoothstep(halfLength - 18.0, halfLength - 8.0, p.z);
+            led = mix(led, vec3(1.85, 0.28, 0.08), alert * aftZone * 0.82);
+        }
+        col = led;
     } else if (code > .65 && code < .75) {
-        col = vec3(.74,.70,.61) + base*.10;
+        col = vec3(1.58, 1.48, 1.34) + base * 0.15;
     } else if (code > .75) {
         float diagonal = step(.49,fract((uv.x+uv.y)*.21));
         col = mix(vec3(.022),vec3(.24,.15,.043),diagonal)*(.30+.35*atten);
     }
-    result = vec4(clamp(col,0.0,1.0),1.0);
+    result = vec4(max(col, vec3(0.0)), 1.0);
 }

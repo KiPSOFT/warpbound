@@ -2,6 +2,7 @@ mod audio;
 mod cockpit;
 mod crew_deck;
 mod orbit;
+mod post;
 mod steering;
 mod tts;
 mod world;
@@ -25,6 +26,7 @@ use yorunge_core::Simulation;
 struct Renderer {
     cockpit: cockpit::Cockpit,
     world: world::World,
+    post: post::PostProcess,
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -205,8 +207,10 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         web_startup_stage("graphics-pipelines");
         let shader = device.create_shader_module(wgpu::include_wgsl!("stars.wgsl"));
+        let post = post::PostProcess::new(&device, &adapter, config.width, config.height, target);
+        let hdr_format = post.hdr_format();
         window.set_cursor(winit::window::CursorIcon::Crosshair);
-        let make_pipeline = |label, shader: &wgpu::ShaderModule, blend| {
+        let make_pipeline = |label, shader: &wgpu::ShaderModule, blend, format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: None,
@@ -225,7 +229,7 @@ impl Renderer {
                     entry_point: Some("fs"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: target,
+                        format,
                         blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
@@ -240,12 +244,13 @@ impl Renderer {
                 cache: None,
             })
         };
-        let pipeline = make_pipeline("Stars", &shader, None);
+        let pipeline = make_pipeline("Stars", &shader, None, hdr_format);
         let reticle = device.create_shader_module(wgpu::include_wgsl!("reticle.wgsl"));
         let hud = make_pipeline(
             "Cockpit reticle",
             &reticle,
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            target,
         );
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Star instances"),
@@ -257,7 +262,8 @@ impl Renderer {
         web_startup_stage("cockpit-world");
         Self {
             cockpit: cockpit::Cockpit::new(&window, &device, target),
-            world: world::World::new(&device, &queue, &config, target),
+            world: world::World::new(&device, &queue, &config, hdr_format),
+            post,
             window,
             surface,
             config,
@@ -280,6 +286,7 @@ impl Renderer {
             self.config.height = size.height;
             self.surface.configure(&self.device, &self.config);
             self.world.resize(&self.device, &self.config);
+            self.post.resize(&self.device, self.config.width, self.config.height);
             self.window.request_redraw();
         }
     }
@@ -341,7 +348,7 @@ impl Renderer {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: self.post.hdr_view(),
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -356,8 +363,9 @@ impl Renderer {
         }
         if self.world.deck_walk.is_some() || sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
             self.world
-                .draw(&self.device, &self.queue, &mut encoder, &view, sim, aspect);
+                .draw(&self.device, &self.queue, &mut encoder, self.post.hdr_view(), sim, aspect);
         }
+        self.post.resolve(&mut encoder, &view);
         if self.world.deck_walk.is_none() && !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

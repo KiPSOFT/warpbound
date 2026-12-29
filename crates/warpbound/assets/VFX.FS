@@ -2,6 +2,7 @@
 layout(set=0,binding=0,std140) uniform Scene {
   mat4 uProj;
   vec4 rightTime, upSpin, forwardType, centerRadius, light, tint, objX, objY, objZ;
+  vec4 envGas, envCore, envSun;
 };
 #define uCamRight rightTime.xyz
 #define uCamUp upSpin.xyz
@@ -83,9 +84,9 @@ void shade() {
     float diamond = exp(-(diamondPhase * diamondPhase) * 26.0)
       * exp(-rx * rx * 9.0) * (1.0 - uc) * (0.28 + boost * 0.22);
 
-    vec3 outerCol = uTint * outerGlow * headFade * tailFade * flow * (0.64 + boost * 0.24);
+    vec3 outerCol = uTint * outerGlow * headFade * tailFade * flow * (0.64 + boost * 0.24) * 1.22;
     vec3 coreCol = mix(uTint, vec3(1.0, 0.99, 0.97), 0.84)
-      * (innerCore * coreFade * (1.12 + boost * 0.34) + diamond * headFade);
+      * (innerCore * coreFade * (1.12 + boost * 0.34) + diamond * headFade) * 1.55;
     vec3 col = (outerCol + coreCol) * alpha * alignFade;
 
     if (dot(col, vec3(1.0)) < 0.002) discard;
@@ -103,8 +104,8 @@ void shade() {
     float pulse = 0.93 + 0.07 * sin(uTime * 21.0 + uSpin * 7.3);
     float halo = exp(-d * d * 4.0) * edgeKill;
     float core = exp(-d * d * 18.0) * edgeKill;
-    vec3 col = (uTint * halo * (0.62 + boost * 0.22)
-      + mix(uTint, vec3(1.0, 0.99, 0.96), 0.88) * core * (1.20 + boost * 0.30))
+    vec3 col = (uTint * halo * (0.62 + boost * 0.22) * 1.25
+      + mix(uTint, vec3(1.0, 0.99, 0.96), 0.88) * core * (1.20 + boost * 0.30) * 1.60)
       * alpha * pulse;
     if (dot(col, vec3(1.0)) < 0.002) discard;
     result = vec4(col, 1.0);
@@ -120,7 +121,7 @@ void shade() {
     float core = exp(-x * x * 12.0) * edgeKill;
     float glow = exp(-x * x * 3.0) * edgeKill;
     float along = smoothstep(0.0, 0.20, u) * (1.0 - smoothstep(0.78, 1.0, u)) * (0.30 + 0.70 * u);
-    vec3 col = (uTint * glow * 0.85 + vec3(1.0, 0.98, 0.90) * core * 1.40) * along * alpha;
+    vec3 col = (uTint * glow * 0.85 + vec3(1.0, 0.98, 0.90) * core * 1.40 * 1.65) * along * alpha;
     if (dot(col, vec3(1.0)) < 0.002) discard;
     result = vec4(col, 1.0);
     return;
@@ -133,7 +134,7 @@ void shade() {
     if (d >= 1.0) discard;
     float intensity=uObjY.x;
     float edge=1.-smoothstep(.58,1.,d);
-    float core=exp(-d*d*38.)*2.4;
+    float core=exp(-d*d*38.)*2.4*1.45;
     float halo=exp(-d*d*7.5)*.69;
     float flare=exp(-abs(vUv.y)*56.)*exp(-abs(vUv.x)*7.)*.14;
     vec3 warm=uTint*halo+vec3(1.,.97,.91)*(core+flare);
@@ -159,7 +160,7 @@ void shade() {
     float holes=smoothstep(.30,.57,n2+(.90-d)*.29);
     float hot=exp(-d*d*12.)*smoothstep(.38,.75,n1+(.90-d)*.22)*pow(1.-age,2.0);
     vec3 outer=uTint*irregular*filament*holes*(.46+uObjY.z*.24);
-    vec3 inner=mix(uTint,vec3(1.,.97,.91),.72)*hot*irregular*1.55;
+    vec3 inner=mix(uTint,vec3(1.,.97,.91),.72)*hot*irregular*1.55*1.45;
     vec3 col=(outer+inner)*uObjY.x;
     if (dot(col,vec3(1.)) < .002) discard;
     result=vec4(col,0.);
@@ -183,7 +184,7 @@ void shade() {
     float endBlend=.80+.20*sin(clamp(u,0.,1.)*3.14159);
     vec3 chromo=mix(vec3(.72,.17,.04),vec3(.98,.56,.25),clamp(knot,.0,1.));
     vec3 core=mix(vec3(.95,.36,.10),vec3(1.,.88,.62),clamp(knot*.80,.0,1.));
-    vec3 col=(sheath*.20*chromo+thread*(.80+.48*knot)*core)*f*thinning*endBlend;
+    vec3 col=(sheath*.20*chromo+thread*(.80+.48*knot)*core)*f*thinning*endBlend*1.45;
     result=vec4(col,0.);
     return;
   }
@@ -200,6 +201,23 @@ void shade() {
     float density=exp(-d*d*4.6)*(1.-smoothstep(.46,.98,d))*(.35+.65*grain);
     float scattering=.52+.48*clamp(.5+.5*along,0.,1.);
     result=vec4(uTint*density*scattering*uObjY.x*.28,0.);
+    return;
+  }
+
+  if (kind == 8) {
+    // 3D HDR Navigation Strobe & Cross-Starburst Flare (additive)
+    float d = length(vUv);
+    if (d >= 1.0) discard;
+    float intensity = uObjY.x;
+    float edge = 1.0 - smoothstep(0.55, 1.0, d);
+    float core = exp(-d * d * 42.0) * 2.4;
+    float halo = exp(-d * d * 6.5);
+    float flareH = exp(-abs(vUv.y) * 48.0) * exp(-abs(vUv.x) * 5.5) * 0.45;
+    float flareV = exp(-abs(vUv.x) * 48.0) * exp(-abs(vUv.y) * 5.5) * 0.25;
+    vec3 col = (uTint * halo + mix(uTint, vec3(1.0, 0.98, 0.94), 0.78) * (core + flareH + flareV))
+             * intensity * edge;
+    if (dot(col, vec3(1.0)) < 0.002) discard;
+    result = vec4(col, 0.0);
     return;
   }
 
@@ -250,7 +268,7 @@ void shade() {
       vec3(1.0, 0.80, 0.34),
       smoothstep(0.35, 0.85, fire)
     );
-    col = mix(col, fireCol * 1.25, clamp(fire * 1.35, 0.0, 0.92));
+    col = mix(col, fireCol * 1.65, clamp(fire * 1.35, 0.0, 0.92));
   }
 
   result = vec4(col, a);

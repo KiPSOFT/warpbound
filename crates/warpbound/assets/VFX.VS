@@ -2,6 +2,7 @@
 layout(set=0,binding=0,std140) uniform Scene {
   mat4 uProj;
   vec4 rightTime, upSpin, forwardType, centerRadius, light, tint, objX, objY, objZ;
+  vec4 envGas, envCore, envSun;
 };
 #define uCamRight rightTime.xyz
 #define uCamUp upSpin.xyz

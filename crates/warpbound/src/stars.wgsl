@@ -12,6 +12,7 @@ struct Vertex {
 
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {
     let d = dot(v.local, v.local);
-    let light = (exp(-12.0*d) + 0.12*exp(-4.0*d)) * v.light;
+    let boost = 1.0 + 2.4 * smoothstep(0.68, 1.0, v.light);
+    let light = (exp(-12.0*d) + 0.12*exp(-4.0*d)) * v.light * boost;
     return vec4f(mix(vec3f(0.46,0.72,1.0), vec3f(1.0,0.91,0.77), v.light) * light, 1.0);
 }

@@ -2,6 +2,7 @@
 layout(set=0,binding=0,std140) uniform Scene {
   mat4 uProj;
   vec4 rightTime, upSpin, forwardType, centerRadius, light, tint, objX, objY, objZ;
+  vec4 envGas, envCore, envSun;
 };
 #define uCamPos vec3(0.0)
 #define uCamRight rightTime.xyz
@@ -59,11 +60,66 @@ layout(set=0,binding=2) uniform sampler texSampler;
       return v;
     }
 
+    float terranCloud(vec3 pt) {
+      vec3 cloudP = pt * 7.4 + vec3(uTime * 0.012, 0.0, uTime * 0.004);
+      vec3 wind = vec3(noise(cloudP * 1.4), noise(cloudP * 1.7 + 3.0), noise(cloudP * 1.9 - 3.0)) - 0.5;
+      float veil = fbm(cloudP + wind * 0.66);
+      float cloudDetail = fbm(cloudP * 3.8 + wind * 0.7);
+      return smoothstep(0.47, 0.72, veil * 0.73 + cloudDetail * 0.27);
+    }
+
+    vec3 worldToObjDir(vec3 w, mat3 invAxes, float cs, float sn) {
+      vec3 r = invAxes * w;
+      return vec3(r.x * cs - r.z * sn, r.y, r.x * sn + r.z * cs);
+    }
+
     void shade() {
       vec3 p = normalize(vObjPos);
       vec3 n = normalize(vWorldNorm);
       vec3 l = normalize(uSunDir);
       vec3 v = normalize(vViewDir);
+
+      if (uPlanetType == 24) {
+        // Volumetric Rayleigh/Mie outer atmospheric limb shell (backface-only)
+        vec3 ray = normalize(uObjPos + vWorldNorm * uRadius);
+        if (dot(ray, n) <= 0.0 || dot(ray, uObjPos) <= 0.0) discard;
+        vec3 offset = ray * dot(ray, uObjPos) - uObjPos;
+        float offLen = length(offset);
+        float h = max(0.0, offLen * 1.052 / uRadius - 1.0);
+        vec3 radial = offLen > 0.0001 ? (offset / offLen) : n;
+        float sunDot = dot(radial, l);
+        float dayScatter = smoothstep(-0.32, 0.55, sunDot);
+        float twilight = smoothstep(-0.30, 0.02, sunDot) * (1.0 - smoothstep(0.02, 0.36, sunDot));
+        float mie = pow(max(0.0, dot(ray, l)), 6.0) * smoothstep(-0.45, 0.25, sunDot);
+        float density = exp(-h * 58.0) * (1.0 - smoothstep(0.036, 0.052, h));
+        vec3 scatterCol = mix(uRingColor, vec3(1.0, 0.46, 0.18), twilight * 0.62) * (0.10 + 1.18 * dayScatter)
+                        + mix(uRingColor, envSun.rgb, 0.55) * mie * 1.45;
+        result = vec4(scatterCol * density * objX.x * 1.35, 0.0);
+        return;
+      }
+
+      if (uPlanetType == 25) {
+        // Frosted crystalline ring-ice & dark silicate boulder material
+        float coarse = fbm(vObjPos * 7.5);
+        float facets = fbm(vObjPos * 34.0);
+        float crystal = noise(vObjPos * 115.0);
+        float iceMask = smoothstep(0.36, 0.72, coarse + 0.22 * facets);
+        vec3 silicate = mix(vec3(0.16, 0.15, 0.14), vec3(0.38, 0.36, 0.34), facets);
+        vec3 ice = mix(uRingColor * 0.85, vec3(0.86, 0.96, 1.0), 0.52) * (0.85 + 0.28 * crystal);
+        vec3 bAlbedo = mix(silicate, ice, iceMask);
+        float day = max(dot(n, l), 0.0);
+        vec3 hVec = normalize(l + v);
+        float glint = pow(max(0.0, dot(n, hVec)), mix(24.0, 96.0, iceMask)) * (0.35 + 1.25 * crystal) * iceMask * day;
+        float sss = pow(clamp(dot(-v, l) * 0.5 + 0.5, 0.0, 1.0), 2.5) * iceMask * 0.28;
+        float rim = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 2.6);
+        vec3 nebAmb = (envGas.rgb * 0.14 + envCore.rgb * 0.08) * envGas.w;
+        vec3 lit = bAlbedo * (vec3(0.16, 0.19, 0.23) + nebAmb + day * 1.18)
+                 + mix(uRingColor, vec3(0.85, 0.96, 1.0), 0.55) * sss
+                 + mix(vec3(0.95, 0.98, 1.0), envSun.rgb, 0.45) * glint
+                 + mix(uRingColor, envGas.rgb * 0.6 + vec3(0.35), 0.5) * rim * (0.14 + 0.42 * day);
+        result = vec4(lit, 1.0);
+        return;
+      }
 
       if (uPlanetType == 21) {
         // Evaluate only the far side of the transparent shell. Impact is
@@ -90,7 +146,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float plume=pow(max(0.,dot(radial,axis)),12.);
         float local=outburst*plume*(.36+.64*threads);
         fire+=local*.56*exp(-h/(.10+.31*outburst))*(1.-smoothstep(.53,.98,h));
-        vec3 corona=uStarColor*vec3(1.0,.88,.76)*fire;
+        vec3 corona=uStarColor*vec3(1.0,.88,.76)*fire * 1.65;
         result=vec4(corona,0.);
         return;
       }
@@ -106,7 +162,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
         mineral *= (.78+.40*pebbles+.18*grains)*(1.0-.43*fissure);
         float day = max(dot(n,l),0.0);
         float rim = pow(1.0-clamp(dot(n,v),0.0,1.0),2.4);
-        result=vec4(mineral*(.23+1.23*day)+vec3(.053,.061,.075)*rim*(.20+.80*day),1.0);
+        vec3 nebAmb = (envGas.rgb * 0.08 + envCore.rgb * 0.04) * envGas.w;
+        result=vec4(mineral*(vec3(.23)+1.23*day+nebAmb)+vec3(.053,.061,.075)*rim*(.20+.80*day),1.0);
         return;
       }
 
@@ -153,7 +210,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
             warm+=vec3(.10,.06,.022)*cell;
             surface=mix(surface,warm,.81*objX.y);
         }
-        result = vec4(surface * (1.0 - 0.25*limb) + hot * pow(limb,5.0)*0.52,1.0);
+        result = vec4((surface * (1.0 - 0.25*limb) + hot * pow(limb,5.0)*0.52) * 1.55,1.0);
         return;
       }
 
@@ -167,6 +224,11 @@ layout(set=0,binding=2) uniform sampler texSampler;
                  + bitangent * (base - noise(p * 24.0 + bitangent * 0.18));
       float cs = cos(uSpin), sn = sin(uSpin);
       vec3 bumpN = normalize(n + vec3(cs*slope.x + sn*slope.z, slope.y, cs*slope.z - sn*slope.x));
+      mat3 invAxes = transpose(mat3(cross(uObjUp, uObjFwd), uObjUp, uObjFwd));
+      vec3 objSunTan = worldToObjDir(l - n * dot(n, l), invAxes, cs, sn);
+      vec3 objViewTan = worldToObjDir(v - n * dot(n, v), invAxes, cs, sn);
+      vec3 p_cloud = normalize(p + objViewTan * 0.008);
+      vec3 p_shadow = normalize(p + objSunTan * 0.018);
 
       vec3 albedo = vec3(0.5);
       vec3 atmoColor = vec3(0.35, 0.72, 1.0);
@@ -174,6 +236,10 @@ layout(set=0,binding=2) uniform sampler texSampler;
       float specStrength = 0.08;
       float atmoStrength = 0.78;
       vec3 useN = n;
+      float clouds = 0.0;
+      float cloudShadow = 0.0;
+      float cloudOpacity = 0.0;
+      vec3 cloudCol = vec3(0.92, 0.96, 0.99);
 
       if (uPlanetType == 0) {
         // 0. Lava World: obsidian basalt plates cracked by incandescent magma rivers
@@ -237,13 +303,11 @@ layout(set=0,binding=2) uniform sampler texSampler;
         useN=normalize(mix(n,bumpN,isLand*.74));
         float polar=smoothstep(.75,.88,abs(p.y)+(h-.5)*.18);
         albedo=mix(albedo,vec3(.86,.90,.94),polar);
-        vec3 cloudP=p*7.4+vec3(uTime*.012,0.,uTime*.004);
-        vec3 wind=vec3(noise(cloudP*1.4),noise(cloudP*1.7+3.),noise(cloudP*1.9-3.))-.5;
-        float veil=fbm(cloudP+wind*.66);
-        float cloudDetail=fbm(cloudP*3.8+wind*.7);
-        float clouds=smoothstep(.47,.72,veil*.73+cloudDetail*.27);
-        albedo=mix(albedo,vec3(.83,.87,.90),clouds*.86);
-        specStrength=mix(.32,.045,isLand)*(1.-clouds*.86);
+        clouds = terranCloud(p_cloud);
+        cloudShadow = terranCloud(p_shadow);
+        cloudOpacity = 0.86;
+        cloudCol = vec3(0.86, 0.90, 0.93);
+        specStrength = mix(.32, .045, isLand);
         atmoColor=vec3(.23,.51,.80);
         atmoStrength=.70;
       } else if (uPlanetType == 6) {
@@ -252,9 +316,11 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float isle = smoothstep(0.66, 0.71, h);
         vec3 sea = mix(vec3(0.02, 0.15, 0.38), vec3(0.08, 0.58, 0.74), smoothstep(0.35, 0.66, h));
         albedo = mix(sea, vec3(0.28, 0.64, 0.38), isle);
-        float clouds = smoothstep(0.54, 0.76, fbm(p * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
-        albedo = mix(albedo, vec3(0.95, 0.99, 1.0), clouds * 0.72);
-        specStrength = (1.0 - isle) * 0.65 * (1.0 - clouds * 0.7);
+        clouds = smoothstep(0.54, 0.76, fbm(p_cloud * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
+        cloudShadow = smoothstep(0.54, 0.76, fbm(p_shadow * 5.2 + vec3(uTime * 0.016, 0.0, 0.0)));
+        cloudOpacity = 0.76;
+        cloudCol = vec3(0.95, 0.99, 1.0);
+        specStrength = (1.0 - isle) * 0.65;
         atmoColor = vec3(0.24, 0.84, 1.0);
       } else if (uPlanetType == 7) {
         // 7. Desert Dune: golden ochre sand seas & wind-carved mesas
@@ -272,8 +338,10 @@ layout(set=0,binding=2) uniform sampler texSampler;
         vec3 sea = vec3(0.04, 0.28, 0.36);
         vec3 canopy = mix(vec3(0.06, 0.34, 0.16), vec3(0.22, 0.62, 0.28), fbm(p * 9.0));
         albedo = mix(sea, canopy, isLand);
-        float clouds = smoothstep(0.50, 0.72, fbm(p * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
-        albedo = mix(albedo, vec3(0.92, 0.98, 0.96), clouds * 0.62);
+        clouds = smoothstep(0.50, 0.72, fbm(p_cloud * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
+        cloudShadow = smoothstep(0.50, 0.72, fbm(p_shadow * 5.0 + vec3(uTime * 0.014, 0.0, 0.0)));
+        cloudOpacity = 0.66;
+        cloudCol = vec3(0.92, 0.98, 0.96);
         useN = normalize(mix(n, bumpN, isLand * 0.7));
         specStrength = mix(0.45, 0.05, isLand);
         atmoColor = vec3(0.32, 0.90, 0.72);
@@ -282,6 +350,10 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float h = fbm(p * 3.6);
         float isLand = smoothstep(0.44, 0.48, h);
         albedo = mix(vec3(0.08, 0.38, 0.52), mix(vec3(0.68, 0.52, 0.24), vec3(0.46, 0.52, 0.22), fbm(p * 8.0)), isLand);
+        clouds = smoothstep(0.55, 0.78, fbm(p_cloud * 5.4 + vec3(uTime * 0.013, 0.0, 0.0)));
+        cloudShadow = smoothstep(0.55, 0.78, fbm(p_shadow * 5.4 + vec3(uTime * 0.013, 0.0, 0.0)));
+        cloudOpacity = 0.52;
+        cloudCol = vec3(0.95, 0.96, 0.94);
         useN = normalize(mix(n, bumpN, isLand * 0.8));
         atmoColor = vec3(0.52, 0.82, 0.94);
         specStrength = mix(0.42, 0.07, isLand);
@@ -388,6 +460,17 @@ layout(set=0,binding=2) uniform sampler texSampler;
         albedo *= 0.90 + 0.82 * relief + 0.24 * (grain - 0.48);
       }
 
+      if (cloudOpacity > 0.0) {
+        float shadowMask = 1.0 - 0.56 * cloudShadow * (1.0 - clouds * 0.85);
+        albedo *= shadowMask;
+        specStrength *= shadowMask * (1.0 - clouds * cloudOpacity);
+        float cloudBump = clamp(0.88 + 0.16 * (clouds - cloudShadow), 0.72, 1.08);
+        float cloudTerm = exp(-pow((dot(n, l) - 0.04) * 4.5, 2.0));
+        vec3 sunsetCloud = mix(cloudCol, vec3(1.0, 0.64, 0.48), cloudTerm * 0.58) * cloudBump;
+        albedo = mix(albedo, sunsetCloud, clouds * cloudOpacity);
+        useN = normalize(mix(useN, n, clouds * cloudOpacity * 0.75));
+      }
+
       float ndl = dot(useN, l);
       float day = smoothstep(-0.14, 0.2, dot(n,l));
       float diffuse = sqrt(max(0.0, ndl)) * day;
@@ -396,11 +479,17 @@ layout(set=0,binding=2) uniform sampler texSampler;
       float gloss = smoothstep(0.16, 0.52, specStrength);
       float spec = pow(max(0.0, dot(useN, halfVec)), mix(28.0, 128.0, gloss))
                  * specStrength * day * (0.65 + edge);
-      vec3 lit = albedo * (vec3(0.085,0.105,0.15) + diffuse * 0.98)
-               + vec3(1.0, 0.96, 0.88) * spec + emissive;
+      vec3 nebAmb = (envGas.rgb * 0.08 + envCore.rgb * 0.04) * envGas.w;
+      vec3 lit = albedo * (vec3(0.085,0.105,0.15) + nebAmb + diffuse * 0.98)
+               + mix(vec3(1.0, 0.96, 0.88), envSun.rgb, 0.40) * spec + emissive * 1.45;
       float scatter = smoothstep(-0.38, 0.52, dot(n,l));
-      float haze = atmoStrength * (0.07 + scatter) * pow(edge, 2.4);
-      vec3 finalColor = lit + haze * (0.68 * atmoColor + 0.45 * pow(edge, 7.0));
+      float terminator = exp(-pow(dot(n,l) * 4.2, 2.0)) * atmoStrength * 0.26;
+      vec3 twilight = mix(atmoColor, vec3(1.0, 0.48, 0.24), 0.65) * terminator;
+      float rayleigh = atmoStrength * (0.08 + 0.96 * scatter) * pow(edge, 2.2);
+      float mieBacklit = atmoStrength * pow(max(0.0, dot(-v, l)), 5.0) * pow(edge, 3.2) * smoothstep(-0.42, 0.25, dot(n, l));
+      vec3 rayleighCol = mix(atmoColor, vec3(1.0, 0.54, 0.26), terminator * 0.85);
+      vec3 mieCol = mix(atmoColor, envSun.rgb, 0.55) * 1.35;
+      vec3 finalColor = lit + twilight + rayleigh * (0.74 * rayleighCol + 0.48 * pow(edge, 5.5)) + mieBacklit * mieCol;
 
       // Only on atmospheric planets. A tilted magnetic axis rotates with the
       // planet and confines the emission to two narrow high-latitude ovals.
@@ -413,7 +502,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
           float curtain = exp(-abs(band)*60.0) + 0.26*exp(-abs(band-0.042)*101.0);
           float rays = 0.48 + 0.65*noise(q*96.0+vec3(0.0,uTime*0.6,0.0));
           vec3 hue = mix(vec3(0.10,1.0,0.68),vec3(0.48,0.24,1.0),smoothstep(0.0,0.047,band));
-          finalColor += hue * curtain * rays * (1.0 - 0.67*day);
+          finalColor += hue * curtain * rays * (1.0 - 0.67*day) * 1.45;
         }
       } else if (objX.x == 4.0) {
         // Brief luminous ablation tracks confined to the atmospheric disc.
@@ -432,7 +521,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
           float streak = exp(-abs(y)*340.-max(0.,x)*24.+min(0.,x)*270.);
           float variation=.58+.42*hash(shift+4.0);
           finalColor += mix(vec3(.79,.65,.47),vec3(.87,.83,.72),variation)
-              *flash*streak*smoothstep(.85,.97,dot(start,p));
+              *flash*streak*smoothstep(.85,.97,dot(start,p)) * 1.45;
         }
       }
       result = vec4(finalColor, 1.0);
