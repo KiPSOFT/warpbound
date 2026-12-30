@@ -137,13 +137,12 @@ mod web_renderer_limit_tests {
 
 const STRIDE: u64 = 20;
 
-fn scene_render_size(surface_w: u32, surface_h: u32, scale_factor: f64) -> (u32, u32) {
-    let sw = surface_w.max(1);
-    let sh = surface_h.max(1);
-    let dpr_scale = if scale_factor > 1.25 { 1.25 / scale_factor } else { 1.0 };
+fn capped_render_size(phys_w: u32, phys_h: u32, scale_factor: f64, max_dpr: f64, max_pixels: f64) -> (u32, u32) {
+    let sw = phys_w.max(1);
+    let sh = phys_h.max(1);
+    let dpr_scale = if scale_factor > max_dpr { max_dpr / scale_factor } else { 1.0 };
     let w1 = (sw as f64 * dpr_scale).round().max(1.0);
     let h1 = (sh as f64 * dpr_scale).round().max(1.0);
-    let max_pixels = 2_073_600.0; // 1920x1080 3D pixel budget
     let budget_scale = if w1 * h1 > max_pixels {
         (max_pixels / (w1 * h1)).sqrt()
     } else {
@@ -152,6 +151,26 @@ fn scene_render_size(surface_w: u32, surface_h: u32, scale_factor: f64) -> (u32,
     let rw = ((w1 * budget_scale).round() as u32).clamp(1, sw);
     let rh = ((h1 * budget_scale).round() as u32).clamp(1, sh);
     (rw, rh)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn surface_render_size(phys_w: u32, phys_h: u32, scale_factor: f64) -> (u32, u32) {
+    capped_render_size(phys_w, phys_h, scale_factor, 1.25, 1_843_200.0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn surface_render_size(phys_w: u32, phys_h: u32, _scale_factor: f64) -> (u32, u32) {
+    (phys_w.max(1), phys_h.max(1))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scene_render_size(phys_w: u32, phys_h: u32, scale_factor: f64) -> (u32, u32) {
+    capped_render_size(phys_w, phys_h, scale_factor, 1.10, 1_382_400.0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scene_render_size(phys_w: u32, phys_h: u32, scale_factor: f64) -> (u32, u32) {
+    capped_render_size(phys_w, phys_h, scale_factor, 1.25, 2_073_600.0)
 }
 impl Renderer {
     async fn new(window: Arc<Window>, count: usize) -> Self {
@@ -208,9 +227,13 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         web_startup_stage("graphics-configure");
         let size = window.inner_size();
+        let scale = window.scale_factor();
+        let (surf_w, surf_h) = surface_render_size(size.width, size.height, scale);
         let mut config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .get_default_config(&adapter, surf_w, surf_h)
             .expect("No supported graphics surface configuration");
+        config.width = surf_w;
+        config.height = surf_h;
         let target = if info.backend == wgpu::Backend::Gl {
             config.format
         } else {
@@ -224,15 +247,16 @@ impl Renderer {
         #[cfg(target_arch = "wasm32")]
         web_startup_stage("graphics-pipelines");
         let shader = device.create_shader_module(wgpu::include_wgsl!("stars.wgsl"));
-        let (scene_w, scene_h) =
-            scene_render_size(config.width, config.height, window.scale_factor());
+        let (raw_sw, raw_sh) = scene_render_size(size.width, size.height, scale);
+        let scene_w = raw_sw.min(surf_w);
+        let scene_h = raw_sh.min(surf_h);
         let mut scene_config = config.clone();
         scene_config.width = scene_w;
         scene_config.height = scene_h;
         let post = post::PostProcess::new(&device, &adapter, scene_w, scene_h, target);
         let hdr_format = post.hdr_format();
         window.set_cursor(winit::window::CursorIcon::Crosshair);
-        let make_pipeline = |label, shader: &wgpu::ShaderModule, blend, format| {
+        let make_pipeline = |label, shader: &wgpu::ShaderModule, blend, format, depth_stencil| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: None,
@@ -260,19 +284,32 @@ impl Renderer {
                     topology: wgpu::PrimitiveTopology::TriangleStrip,
                     ..Default::default()
                 },
-                depth_stencil: None,
+                depth_stencil,
                 multisample: Default::default(),
                 multiview: None,
                 cache: None,
             })
         };
-        let pipeline = make_pipeline("Stars", &shader, None, hdr_format);
+        let pipeline = make_pipeline(
+            "Stars",
+            &shader,
+            None,
+            hdr_format,
+            Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+        );
         let reticle = device.create_shader_module(wgpu::include_wgsl!("reticle.wgsl"));
         let hud = make_pipeline(
             "Cockpit reticle",
             &reticle,
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             target,
+            None,
         );
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Star instances"),
@@ -304,14 +341,14 @@ impl Renderer {
     fn resize(&mut self) {
         let size = self.window.inner_size();
         if size.width > 0 && size.height > 0 {
-            self.config.width = size.width;
-            self.config.height = size.height;
+            let scale = self.window.scale_factor();
+            let (surf_w, surf_h) = surface_render_size(size.width, size.height, scale);
+            self.config.width = surf_w;
+            self.config.height = surf_h;
             self.surface.configure(&self.device, &self.config);
-            let (scene_w, scene_h) = scene_render_size(
-                self.config.width,
-                self.config.height,
-                self.window.scale_factor(),
-            );
+            let (raw_sw, raw_sh) = scene_render_size(size.width, size.height, scale);
+            let scene_w = raw_sw.min(surf_w);
+            let scene_h = raw_sh.min(surf_h);
             self.world.resize_scene(&self.device, scene_w, scene_h);
             self.post.resize(&self.device, scene_w, scene_h);
             self.window.request_redraw();
@@ -319,6 +356,27 @@ impl Renderer {
     }
 
     fn draw(&mut self, sim: &mut Simulation, hover: (f64, f64)) -> Result<(), wgpu::SurfaceError> {
+        let phys = self.window.inner_size();
+        if phys.width == 0 || phys.height == 0 {
+            return Ok(());
+        }
+        let native_scale = self.window.scale_factor();
+        let logical_w = (phys.width.max(1) as f64 / native_scale).max(1.0);
+        let logical_h = (phys.height.max(1) as f64 / native_scale).max(1.0);
+        let (surf_w, surf_h) = surface_render_size(phys.width, phys.height, native_scale);
+        if (surf_w, surf_h) != (self.config.width, self.config.height) {
+            self.config.width = surf_w;
+            self.config.height = surf_h;
+            self.surface.configure(&self.device, &self.config);
+        }
+        let (raw_sw, raw_sh) = scene_render_size(phys.width, phys.height, native_scale);
+        let (scene_w, scene_h) = (
+            raw_sw.min(self.config.width),
+            raw_sh.min(self.config.height),
+        );
+        self.world.resize_scene(&self.device, scene_w, scene_h);
+        self.post.resize(&self.device, scene_w, scene_h);
+
         let frame = self.surface.get_current_texture()?;
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.target),
@@ -347,12 +405,6 @@ impl Renderer {
         };
         let w = self.config.width as f64;
         let h = self.config.height as f64;
-        let scale = self.window.scale_factor();
-        let (scene_w, scene_h) = scene_render_size(self.config.width, self.config.height, scale);
-        self.world.resize_scene(&self.device, scene_w, scene_h);
-        self.post.resize(&self.device, scene_w, scene_h);
-        let logical_w = w / scale;
-        let logical_h = h / scale;
         self.data.clear();
         for star in &sim.stars {
             let z = star.dir.dot(basis.forward);
@@ -368,18 +420,32 @@ impl Renderer {
             }
         }
         let stars = (self.data.len() as u64 / STRIDE) as u32;
+        let render_scale = self.config.width as f64 / logical_w;
         for value in [
-            2. * scale / w,
-            -2. * scale / h,
-            hover.0 * 68.,
-            -hover.1 * 68.,
-            scale,
+            2.0 / logical_w,
+            -2.0 / logical_h,
+            hover.0 * 68.0,
+            -hover.1 * 68.0,
+            render_scale,
         ] {
             self.data.extend_from_slice(&(value as f32).to_ne_bytes());
         }
         self.queue.write_buffer(&self.vertices, 0, &self.data);
+        if self.world.deck_walk.is_some()
+            || sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit
         {
+            self.world.draw_with_stars(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                self.post.hdr_view(),
+                sim,
+                aspect,
+                Some((&self.pipeline, &self.vertices, stars)),
+            );
+        } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Warp stars"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: self.post.hdr_view(),
                     resolve_target: None,
@@ -388,39 +454,36 @@ impl Renderer {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: self.world.depth_view(),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..4, 0..stars);
         }
-        if self.world.deck_walk.is_some() || sim.pilot.flight_status() != yorunge_core::flight::FlightStatus::WarpTransit {
-            self.world
-                .draw(&self.device, &self.queue, &mut encoder, self.post.hdr_view(), sim, aspect);
-        }
-        self.post.resolve(&mut encoder, &view);
-        if self.world.deck_walk.is_none() && !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.) {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.set_pipeline(&self.hud);
-            pass.draw(0..4, stars..stars + 1);
-        }
+        let show_reticle = self.world.deck_walk.is_none()
+            && !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.);
+        self.post.resolve_with_overlay(&mut encoder, &view, |pass| {
+            if show_reticle {
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.set_pipeline(&self.hud);
+                pass.draw(0..4, stars..stars + 1);
+            }
+        });
         self.cockpit.frame(
             &self.window,
             &self.device,
             &self.queue,
             &mut encoder,
             &view,
+            [self.config.width, self.config.height],
             sim,
             &mut self.world.orbit,
             hover,
@@ -453,6 +516,7 @@ struct App {
     steer_touch: Option<u64>,
     touches: HashMap<u64, (f64, f64)>,
     last: Instant,
+    last_input: Instant,
     #[cfg(not(target_arch = "wasm32"))]
     next_frame: Instant,
     acc: f64,
@@ -499,6 +563,7 @@ impl ApplicationHandler for App {
                 self.sim.stars.len(),
             )));
             self.last = Instant::now();
+            self.last_input = self.last;
             #[cfg(not(target_arch = "wasm32"))]
             {
                 self.next_frame = self.last;
@@ -540,6 +605,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorLeft { .. } => self.mouse.leave(),
             WindowEvent::CursorMoved { position, .. } if r.window.has_focus() => {
+                self.last_input = Instant::now();
                 if blocked {
                     if let Some(walk) = r.cockpit.walk_mut() { walk.button(false); }
                     self.mouse.suspend_hover();
@@ -557,6 +623,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput { state, .. } => {
+                self.last_input = Instant::now();
                 if state.is_pressed() {
                     self.audio.start();
                 }
@@ -572,6 +639,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Touch(touch) => {
+                self.last_input = Instant::now();
                 use winit::event::TouchPhase::*;
                 r.cockpit.enable_touch();
                 self.mouse.set_touch(true);
@@ -656,6 +724,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if !blocked => {
+                self.last_input = Instant::now();
                 if let Some(o) = &mut r.world.orbit {
                     use winit::event::MouseScrollDelta::*;
                     o.zoom(match delta {
@@ -680,14 +749,16 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(true) => {
+                self.last_input = Instant::now();
                 if (Instant::now() - self.last).as_secs_f64() > 2.5
                     || std::mem::take(&mut self.backgrounded)
                 {
                     r.cockpit.on_resume();
                 }
             }
-            WindowEvent::Resized(_) => r.resize(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => r.resize(),
             WindowEvent::KeyboardInput { event, .. } => {
+                self.last_input = Instant::now();
                 if event.state.is_pressed() && !event.repeat {
                     self.audio.start();
                 }
@@ -768,12 +839,20 @@ impl ApplicationHandler for App {
                 if size.width == 0 || size.height == 0 {
                     return;
                 }
-                let target_dt = if r.cockpit.menu() && !r.cockpit.entry_active() {
-                    1.0 / 31.0 // ~30 FPS while browsing modal menus / Star Map / Handbook
+                let now = Instant::now();
+                let target_dt = if !r.window.has_focus() {
+                    1.0 / 16.0 // ~15 FPS when browser window is unfocused
+                } else if r.cockpit.menu() && !r.cockpit.entry_active() {
+                    1.0 / 32.0 // ~30 FPS while browsing modal menus / Star Map / Handbook
+                } else if self.sim.pilot.docked_station_id.is_some()
+                    && !r.cockpit.entry_active()
+                    && r.cockpit.walk().is_none()
+                    && (now - self.last_input).as_secs_f64() > 0.6
+                {
+                    1.0 / 32.0 // ~30 FPS while sitting idle in the hangar
                 } else {
                     1.0 / 63.0 // ~60 FPS cap on 120Hz+ ProMotion displays without dropping 60Hz VSync ticks
                 };
-                let now = Instant::now();
                 let elapsed = (now - self.last).as_secs_f64();
                 if !self.smoke_test && elapsed < target_dt {
                     #[cfg(target_arch = "wasm32")]
@@ -969,6 +1048,7 @@ fn main() {
         steer_touch: None,
         touches: HashMap::new(),
         last: Instant::now(),
+        last_input: Instant::now(),
         #[cfg(not(target_arch = "wasm32"))]
         next_frame: Instant::now(),
         acc: 0.,
@@ -995,6 +1075,7 @@ fn main() {
             .unwrap();
         app.renderer = Some(Renderer::new(Arc::new(window), app.sim.stars.len()).await);
         app.last = Instant::now();
+        app.last_input = app.last;
         let interval_cb = Closure::<dyn FnMut()>::new(move || {
             let _ = proxy.send_event(());
         });

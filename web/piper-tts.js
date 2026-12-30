@@ -388,10 +388,49 @@ async function speakClarviaTr(text, role, seq) {
   return true;
 }
 
+const ttsBootTime = performance.now();
+const WARMUP_MIN_AGE_MS = 18000;
+let warmupTimer = null;
+let warmupTask = null;
+
+function scheduleIdleWarmup(fn) {
+  warmupTask = fn;
+  if (warmupTimer !== null) return;
+  const runWhenVisibleIdle = () => {
+    warmupTimer = null;
+    if (document.visibilityState !== "visible") {
+      const onVisible = () => {
+        if (document.visibilityState === "visible") {
+          document.removeEventListener("visibilitychange", onVisible);
+          if (warmupTask) scheduleIdleWarmup(warmupTask);
+        }
+      };
+      document.addEventListener("visibilitychange", onVisible);
+      return;
+    }
+    const task = warmupTask;
+    warmupTask = null;
+    if (!task) return;
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => {
+        if (document.visibilityState === "visible") task();
+      }, { timeout: 5000 });
+    } else {
+      setTimeout(() => {
+        if (document.visibilityState === "visible") task();
+      }, 250);
+    }
+  };
+  const remaining = Math.max(0, WARMUP_MIN_AGE_MS - (performance.now() - ttsBootTime));
+  warmupTimer = setTimeout(runWhenVisibleIdle, remaining);
+}
+
 window.warpboundTts = {
   preload(en) {
-    if (en) englishVoice.preload();
-    else ensureClarviaTr();
+    scheduleIdleWarmup(() => {
+      if (en) englishVoice.preload();
+      else ensureClarviaTr();
+    });
   },
   stop() {
     stopCurrent();
@@ -404,7 +443,7 @@ window.warpboundTts = {
 
     if (!isEn) {
       if (!clarviaSession) {
-        ensureClarviaTr();
+        scheduleIdleWarmup(() => ensureClarviaTr());
         speakFallback(text, false, role);
         return;
       }
@@ -416,7 +455,7 @@ window.warpboundTts = {
     }
 
     if (!englishVoice.ready) {
-      englishVoice.preload();
+      scheduleIdleWarmup(() => englishVoice.preload());
       speakFallback(text, true, role);
       return;
     }
@@ -445,9 +484,9 @@ window.warpboundTts = {
 try {
   if (localStorage.getItem("warpbound_tts") !== "0") {
     const isEn = localStorage.getItem("warpbound_lang") === "en";
-    setTimeout(() => {
+    scheduleIdleWarmup(() => {
       if (isEn) englishVoice.preload();
       else ensureClarviaTr();
-    }, 900);
+    });
   }
 } catch {}

@@ -6,7 +6,7 @@ const BLOOM_SCATTER: f32 = 0.66;
 const BLOOM_INTENSITY: f32 = 0.30;
 const EXPOSURE: f32 = 1.05;
 const VIGNETTE: f32 = 0.12;
-const MAX_BLOOM_MIPS: usize = 4;
+const MAX_BLOOM_MIPS: usize = 2;
 
 struct BloomMip {
     _texture: wgpu::Texture,
@@ -256,7 +256,17 @@ impl PostProcess {
         &self.hdr_view
     }
 
+    #[allow(dead_code)]
     pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, dst_view: &wgpu::TextureView) {
+        self.resolve_with_overlay(encoder, dst_view, |_| {});
+    }
+
+    pub fn resolve_with_overlay<F: FnOnce(&mut wgpu::RenderPass<'_>)>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        dst_view: &wgpu::TextureView,
+        overlay: F,
+    ) {
         // 1. Prefilter: hdr_view -> mips[0]
         Self::run_fullscreen(
             encoder,
@@ -296,16 +306,24 @@ impl PostProcess {
             }
         }
 
-        // 4. Tonemap: (hdr_view, mips[0]) -> dst_view
-        Self::run_fullscreen(
-            encoder,
-            "Post tonemap",
-            &self.tonemap_pipeline,
-            dst_view,
-            wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-            &self.tonemap_bg0,
-            Some(&self.tonemap_bg1),
-        );
+        // 4. Tonemap: (hdr_view, mips[0]) -> dst_view (+ optional overlay)
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Post tonemap"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: dst_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.tonemap_pipeline);
+        pass.set_bind_group(0, &self.tonemap_bg0, &[]);
+        pass.set_bind_group(1, &self.tonemap_bg1, &[]);
+        pass.draw(0..3, 0..1);
+        overlay(&mut pass);
     }
 
     fn run_fullscreen(
@@ -412,8 +430,8 @@ impl PostProcess {
         let (hdr_texture, hdr_view) = make_tex("HDR scene", w, h);
 
         let mut mip_sizes = Vec::with_capacity(MAX_BLOOM_MIPS);
-        let mut mw = (w / 2).max(1);
-        let mut mh = (h / 2).max(1);
+        let mut mw = (w / 4).max(1);
+        let mut mh = (h / 4).max(1);
         for _ in 0..MAX_BLOOM_MIPS {
             mip_sizes.push((mw, mh));
             if mw == 1 && mh == 1 {

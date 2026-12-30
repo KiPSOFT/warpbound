@@ -41,8 +41,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
       return dot(c, vec3(0.299, 0.587, 0.114));
     }
 
-    vec3 envColor(vec3 dir, float roughness) {
-      float c = cos(envCore.w), s = sin(envCore.w);
+    vec3 envColor(vec3 dir, float roughness, float c, float s) {
       vec3 d = vec3(c * dir.x + s * dir.y, c * dir.y - s * dir.x, dir.z);
       float band = exp(-4.2 * d.y * d.y);
       vec3 skyCol = mix(envGas.rgb * 0.42 + vec3(0.04, 0.06, 0.11),
@@ -71,10 +70,11 @@ layout(set=0,binding=2) uniform sampler texSampler;
 
       vec2 domUV = an.y > 0.58 ? uvY : (an.x > an.z ? uvX : uvZ);
       float eps = 0.0028;
-      float h0 = luma(texture(sampler2D(hull,texSampler), domUV).rgb);
+      float h0 = luma(an.y > 0.58 ? ty : (an.x > an.z ? tx : tz));
       float hx = luma(texture(sampler2D(hull,texSampler), domUV + vec2(eps, 0.0)).rgb);
       float hy = luma(texture(sampler2D(hull,texSampler), domUV + vec2(0.0, eps)).rgb);
 
+      float envC = cos(envCore.w), envS = sin(envCore.w);
       float matCode = vColor.a;
 
       // Glowing emissive elements (shuttlebay forcefields, molten smelters, subspace dishes, docking beacons)
@@ -96,7 +96,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float fresnel = pow(1.0 - ndv, 2.8);
         vec3 halfVec = normalize(l + v);
         float specSun = pow(max(0.0, dot(n, halfVec)), 120.0) * 2.25;
-        vec3 envRefl = envColor(reflect(-v, n), 0.12);
+        vec3 envRefl = envColor(reflect(-v, n), 0.12, envC, envS);
         vec3 nebRim = mix(vec3(0.45, 0.62, 0.80), envGas.rgb * 0.65 + envCore.rgb * 0.35, envGas.w * 0.75);
         vec3 glassCol = vec3(0.03, 0.05, 0.08) + (nebRim * 0.70 + envRefl * 0.40) * fresnel + mix(vec3(0.95, 0.98, 1.0), envSun.rgb, 0.30) * specSun;
         result = vec4(glassCol, 1.0);
@@ -154,8 +154,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
       float fillLight = max(0.0, dot(bumpN, normalize(vec3(-0.4, 0.5, -0.7)))) * 0.24;
       float fresnel = pow(1.0 - max(0.0, dot(n, v)), 3.2);
       float specMask = clamp(texLuma * 1.30, 0.25, 1.15);
-      vec3 envDiff = envColor(bumpN, 0.85);
-      vec3 envSpec = envColor(reflect(-v, bumpN), roughness);
+      vec3 envDiff = envColor(bumpN, 0.85, envC, envS);
+      vec3 envSpec = envColor(reflect(-v, bumpN), roughness, envC, envS);
       float sunFacing = smoothstep(-0.2, 0.6, dot(n, l));
       vec3 solarRim = mix(vec3(0.85, 0.92, 1.0), envSun.rgb, 0.50) * fresnel * (0.06 + 0.24 * sunFacing);
       vec3 spaceRim = mix(envGas.rgb, envCore.rgb, 0.35) * envGas.w * fresnel * (0.06 + 0.14 * (1.0 - sunFacing));

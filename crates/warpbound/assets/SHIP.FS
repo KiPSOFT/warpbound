@@ -41,8 +41,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
       return dot(c, vec3(0.299, 0.587, 0.114));
     }
 
-    vec3 envColor(vec3 dir, float roughness) {
-      float c = cos(envCore.w), s = sin(envCore.w);
+    vec3 envColor(vec3 dir, float roughness, float c, float s) {
       vec3 d = vec3(c * dir.x + s * dir.y, c * dir.y - s * dir.x, dir.z);
       float band = exp(-4.2 * d.y * d.y);
       vec3 skyCol = mix(envGas.rgb * 0.42 + vec3(0.04, 0.06, 0.11),
@@ -54,7 +53,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
 
     // Blender fleet materials use codes above 1.0. Leave legacy ship, rock,
     // capsule and VFX materials alone, and reuse the mipmapped titanium sheet.
-    vec3 fleetMetal(vec3 base, vec3 n, vec3 l, vec3 v, float metalness, float roughness) {
+    vec3 fleetMetal(vec3 base, vec3 n, vec3 l, vec3 v, float metalness, float roughness, float envC, float envS) {
       vec3 h = normalize(l + v + vec3(0.0001));
       float nl = max(dot(n, l), 0.0);
       float nv = max(dot(n, v), 0.001);
@@ -74,8 +73,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
       float fill = max(dot(n, fillDir), 0.0);
       float rim = pow(1.0 - nv, 3.4);
       vec3 sunCol = mix(vec3(1.0), envSun.rgb, 0.25);
-      vec3 envDiffuse = envColor(n, 0.85);
-      vec3 envSpec = envColor(reflect(-v, n), roughness);
+      vec3 envDiffuse = envColor(n, 0.85, envC, envS);
+      vec3 envSpec = envColor(reflect(-v, n), roughness, envC, envS);
       float envSpecWeight = mix(0.18, 0.65, metalness) * (1.0 - 0.55 * roughness) + 0.28 * pow(1.0 - nv, 3.0);
       float sunFacing = smoothstep(-0.2, 0.6, dot(n, l));
       vec3 solarRim = mix(vec3(0.85, 0.92, 1.0), envSun.rgb, 0.55) * rim * (0.14 + 0.30 * sunFacing);
@@ -88,7 +87,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
            + solarRim + spaceRim;
     }
 
-    vec3 fleetSurface(float code, vec3 n, vec3 l, vec3 v, vec3 texCol, vec3 microSlope) {
+    vec3 fleetSurface(float code, vec3 n, vec3 l, vec3 v, vec3 texCol, vec3 microSlope, float envC, float envS) {
       float nv = max(dot(n, v), 0.0);
       vec3 paint = max(vColor.rgb, vec3(0.012));
       if (code >= 1.60) {
@@ -107,7 +106,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float solar = pow(max(dot(n, h), 0.0), 98.0);
         float studio = pow(max(dot(n, fillH), 0.0), 25.0);
         vec3 nebRim = mix(vec3(0.37, 0.62, 0.82), envGas.rgb * 0.65 + envCore.rgb * 0.35, envGas.w * 0.75);
-        vec3 envRefl = envColor(reflect(-v, n), 0.12);
+        vec3 envRefl = envColor(reflect(-v, n), 0.12, envC, envS);
         return max(paint * 0.52, vec3(0.045, 0.070, 0.10))
              + (nebRim * 0.48 + envRefl * 0.35) * pow(1.0 - nv, 2.8)
              + vec3(0.76, 0.87, 0.97) * studio * 0.34
@@ -120,7 +119,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
       vec3 tangentSlope = microSlope - n * dot(microSlope, n);
       vec3 b = normalize(n + tangentSlope * (code < 1.25 ? 0.38 : 0.23));
       vec3 base = paint * mix(0.86, 1.11, clamp(grain * 1.32, 0.0, 1.0));
-      return fleetMetal(base, b, l, v, metalness, roughness) * 1.12;
+      return fleetMetal(base, b, l, v, metalness, roughness, envC, envS) * 1.12;
     }
 
     void shade() {
@@ -143,10 +142,11 @@ layout(set=0,binding=2) uniform sampler texSampler;
       // Crisp subtle machined micro-relief (taut aerospace alloy, never puffy!)
       vec2 domUV = an.y > 0.58 ? uvY : (an.x > an.z ? uvX : uvZ);
       float eps = 0.0025;
-      float h0 = luma(texture(sampler2D(hull,texSampler), domUV).rgb);
+      float h0 = luma(an.y > 0.58 ? ty : (an.x > an.z ? tx : tz));
       float hx = luma(texture(sampler2D(hull,texSampler), domUV + vec2(eps, 0.0)).rgb);
       float hy = luma(texture(sampler2D(hull,texSampler), domUV + vec2(0.0, eps)).rgb);
 
+      float envC = cos(envCore.w), envS = sin(envCore.w);
       float matCode = vColor.a;
 
       vec2 slope = vec2(h0 - hx, h0 - hy);
@@ -156,7 +156,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
                        : uObjRight * slope.x + uObjUp * slope.y);
 
       if (matCode > 1.05) {
-        result = vec4(fleetSurface(matCode, n, l, v, texCol, tangent), 1.0);
+        result = vec4(fleetSurface(matCode, n, l, v, texCol, tangent, envC, envS), 1.0);
         return;
       }
 
@@ -197,7 +197,7 @@ layout(set=0,binding=2) uniform sampler texSampler;
         float specSun = pow(max(0.0, dot(n, halfVec)), 140.0) * 2.45;
         vec3 halfFill = normalize(normalize(vec3(-0.35, 0.75, 0.45)) + v);
         float specSky = pow(max(0.0, dot(n, halfFill)), 28.0) * 0.38;
-        vec3 envRefl = envColor(reflect(-v, n), 0.10);
+        vec3 envRefl = envColor(reflect(-v, n), 0.10, envC, envS);
         vec3 nebRim = mix(vec3(0.52, 0.64, 0.76), envGas.rgb * 0.65 + envCore.rgb * 0.35, envGas.w * 0.75);
         // Deep smoked anthracite-black glass with crisp nebula horizon reflection
         vec3 baseGlass = vec3(0.025, 0.035, 0.052);
@@ -237,8 +237,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
       float specMask = clamp(texLuma * 1.30, 0.25, 1.15);
       float specExp = 72.0;
       float spec = pow(max(0.0, dot(bumpN, halfVec)), specExp) * 0.85 * specMask * keyLight;
-      vec3 envDiff = envColor(bumpN, 0.85);
-      vec3 envSpec = envColor(reflect(-v, bumpN), 0.38);
+      vec3 envDiff = envColor(bumpN, 0.85, envC, envS);
+      vec3 envSpec = envColor(reflect(-v, bumpN), 0.38, envC, envS);
       vec3 solarRim = mix(vec3(0.85, 0.92, 1.0), envSun.rgb, 0.50) * fresnel * (0.12 + 0.32 * smoothstep(-0.2, 0.6, dot(n, l)));
       vec3 spaceRim = mix(envGas.rgb, envCore.rgb, 0.35) * envGas.w * fresnel * 0.22;
 

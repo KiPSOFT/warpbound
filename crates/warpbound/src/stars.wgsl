@@ -7,7 +7,7 @@ struct Vertex {
 @vertex fn vs(@builtin(vertex_index) i: u32, @location(0) rect: vec4f,
               @location(1) brightness: f32) -> Vertex {
     let corner = vec2f(f32(i & 1u), f32(i >> 1u)) * 2.0 - 1.0;
-    return Vertex(vec4f(rect.xy + corner * rect.zw, 0.0, 1.0), corner, brightness);
+    return Vertex(vec4f(rect.xy + corner * rect.zw, 0.999998, 1.0), corner, brightness);
 }
 
 @fragment fn fs(v: Vertex) -> @location(0) vec4f {

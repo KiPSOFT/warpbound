@@ -32,39 +32,25 @@ fn karis_weight(c: vec3f) -> f32 {
     return 1.0 / (1.0 + l);
 }
 
-fn downsample_boxes(uv: vec2f, t: vec2f) -> array<vec3f, 5> {
-    let a = sample_hdr(uv + vec2f(-2.0, -2.0) * t);
-    let b = sample_hdr(uv + vec2f(0.0, -2.0) * t);
-    let c = sample_hdr(uv + vec2f(2.0, -2.0) * t);
-    let d = sample_hdr(uv + vec2f(-1.0, -1.0) * t);
-    let e = sample_hdr(uv + vec2f(1.0, -1.0) * t);
-    let f = sample_hdr(uv + vec2f(-2.0, 0.0) * t);
-    let g = sample_hdr(uv);
-    let h = sample_hdr(uv + vec2f(2.0, 0.0) * t);
-    let i = sample_hdr(uv + vec2f(-1.0, 1.0) * t);
-    let j = sample_hdr(uv + vec2f(1.0, 1.0) * t);
-    let k = sample_hdr(uv + vec2f(-2.0, 2.0) * t);
-    let l = sample_hdr(uv + vec2f(0.0, 2.0) * t);
-    let m = sample_hdr(uv + vec2f(2.0, 2.0) * t);
-
-    let g0 = (d + e + i + j) * 0.25;
-    let g1 = (a + b + f + g) * 0.25;
-    let g2 = (b + c + g + h) * 0.25;
-    let g3 = (f + g + k + l) * 0.25;
-    let g4 = (g + h + l + m) * 0.25;
-    return array<vec3f, 5>(g0, g1, g2, g3, g4);
+fn downsample_taps(uv: vec2f, t: vec2f) -> array<vec3f, 5> {
+    let c0 = sample_hdr(uv);
+    let c1 = sample_hdr(uv + vec2f(-1.0, -1.0) * t);
+    let c2 = sample_hdr(uv + vec2f( 1.0, -1.0) * t);
+    let c3 = sample_hdr(uv + vec2f(-1.0,  1.0) * t);
+    let c4 = sample_hdr(uv + vec2f( 1.0,  1.0) * t);
+    return array<vec3f, 5>(c0, c1, c2, c3, c4);
 }
 
 @fragment
 fn fs_prefilter(in: VsOut) -> @location(0) vec4f {
-    let boxes = downsample_boxes(in.uv, params.texel_and_threshold.xy);
-    let w0 = 0.5 * karis_weight(boxes[0]);
-    let w1 = 0.125 * karis_weight(boxes[1]);
-    let w2 = 0.125 * karis_weight(boxes[2]);
-    let w3 = 0.125 * karis_weight(boxes[3]);
-    let w4 = 0.125 * karis_weight(boxes[4]);
+    let taps = downsample_taps(in.uv, params.texel_and_threshold.xy);
+    let w0 = 0.5 * karis_weight(taps[0]);
+    let w1 = 0.125 * karis_weight(taps[1]);
+    let w2 = 0.125 * karis_weight(taps[2]);
+    let w3 = 0.125 * karis_weight(taps[3]);
+    let w4 = 0.125 * karis_weight(taps[4]);
     let w_sum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
-    let c = (boxes[0] * w0 + boxes[1] * w1 + boxes[2] * w2 + boxes[3] * w3 + boxes[4] * w4) / w_sum;
+    let c = (taps[0] * w0 + taps[1] * w1 + taps[2] * w2 + taps[3] * w3 + taps[4] * w4) / w_sum;
 
     let threshold = params.texel_and_threshold.z;
     let knee = params.texel_and_threshold.w;
@@ -78,8 +64,8 @@ fn fs_prefilter(in: VsOut) -> @location(0) vec4f {
 
 @fragment
 fn fs_downsample(in: VsOut) -> @location(0) vec4f {
-    let boxes = downsample_boxes(in.uv, params.texel_and_threshold.xy);
-    let c = boxes[0] * 0.5 + (boxes[1] + boxes[2] + boxes[3] + boxes[4]) * 0.125;
+    let taps = downsample_taps(in.uv, params.texel_and_threshold.xy);
+    let c = taps[0] * 0.5 + (taps[1] + taps[2] + taps[3] + taps[4]) * 0.125;
     return vec4f(clamp(c, vec3f(0.0), vec3f(32.0)), 1.0);
 }
 
@@ -111,10 +97,6 @@ fn agx_contrast(x: vec3f) -> vec3f {
         - 0.00232;
 }
 
-fn safe_pow(x: vec3f, p: f32) -> vec3f {
-    return select(vec3f(0.0), pow(max(x, vec3f(1e-6)), vec3f(p)), x > vec3f(0.0));
-}
-
 @fragment
 fn fs_tonemap(in: VsOut) -> @location(0) vec4f {
     let hdr = max(textureSample(src_tex, lin_sampler, in.uv).rgb, vec3f(0.0));
@@ -143,14 +125,14 @@ fn fs_tonemap(in: VsOut) -> @location(0) vec4f {
     val = (val - min_ev) / (max_ev - min_ev);
     val = max(agx_contrast(val), vec3f(0.0));
 
-    // NMS Punchy look
-    val = safe_pow(val, 1.06);
+    // NMS Punchy look (zero-pow)
+    val = val * (0.94 + 0.06 * val);
     let l = dot(val, vec3f(0.2126, 0.7152, 0.0722));
     val = clamp(vec3f(l) + (val - vec3f(l)) * 1.14, vec3f(0.0), vec3f(1.0));
     val = clamp(agx_out * val, vec3f(0.0), vec3f(1.0));
 
     if params.tuning.w < 0.5 {
-        val = safe_pow(val, 2.2);
+        val = val * (val * (val * 0.305306011 + 0.682171111) + 0.012522878);
     }
     return vec4f(val, 1.0);
 }

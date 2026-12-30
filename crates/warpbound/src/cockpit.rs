@@ -428,6 +428,7 @@ impl Cockpit {
         q: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
+        surface_size: [u32; 2],
         s: &mut Simulation,
         orbit: &mut Option<Orbit>,
         hover: (f64, f64),
@@ -449,7 +450,7 @@ impl Cockpit {
             q,
             encoder,
             view,
-            w.inner_size().into(),
+            surface_size,
         );
     }
 }
@@ -2137,9 +2138,15 @@ fn paint_output(
     size: [u32; 2],
 ) {
     let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+    let rect_w = ctx.screen_rect().width();
+    let render_ppp = if rect_w > 0.0 && size[0] > 0 {
+        size[0] as f32 / rect_w
+    } else {
+        out.pixels_per_point
+    };
     let screen = egui_wgpu::ScreenDescriptor {
         size_in_pixels: size,
-        pixels_per_point: out.pixels_per_point,
+        pixels_per_point: render_ppp,
     };
     for (id, delta) in out.textures_delta.set {
         renderer.update_texture(d, q, id, &delta);

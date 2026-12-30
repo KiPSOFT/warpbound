@@ -817,6 +817,9 @@ impl World {
         self.depth = depth_sized(d, size.0, size.1);
         self.depth_size = size;
     }
+    pub fn depth_view(&self) -> &TextureView {
+        &self.depth
+    }
     #[allow(dead_code)]
     pub fn resize(&mut self, d: &Device, c: &SurfaceConfiguration) {
         self.resize_scene(d, c.width, c.height);
@@ -834,6 +837,7 @@ impl World {
             forward: Vec3::new(sy * cp, sp, cy * cp),
         }
     }
+    #[allow(dead_code)]
     pub fn draw(
         &mut self,
         d: &Device,
@@ -842,6 +846,18 @@ impl World {
         view: &TextureView,
         sim: &Simulation,
         aspect: f64,
+    ) {
+        self.draw_with_stars(d, q, encoder, view, sim, aspect, None);
+    }
+    pub fn draw_with_stars(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        encoder: &mut CommandEncoder,
+        view: &TextureView,
+        sim: &Simulation,
+        aspect: f64,
+        stars: Option<(&RenderPipeline, &Buffer, u32)>,
     ) {
         self.prepare(sim, aspect);
         if self.buffer.size() < self.bytes.len() as u64 {
@@ -937,7 +953,11 @@ impl World {
                 view,
                 resolve_target: None,
                 ops: Operations {
-                    load: LoadOp::Load,
+                    load: if stars.is_some() {
+                        LoadOp::Clear(Color::BLACK)
+                    } else {
+                        LoadOp::Load
+                    },
                     store: StoreOp::Store,
                 },
             })],
@@ -952,10 +972,14 @@ impl World {
             ..Default::default()
         });
         let mut current = None;
-        let mut draw_cmd = |i: usize, p: usize, id: &'static str| {
-            if current != Some(p) {
+        let draw_cmd = |pass: &mut RenderPass<'_>,
+                        current: &mut Option<usize>,
+                        i: usize,
+                        p: usize,
+                        id: &'static str| {
+            if *current != Some(p) {
                 pass.set_pipeline(&self.pipelines[p]);
-                current = Some(p);
+                *current = Some(p);
             }
             let m = &self.meshes[id];
             pass.set_bind_group(0, &self.bindings, &[(i as u64 * SLOT) as u32]);
@@ -965,17 +989,25 @@ impl World {
         };
         for (i, &(p, id)) in self.commands.iter().enumerate() {
             if !matches!(p, 3 | 4 | 5 | 8 | 9) {
-                draw_cmd(i, p, id);
+                draw_cmd(&mut pass, &mut current, i, p, id);
+            }
+        }
+        if let Some((star_pipe, star_buf, star_count)) = stars {
+            if star_count > 0 {
+                pass.set_pipeline(star_pipe);
+                pass.set_vertex_buffer(0, star_buf.slice(..));
+                pass.draw(0..4, 0..star_count);
+                current = None;
             }
         }
         for (i, &(p, id)) in self.commands.iter().enumerate() {
             if p == 5 {
-                draw_cmd(i, p, id);
+                draw_cmd(&mut pass, &mut current, i, p, id);
             }
         }
         for (i, &(p, id)) in self.commands.iter().enumerate() {
             if matches!(p, 3 | 4 | 8 | 9) {
-                draw_cmd(i, p, id);
+                draw_cmd(&mut pass, &mut current, i, p, id);
             }
         }
         if !self.ribbon_indices.is_empty() {
