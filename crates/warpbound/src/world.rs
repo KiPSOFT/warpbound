@@ -1047,9 +1047,21 @@ impl World {
         let (origin, basis, scale) = self.walk_frame(sim, walk);
         Some(walk.camera_in(origin, basis, scale).1)
     }
+    // Ribbons contain camera-relative vertices from the preceding scene.
+    // Discard both history and draw data when leaving ordinary space flight.
+    pub fn clear_trails(&mut self) {
+        self.trails.clear();
+        self.trail_time = f64::NEG_INFINITY;
+        self.trail_system.clear();
+        self.ribbon_vertices.clear();
+        self.ribbon_indices.clear();
+    }
     fn prepare(&mut self, sim: &Simulation, aspect: f64) {
         self.bytes.clear();
         self.commands.clear();
+        // Reset draw data before any early return (landing/hangar/warp).
+        self.ribbon_vertices.clear();
+        self.ribbon_indices.clear();
         self.pending_sky = None;
         let pilot = &sim.pilot;
         let Some(sys) = sim
@@ -1058,6 +1070,7 @@ impl World {
             .iter()
             .find(|s| s.id == pilot.system_id)
         else {
+            self.clear_trails();
             return;
         };
         let berth = pilot
@@ -1075,6 +1088,11 @@ impl World {
                 landing::sample(bounds, player_ship_scale(id), self.bay_progress, aspect, station.under_construction)
             });
         let deck_walk = self.deck_walk.clone().filter(|walk| walk.valid_for(pilot) && landing.is_none());
+        if berth.is_some() || deck_walk.is_some()
+            || pilot.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit
+        {
+            self.clear_trails();
+        }
         let walk_frame = deck_walk.as_ref().map(|walk| self.walk_frame(sim, walk));
         let (eye, cam) = if let (Some(walk), Some((origin, basis, scale))) = (&deck_walk, walk_frame) {
             walk.camera_in(origin, basis, scale)
@@ -2316,11 +2334,10 @@ impl World {
             );
         }
 
-        // 3D Curved Engine & Wingtip Ribbon Trails
-        self.ribbon_vertices.clear();
-        self.ribbon_indices.clear();
-        if berth.is_some() || deck_walk.is_some() {
-            self.trails.clear();
+        // 3D Curved Engine & Wingtip Ribbon Trails (ordinary space only).
+        if berth.is_some() || deck_walk.is_some()
+            || pilot.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit
+        {
             return;
         }
         if sys.id != self.trail_system || time < self.trail_time - 1e-5 {
@@ -2632,6 +2649,100 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn ribbons_do_not_survive_scene_transitions() {
+        let instance = Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (d, q) = pollster::block_on(adapter.request_device(&Default::default(), None)).unwrap();
+        let config = SurfaceConfiguration {
+            width: 640,
+            height: 360,
+            format: TextureFormat::Rgba8UnormSrgb,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            present_mode: PresentMode::Fifo,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: CompositeAlphaMode::Auto,
+            view_formats: vec![],
+        };
+        let post = crate::post::PostProcess::new(&d, &adapter, config.width, config.height, config.format);
+        let mut world = World::new(&d, &q, &config, post.hdr_format());
+        let mut sim = Simulation::new();
+        sim.economy.npcs.clear();
+        sim.raiders.clear();
+        sim.remote_players.clear();
+        let aspect = 16. / 9.;
+        let seed_flight = |world: &mut World, sim: &mut Simulation| {
+            sim.pilot.system_id = "merkez".into();
+            sim.pilot.docked_station_id = None;
+            sim.pilot.autopilot = None;
+            world.orbit = Some(Default::default());
+            world.deck_walk = None;
+            world.bay_progress = 1.;
+            sim.time_sec += 1.;
+            world.prepare(sim, aspect);
+            assert!(world.ribbon_indices.is_empty(), "first flight frame must not reuse old history");
+            sim.time_sec += 0.1;
+            sim.pilot.pos = sim.pilot.pos.add(sim.pilot.basis.forward.scale(15.));
+            world.prepare(sim, aspect);
+            assert!(world.trails.iter().any(|((owner, _), trail)| matches!(owner, TrailOwner::Player) && trail.samples.len() >= 2));
+            assert!(!world.ribbon_indices.is_empty(), "flight must still render ribbons");
+        };
+        let check_empty = |world: &World, scene: &str| {
+            assert!(world.ribbon_indices.is_empty(), "{scene}: stale ribbon indices");
+            assert!(world.ribbon_vertices.is_empty(), "{scene}: stale ribbon vertices");
+            assert!(world.trails.is_empty(), "{scene}: stale trail history");
+        };
+
+        seed_flight(&mut world, &mut sim);
+        sim.pilot.docked_station_id = Some("merkez_limani".into());
+        world.orbit = None;
+        world.bay_progress = 0.15;
+        world.prepare(&sim, aspect);
+        check_empty(&world, "landing cinematic");
+        world.bay_progress = 1.;
+        world.prepare(&sim, aspect);
+        check_empty(&world, "parked hangar");
+        world.deck_walk = Some(crate::crew_deck::DeckWalk::new(&sim.pilot));
+        world.prepare(&sim, aspect);
+        check_empty(&world, "docked deck");
+
+        seed_flight(&mut world, &mut sim);
+        sim.pilot.docked_station_id = Some("merkez_limani".into());
+        sim.universe.systems[0].stations.iter_mut().find(|s| s.id == "merkez_limani").unwrap().under_construction = true;
+        world.orbit = None;
+        world.bay_progress = 0.5;
+        world.prepare(&sim, aspect);
+        check_empty(&world, "construction hangar");
+
+        seed_flight(&mut world, &mut sim);
+        world.orbit = None;
+        world.deck_walk = Some(crate::crew_deck::DeckWalk::new(&sim.pilot));
+        world.prepare(&sim, aspect);
+        check_empty(&world, "mid-flight deck");
+
+        seed_flight(&mut world, &mut sim);
+        sim.start_autopilot("kusak", None, None).unwrap();
+        sim.pilot.autopilot.as_mut().unwrap().stage = yorunge_core::flight::AutopilotStage::WarpTransit;
+        sim.pilot.warp_intensity = 1.;
+        world.orbit = None;
+        world.deck_walk = Some(crate::crew_deck::DeckWalk::new(&sim.pilot));
+        world.prepare(&sim, aspect);
+        check_empty(&world, "warp transit deck");
+
+        seed_flight(&mut world, &mut sim);
+        // The non-deck warp renderer deliberately bypasses prepare().
+        world.clear_trails();
+        check_empty(&world, "warp renderer");
+
+        seed_flight(&mut world, &mut sim);
+        sim.pilot.system_id = "missing_system".into();
+        world.prepare(&sim, aspect);
+        check_empty(&world, "missing system");
+
+        seed_flight(&mut world, &mut sim);
+    }
 
     #[test]
     #[ignore = "requires a graphics adapter"]

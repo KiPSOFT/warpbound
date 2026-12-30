@@ -444,6 +444,8 @@ impl Renderer {
                 Some((&self.pipeline, &self.vertices, stars)),
             );
         } else {
+            // Warp bypasses World::prepare; do not carry old trails to arrival.
+            self.world.clear_trails();
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Warp stars"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
