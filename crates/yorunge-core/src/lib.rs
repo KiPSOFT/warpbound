@@ -239,6 +239,8 @@ pub struct Simulation {
     pub shared_exploration: SharedExploration,
     pub pilot: PilotState,
     pub remote_players: Vec<RemotePlayer>,
+    hangar_usage: BTreeMap<String,u32>,
+    hangar_checked_at: f64,
     pub raiders: Vec<RaiderShip>,
     pub kragor_bases: Vec<KragorBaseVisual>,
     pub kragor_zones: Vec<(String, usize, f64, i64)>, // (system_id, count, hp, bounty) decided by Universea
@@ -262,6 +264,8 @@ impl Simulation {
             shared_exploration: SharedExploration::default(),
             pilot: PilotState::new("Pilot-01".into()),
             remote_players: Vec::new(),
+            hangar_usage: BTreeMap::new(),
+            hangar_checked_at: f64::NEG_INFINITY,
             shield: combat::MAX_SHIELD,
             shield_delay: 0.,
             drops: Vec::new(),
@@ -389,6 +393,15 @@ impl Simulation {
         if self.pilot.autopilot.is_some() {
             self.pilot.mining_active = false;
             let was_docked = self.pilot.docked_station_id.is_some();
+            if !self.online_cargo && self.pilot.autopilot.as_ref()
+                .filter(|ap|ap.stage==AutopilotStage::Docking && ap.stage_timer==0.)
+                .and_then(|ap|ap.target_station_id.as_deref())
+                .and_then(|id|self.hangar_availability(id)).is_some_and(|(_,free)|free==0) {
+                self.pilot.autopilot=None;
+                self.pilot.vel=Vec3::ZERO;
+                self.pilot.last_notice="Hangar dolu. Yanaşma izni verilmedi; boş yer açılmasını bekleyin.".into();
+                return;
+            }
             step_autopilot_for_pilot(&self.universe, &mut self.pilot, dt);
             if !was_docked && self.pilot.docked_station_id.is_some() {
                 self.auto_deliver_missions_if_ready();
@@ -1767,12 +1780,43 @@ impl Simulation {
         Err("Yanaşma menzilinde istasyon yok (istasyona yaklaşın veya otopilot kullanın).".into())
     }
 
+    pub fn hangar_availability(&self, id: &str) -> Option<(u32,u32)> {
+        let (_,st)=self.universe.find_station(id)?;
+        let capacity=st.hangar_capacity();
+        let used=if self.time_sec-self.hangar_checked_at<=45. {
+            self.hangar_usage.get(id).copied().unwrap_or(0)
+        } else {
+            u32::from(self.pilot.docked_station_id.as_deref()==Some(id))
+        };
+        Some((capacity,capacity.saturating_sub(used)))
+    }
+
+    pub fn nearby_docking_target(&self) -> Option<&universe::Station> {
+        if self.pilot.docked_station_id.is_some() { return None; }
+        self.universe.system(&self.pilot.system_id)?.stations.iter()
+            .filter(|st| self.pilot.pos.dist(st.pos) <= st.dock_radius)
+            .min_by(|a,b| self.pilot.pos.dist(a.pos).total_cmp(&self.pilot.pos.dist(b.pos)))
+    }
+
+    pub fn request_docking(&mut self) -> Result<String, String> {
+        let st = self.nearby_docking_target()
+            .ok_or_else(|| "Yanaşma menzilinde istasyon yok (istasyona yaklaşın veya otopilot kullanın).".to_string())?;
+        let (system, station) = (st.system_id.clone(), st.id.clone());
+        self.start_autopilot(&system, Some(&station), None)
+    }
+
     pub fn start_autopilot(
         &mut self,
         target_system_id: &str,
         target_station_id: Option<&str>,
         target_body_id: Option<&str>,
     ) -> Result<String, String> {
+        if let Some(st) = target_station_id {
+            if !self.online_cargo && self.pilot.docked_station_id.as_deref()!=Some(st)
+                && self.hangar_availability(st).is_some_and(|(_,free)|free==0) {
+                return Err("Hangar dolu. Yanaşma izni verilmedi; boş yer açılmasını bekleyin.".into());
+            }
+        }
         let preview = preview_route(
             &self.universe,
             &self.pilot.system_id,
@@ -1921,6 +1965,11 @@ impl Simulation {
     }
 
     pub fn apply_server_sync(&mut self, data: &json::Json) {
+        if let Some(hangars)=data.get("hangars").and_then(|v|v.as_obj()) {
+            self.hangar_usage=hangars.iter().filter_map(|(id,v)|
+                v.get("used").and_then(|n|n.as_u64()).map(|n|(id.clone(),n.min(u32::MAX as u64) as u32))).collect();
+            self.hangar_checked_at=self.time_sec;
+        }
         if let Some(event) = data.get("sky_observation").or_else(|| data.get("active_event")) {
             self.celestial_event = data.get("server_unix").and_then(|v| v.as_f64())
                 .and_then(|now| celestial::CelestialEvent::parse(event, now, self.time_sec));
@@ -2857,7 +2906,7 @@ impl Simulation {
                 self.pilot.pending_bounties.clear();
                 Ok(String::new())
             }
-            "dock" => self.try_dock_nearby(),
+            "dock" => self.request_docking(),
             "undock" => {
                 self.undock();
                 Ok("İstasyondan ayrılındı.".into())
@@ -3546,14 +3595,17 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
             pilot.vel = next.sub(pilot.pos).scale(1.0/dt);
             pilot.pos = next;
             if pilot.vel.len() > 1.0 {
-                pilot.basis.steer_toward(pilot.vel.norm(),pilot.ship.spec().turn_rate*2.4*dt);
+                let aligned=track.dock_seconds>0. && track.points.len()>=2
+                    && (ap.total_eta_sec<=track.dock_seconds || pilot.pos.dist(track.points[track.points.len()-2])<75.);
+                let heading=if aligned {Vec3::new(0.,0.,1.)} else {pilot.vel.norm()};
+                pilot.basis.steer_toward(heading,pilot.ship.spec().turn_rate*2.4*dt);
             }
             if track.warp && track.playhead < 1.1 {
                 ap.stage = AutopilotStage::WarpArrival;
                 pilot.warp_intensity = (1.0 - track.playhead/1.1).clamp(0.0,1.0);
             } else {
                 pilot.warp_intensity = 0.0;
-                ap.stage = if track.station && ap.total_eta_sec < 1.3 {
+                ap.stage = if track.station && ap.total_eta_sec <= if track.dock_seconds > 0. { track.dock_seconds } else { 1.3 } {
                     AutopilotStage::Docking
                 } else {
                     AutopilotStage::Cruising
@@ -3591,9 +3643,12 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
     let spec = pilot.ship.spec();
     let needs_warp = ap.target_system_id != pilot.system_id;
 
+    let target_station = if !needs_warp {
+        ap.target_station_id.as_deref().and_then(|id| universe.find_station(id)).map(|(_, st)| st)
+    } else { None };
     let target_pos_in_current = if !needs_warp {
-        if let Some(st_id) = &ap.target_station_id {
-            universe.find_station(st_id).map(|(_, s)| s.pos)
+        if ap.target_station_id.is_some() {
+            target_station.map(|st| st.docking_approach_from(pilot.pos))
         } else if let Some(b_id) = &ap.target_body_id {
             universe.find_body(b_id).map(|(_, b)| b.pos)
         } else {
@@ -3607,7 +3662,10 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
         AutopilotStage::Aligning => {
             if let Some(tpos) = target_pos_in_current {
                 let dir = tpos.sub(pilot.pos).norm();
-                pilot.basis.steer_toward(dir, spec.turn_rate * 1.8 * dt);
+                let heading = if target_station.is_some() && pilot.pos.dist(tpos)<75. {
+                    Vec3::new(0.,0.,1.)
+                } else {dir};
+                pilot.basis.steer_toward(heading, spec.turn_rate * 1.8 * dt);
             } else {
                 pilot.basis.steer_toward(Vec3::new(0.15, 0.08, 1.0).norm(), spec.turn_rate * 1.6 * dt);
             }
@@ -3783,10 +3841,27 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                 }
             }
 
-            pilot.basis.steer_toward(steer_dir, spec.turn_rate * 2.4 * dt);
+            if let Some(st) = target_station {
+                let off = pilot.pos.sub(st.pos);
+                let clearance = st.radius * 1.38 + 70.;
+                let closest = pilot.pos.add(dir.scale(st.pos.sub(pilot.pos).dot(dir).clamp(0.,dist)));
+                if !st.in_docking_approach_lane(pilot.pos) && closest.dist(st.pos) < clearance && dist > 12. {
+                    // Move around the shell on our current side, toward the
+                    // entrance-facing hemisphere, instead of steering through it.
+                    let lateral = Vec3::new(off.x, off.y, 0.);
+                    let lateral = if lateral.len() < 1. { Vec3::new(1.,0.,0.) } else { lateral.norm() };
+                    let waypoint = st.pos.add(lateral.scale(clearance+100.))
+                        .add(Vec3::new(0.,0., (off.z - 220.).max(-clearance-100.)));
+                    steer_dir = waypoint.sub(pilot.pos).norm();
+                }
+            }
+            let heading=if target_station.is_some() && dist<75. {
+                Vec3::new(0.,0.,1.)
+            } else {steer_dir};
+            pilot.basis.steer_toward(heading, spec.turn_rate * 2.4 * dt);
 
             let stop_dist = if ap.target_station_id.is_some() {
-                480.0
+                10.0
             } else if let Some(b_id) = &ap.target_body_id {
                 universe
                     .find_body(b_id)
@@ -3800,7 +3875,10 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                 if ap.target_station_id.is_some() {
                     ap.stage = AutopilotStage::Docking;
                     ap.stage_timer = 0.0;
-                    ap.stage_duration = 2.0;
+                    ap.stage_duration = target_station.map_or(4., |st| (pilot.pos.dist(st.docking_port().berth)/130.).ceil().max(4.));
+                    ap.total_eta_sec = ap.stage_duration;
+                    pilot.vel = Vec3::ZERO;
+                    ap.turbo = false;
                     pilot.last_notice = format!("{} istasyonuna yanaşılıyor...", ap.target_name);
                 } else {
                     pilot.vel = Vec3::ZERO;
@@ -3809,16 +3887,27 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
                 }
             } else {
                 let speed_mult = if turbo_active { 2.2 } else { 1.0 };
-                let cruise_speed = (spec.max_speed * 1.15 * speed_mult).min((dist - stop_dist + 180.0) * 1.15);
-                let desired_vel = steer_dir.scale(cruise_speed.max(95.0));
+                let cruise_speed = if target_station.is_some() {
+                    (spec.max_speed * 1.15 * speed_mult).min((dist * 1.2).max(24.))
+                } else {
+                    (spec.max_speed * 1.15 * speed_mult).min((dist - stop_dist + 180.0) * 1.15).max(95.)
+                };
+                let desired_vel = steer_dir.scale(cruise_speed);
                 pilot.vel = pilot.vel.lerp(desired_vel, (dt * 3.5).min(1.0));
                 pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
+                if let Some(st) = target_station {
+                    let off = pilot.pos.sub(st.pos);
+                    let shell = st.radius * 1.38 + 45.;
+                    if !st.in_docking_approach_lane(pilot.pos) && off.len() < shell {
+                        pilot.pos = st.pos.add(off.norm().scale(shell));
+                    }
+                }
                 if turbo_active {
                     pilot.fuel = (pilot.fuel - 0.35 * dt).max(0.0);
                 }
                 let eff_speed = (spec.max_speed * 1.15 * speed_mult).max(95.0);
                 ap.total_eta_sec = ((dist - stop_dist).max(0.0) / eff_speed)
-                    + if ap.target_station_id.is_some() { 2.0 } else { 0.0 };
+                    + target_station.map_or(0.,|st| (st.docking_port().approach.dist(st.docking_port().berth)/130.).ceil().max(4.));
 
                 // Hard safety shell so the ship can never clip inside a star or planet surface
                 if let Some(cur_sys) = universe.system(&pilot.system_id) {
@@ -3839,13 +3928,22 @@ pub fn step_autopilot_for_pilot(universe: &Universe, pilot: &mut PilotState, dt:
         }
         AutopilotStage::Docking => {
             pilot.warp_intensity = 0.0;
-            if let Some(st_id) = &ap.target_station_id {
-                if let Some((_sys, st)) = universe.find_station(st_id) {
-                    let dir = st.pos.sub(pilot.pos).norm();
-                    pilot.basis.steer_toward(dir, spec.turn_rate * 2.0 * dt);
-                    pilot.vel = dir.scale(65.0);
-                    pilot.pos = pilot.pos.add(pilot.vel.scale(dt));
-                }
+            if let Some(st) = target_station {
+                let port = st.docking_port();
+                // Advance monotonically through the lane, easing to zero speed
+                // at touchdown. Keep facing forward even during descent.
+                let prev = ((ap.stage_timer-dt)/ap.stage_duration).clamp(0.,1.);
+                let t = (ap.stage_timer/ap.stage_duration).clamp(0.,1.);
+                let remaining = (1.-prev).powf(1.6);
+                let frac = if remaining>1e-9 { 1.-(1.-t).powf(1.6)/remaining } else { 1. };
+                let next = pilot.pos.lerp(port.berth,frac);
+                pilot.basis.steer_toward(Vec3::new(0.,0.,1.), spec.turn_rate * 2.4 * dt);
+                pilot.vel = next.sub(pilot.pos).scale(1./dt);
+                pilot.pos = next;
+                ap.total_eta_sec = (ap.stage_duration-ap.stage_timer).max(0.);
+            } else {
+                pilot.vel = Vec3::ZERO;
+                return;
             }
             if ap.stage_timer >= ap.stage_duration {
                 pilot.docked_station_id = ap.target_station_id.clone();
@@ -4340,6 +4438,68 @@ mod tests {
         assert_eq!(sim.pilot.docked_station_id.as_deref(), Some("frontier_station"));
         assert!(sim.economy.markets.contains_key("frontier_station"));
         assert!(sim.refuel().is_ok());
+    }
+
+    #[test]
+    fn near_aligned_docking_does_not_turn_around() {
+        let mut sim=Simulation::new();
+        let st=sim.universe.find_station("yorunge_pazari").unwrap().1.clone();
+        let start=st.pos.add(Vec3::new(0.,27.,-292.));
+        sim.pilot.pos=start;
+        sim.pilot.vel=Vec3::ZERO;
+        sim.pilot.basis=Basis::identity();
+        sim.request_docking().unwrap();
+        for _ in 0..500 {
+            sim.step(0.05);
+            assert!(sim.pilot.pos.z>=start.z-8.,"unnecessary retreat: {:?}",sim.pilot.pos);
+            assert!(sim.pilot.basis.forward.z>0.8,"unnecessary turn");
+            if sim.pilot.docked_station_id.is_some() {break;}
+        }
+        assert_eq!(sim.pilot.docked_station_id.as_deref(),Some(st.id.as_str()));
+    }
+
+    #[test]
+    fn guest_docking_request_reports_full_hangar_and_retries_when_open() {
+        let mut sim=Simulation::new();
+        let st=sim.universe.find_station("yorunge_pazari").unwrap().1.clone();
+        sim.pilot.pos=st.pos.add(Vec3::new(0.,0.,-500.));
+        sim.apply_server_sync(&json::parse_json(r#"{"hangars":{"yorunge_pazari":{"capacity":6,"used":6,"free":0}}}"#).unwrap());
+        assert_eq!(sim.hangar_availability(&st.id),Some((6,0)));
+        assert!(sim.request_docking().unwrap_err().contains("Hangar dolu"));
+        assert!(sim.pilot.autopilot.is_none());
+        sim.apply_server_sync(&json::parse_json(r#"{"hangars":{"yorunge_pazari":{"capacity":6,"used":5,"free":1}}}"#).unwrap());
+        assert_eq!(sim.hangar_availability(&st.id),Some((6,1)));
+        sim.request_docking().unwrap();
+        assert!(sim.pilot.autopilot.is_some());
+    }
+
+    #[test]
+    fn dock_request_flies_to_entrance_before_berthing() {
+        for offset in [Vec3::new(0.,0.,-500.),Vec3::new(500.,0.,0.),
+            Vec3::new(-500.,0.,0.),Vec3::new(0.,0.,500.),Vec3::new(0.,500.,0.)] {
+            let mut sim = Simulation::new();
+            let st = sim.universe.find_station("yorunge_pazari").unwrap().1.clone();
+            let port = st.docking_port();
+            sim.pilot.pos = st.pos.add(offset);
+            sim.pilot.vel = Vec3::ZERO;
+            sim.pilot.fuel = sim.pilot.ship.max_fuel();
+            sim.request_docking().unwrap();
+            assert!(sim.pilot.docked_station_id.is_none());
+            let mut entered=false;
+            for _ in 0..1600 {
+                sim.step(0.05);
+                if sim.pilot.docked_station_id.is_some() {break;}
+                if sim.pilot.autopilot.as_ref().is_some_and(|ap| ap.stage==AutopilotStage::Docking) {
+                    if !entered { assert!(sim.pilot.pos.dist(st.docking_approach_from(sim.pilot.pos))<=10.1); }
+                    entered=true;
+                } else {
+                    assert!(sim.pilot.pos.dist(st.pos)>=st.radius*1.18, "{offset:?}: flew through station");
+                }
+            }
+            assert!(entered,"{offset:?}: never entered final corridor");
+            assert_eq!(sim.pilot.docked_station_id.as_deref(),Some(st.id.as_str()),"{offset:?}");
+            assert!(sim.pilot.pos.dist(port.berth)<0.01);
+        }
     }
 
     #[test]

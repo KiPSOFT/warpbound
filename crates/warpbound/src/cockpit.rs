@@ -83,6 +83,8 @@ struct Interface {
     bay_yaw: f64,
     bay_pitch: f64,
     entry: Option<f64>,
+    approach_station: Option<String>,
+    dock_fade: Option<f64>,
     loss: loss::Transition,
     mouse_blocked: bool,
     last_hull: Option<f64>,
@@ -165,12 +167,12 @@ impl Cockpit {
     }
     pub fn bay_progress(&self) -> f64 {
         if !self.ui.docked {
-            return 0.;
+            return 1.;
         }
         approach::progress(self.ui.entry, self.state.egui_ctx().input(|i| i.time))
     }
     pub fn entry_active(&self) -> bool {
-        self.ui.entry.is_some()
+        self.ui.entry.is_some() || self.ui.dock_fade.is_some()
     }
     pub fn entry_phase(&self) -> u8 {
         self.ui.entry.map_or(0, |start| {
@@ -437,7 +439,21 @@ impl Cockpit {
         let ctx = self.state.egui_ctx().clone();
         #[cfg(target_arch = "wasm32")]
         let input = self.paste.drain(&ctx, input);
-        let mut out = ctx.run(input, |ctx| self.ui.show(ctx, s, orbit, hover));
+        let mut out = ctx.run(input, |ctx| {
+            self.ui.show(ctx, s, orbit, hover);
+            let now = ctx.input(|i| i.time);
+            let fade = if let Some(start) = self.ui.dock_fade {
+                (1.-(now-start)/0.65).clamp(0.,1.)
+            } else {
+                s.pilot.autopilot.as_ref()
+                    .filter(|ap| ap.stage == yorunge_core::flight::AutopilotStage::Docking)
+                    .map_or(0., |ap| (1.-ap.total_eta_sec/0.40).clamp(0.,1.))
+            };
+            if fade>0. && !self.ui.loss.active {
+                ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("docking-touchdown")))
+                    .rect_filled(ctx.screen_rect(), 0., Color32::from_black_alpha((fade*255.) as u8));
+            }
+        });
         #[cfg(target_arch = "wasm32")]
         self.paste.sync_mobile_keyboard(&ctx, self.ui.touch_ui);
         self.state
@@ -574,6 +590,8 @@ impl Interface {
             bay_yaw: 0.,
             bay_pitch: 0.,
             entry: None,
+            approach_station: None,
+            dock_fade: None,
             loss: loss::Transition::default(),
             mouse_blocked: false,
             last_hull: None,
@@ -640,7 +658,17 @@ impl Interface {
             self.until = s.time_sec + 5.;
         }
     }
-    fn command(&mut self, s: &mut Simulation, cmd: Value) {
+    fn command(&mut self, s: &mut Simulation, mut cmd: Value) {
+        if cmd["cmd"] == "dock" {
+            if s.pilot.autopilot.is_some() || self.net.autopilot_pending() { return; }
+            if let Some(st) = s.nearby_docking_target() {
+                cmd = json!({"cmd":"start_autopilot","system_id":st.system_id,"station_id":st.id});
+            } else {
+                self.toast = tr(self.en,"Yanaşma menzilinde istasyon yok.","No station in docking range.").into();
+                self.until = s.time_sec+3.;
+                return;
+            }
+        }
         if cmd["cmd"] == "quick_autopilot" { self.quick_autopilot(s); return; }
         if cmd["cmd"] == "toggle_manual_cruise" {
             if manual_flight_available(s) && !self.menu && !self.net.auth && !self.guide_open
@@ -1005,12 +1033,22 @@ impl Interface {
             self.refresh = 0.;
             self.entry = None;
             if docked {
-                self.entry = Some(now);
+                if self.approach_station.as_deref() == s.pilot.docked_station_id.as_deref() {
+                    self.dock_fade = Some(now);
+                } else {
+                    self.entry = Some(now);
+                }
                 self.menu = false;
                 self.touch_cruise = false;
                 self.tab = 2;
                 *orbit = None;
             }
+        }
+        self.approach_station = s.pilot.autopilot.as_ref()
+            .filter(|ap| ap.target_system_id == s.pilot.system_id)
+            .and_then(|ap| ap.target_station_id.clone());
+        if self.dock_fade.is_some_and(|start| now-start>=0.65) {
+            self.dock_fade = None;
         }
         if self
             .entry
@@ -1385,6 +1423,8 @@ impl Interface {
                     use crate::tts::VoiceRole;
                     let (accent, tag) = match c.role {
                         VoiceRole::Kragor => (RED, tr(en, "KRAGOR TELSİZİ", "KRAGOR COMMS")),
+                        VoiceRole::Npc if matches!(c.speaker.as_str(),"Station Control"|"İstasyon Kulesi") =>
+                            (CYAN,tr(en,"İSTASYON TELSİZİ","STATION COMMS")),
                         VoiceRole::Npc => (GOLD, tr(en, "KONVOY TELSİZİ", "CONVOY COMMS")),
                         VoiceRole::Pilot => (
                             Color32::from_rgb(86, 224, 152),

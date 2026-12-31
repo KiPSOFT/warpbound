@@ -201,6 +201,23 @@ fn remote_ship_mesh(ship_name: &str) -> (&'static str, f64) {
     }
 }
 
+// Retain every original pad, walkway and ship model. Only real occupied
+// pilot berths get a parked hull; the other pads remain visibly empty.
+fn parked_hangar_ships(sim: &Simulation, station_id: &str) -> Vec<(&'static str,Vec3,f64,Vec3)> {
+    let mut pilots: Vec<_> = sim.remote_players.iter()
+        .filter(|p|p.docked_station_id.as_deref()==Some(station_id)).collect();
+    pilots.sort_by(|a,b|a.pilot_name.cmp(&b.pilot_name));
+    let pads = [
+        (-11.5,-6.55,21.,0.65,0.76),(-10.5,-6.45,36.5,0.55,0.84),
+        (-10.,-6.40,47.,0.42,0.91),(11.5,-6.30,21.,-0.65,0.76),
+        (10.5,-6.55,36.5,-0.55,0.84),(10.,-6.45,47.,-0.42,0.91),
+    ];
+    pilots.into_iter().zip(pads).map(|(pilot,(x,y,z,dx,dz))| {
+        let (mesh,_)=remote_ship_mesh(&pilot.ship_name);
+        (mesh,Vec3::new(x,y,z),player_ship_scale(mesh)*0.16,Vec3::new(dx,0.,dz))
+    }).collect()
+}
+
 pub struct World {
     pub bay_progress: f64,
     pub bay_camera: Option<(f64, f64)>,
@@ -1092,6 +1109,8 @@ impl World {
             || pilot.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit
         {
             self.clear_trails();
+        } else if pilot.flight_status()==yorunge_core::flight::FlightStatus::Docking {
+            self.trails.retain(|(owner,_),_| !matches!(owner,TrailOwner::Player));
         }
         let walk_frame = deck_walk.as_ref().map(|walk| self.walk_frame(sim, walk));
         let (eye, cam) = if let (Some(walk), Some((origin, basis, scale))) = (&deck_walk, walk_frame) {
@@ -1202,7 +1221,9 @@ impl World {
                        tint: Vec3,
                        axes: [Vec3; 3]| {
             let rel = pos.sub(eye);
-            if berth.is_none() && !id.starts_with("deck_") && rel.dot(cam.forward) + radius * 3. < near {
+            if berth.is_none() && !id.starts_with("deck_")
+                && !matches!(id,"bay"|"shuttlebay"|"pedestrian_gallery"|"construction_hangar"|"hatch")
+                && rel.dot(cam.forward) + radius * 3. < near {
                 return;
             }
             self.commands.push((pipeline, id));
@@ -1350,16 +1371,8 @@ impl World {
             // access and guardrails. Dedicated fascias and wayfinding identify
             // the pedestrian-only level from the active flight deck below.
             add(6, "pedestrian_gallery", bay_origin, 1., 0., 1., zero, accent, identity);
-            // Ambient parked craft have their own pads, outside the central landing lane.
-            let parked_ships: [(&str, Vec3, f64, Vec3); 6] = [
-                ("mekik", Vec3::new(-11.5, -6.55, 21.0), 2.35, Vec3::new(0.65, 0., 0.76)),
-                ("kesif", Vec3::new(-10.5, -6.45, 36.5), 2.55, Vec3::new(0.55, 0., 0.84)),
-                ("madenci", Vec3::new(-10.0, -6.40, 47.0), 2.25, Vec3::new(0.42, 0., 0.91)),
-                ("yuk_gemisi", Vec3::new(11.5, -6.30, 21.0), 2.55, Vec3::new(-0.65, 0., 0.76)),
-                ("mekik", Vec3::new(10.5, -6.55, 36.5), 2.30, Vec3::new(-0.55, 0., 0.84)),
-                ("kesif", Vec3::new(10.0, -6.45, 47.0), 2.45, Vec3::new(-0.42, 0., 0.91)),
-            ];
-            for (mesh_id, pos, scale, dir) in parked_ships {
+            // Real pilot berths stay separate from the landing lane.
+            for (mesh_id, pos, scale, dir) in parked_hangar_ships(sim,&st.id) {
                 let fwd = dir.norm();
                 let side = y.cross(fwd).norm();
                 let up = fwd.cross(side).norm();
@@ -1520,29 +1533,69 @@ impl World {
         }
         for st in &sys.stations {
             use StationKind::*;
-            let (name, rate) = if st.under_construction {
-                ("construction_station", 0.035)
+            let (name, accent) = if st.under_construction {
+                ("construction_station", Vec3::new(1.,0.47,0.07))
             } else {
                 match st.kind {
-                    TradeHub => ("hub", 0.1),
-                    Research => ("research", 0.1),
-                    Outpost => ("outpost", 0.1),
-                    MiningPost => ("mining", 0.04),
-                    Refinery => ("refinery", 0.1),
-                    Shipyard => ("shipyard", 0.),
+                    TradeHub => ("hub",Vec3::new(0.24,0.91,0.98)),
+                    Research => ("research",Vec3::new(0.56,0.49,1.)),
+                    Outpost => ("outpost",Vec3::new(0.28,0.98,0.66)),
+                    MiningPost => ("mining",Vec3::new(1.,0.69,0.07)),
+                    Refinery => ("refinery",Vec3::new(1.,0.42,0.17)),
+                    Shipyard => ("shipyard",Vec3::new(0.22,0.69,1.)),
                 }
             };
-            add(
-                1,
-                name,
-                st.pos,
-                st.radius * 1.18,
-                time * rate,
-                if st.under_construction { 1. } else { 0. },
-                sys.sun_dir,
-                zero,
-                identity,
-            );
+            // An authored port is fixed in world space. Use the exact same
+            // mouth, cross-section and scaled runway for flight and docking.
+            let port = st.docking_port();
+            let offset = st.pos.sub(port.origin);
+            let in_lane = pilot.autopilot.as_ref().is_some_and(|ap|
+                ap.target_station_id.as_deref()==Some(st.id.as_str())
+                && ap.stage==yorunge_core::flight::AutopilotStage::Docking)
+                && eye.z>port.origin.z+(port.mouth+9.)*port.scale
+                && (eye.x-port.origin.x).abs()<landing::PORT.x*port.scale;
+            if !in_lane {
+                add(1,name,st.pos,st.radius*1.18,0.,
+                    if st.under_construction {1.} else {0.},sys.sun_dir,
+                    Vec3::new(1.,offset.x,offset.y),[landing::PORT.scale(port.scale),y,z]);
+            }
+            if eye.dist(st.pos) < 4200. {
+                let k = port.scale;
+                if st.under_construction {
+                    add(6,"construction_hangar",port.origin,k,0.,1.,zero,accent,identity);
+                } else {
+                    add(6,"bay",port.origin,k,0.,0.,zero,accent,identity);
+                    add(6,"shuttlebay",port.origin,k,0.,1.,zero,accent,identity);
+                    add(6,"pedestrian_gallery",port.origin,k,0.,1.,zero,accent,identity);
+                    // Keep the physical exterior visible from every angle. A
+                    // docking pilot's door slides aside before reaching it.
+                    let active = pilot.autopilot.as_ref().is_some_and(|ap| ap.target_station_id.as_deref()==Some(st.id.as_str()));
+                    let distance = pilot.pos.dist(port.approach);
+                    let opening = if active {
+                        if pilot.autopilot.as_ref().is_some_and(|ap| ap.stage==yorunge_core::flight::AutopilotStage::Docking) { 1. }
+                        else { (1.-(distance-120.)/360.).clamp(0.,1.) }
+                    } else { 0. };
+                    for side in [-1.,1.] {
+                        if opening < 1. {
+                            add(6,"hatch",port.origin.add(Vec3::new(side*opening*16.,0.,-44.).scale(k)),
+                                k,0.,0.,zero,accent,[x.scale(side),y,z]);
+                        }
+                    }
+                    if eye.dist(st.pos)<1050. {
+                        for (mesh,pos,size,dir) in parked_hangar_ships(sim,&st.id) {
+                            let fwd=dir.norm();
+                            let right=y.cross(fwd).norm();
+                            add(2,mesh,port.origin.add(pos.scale(k)),size*k,0.,0.,
+                                Vec3::new(0.14,0.96,-0.24).norm(),zero,[right,fwd.cross(right),fwd]);
+                        }
+                        for (i,(a,b,speed,phase,pause)) in crew::gallery_routes().into_iter().enumerate() {
+                            let p=crew::pose(a,b,speed,phase,pause,time);
+                            add(7,"crew",port.origin.add(p.pos.scale(k)),k,(i/2) as f64,0.,p.feet[0],p.feet[1],
+                                [p.forward,p.body,p.angles]);
+                        }
+                    }
+                }
+            }
         }
         for base in sim.kragor_bases.iter().filter(|base| base.system_id == pilot.system_id) {
             let (model, material) = if base.constructing {
@@ -1559,7 +1612,19 @@ impl World {
             let (s, c) = orbit.bank.sin_cos();
             let right = b.right.scale(c).add(b.up.scale(s));
             let up = b.up.scale(c).sub(b.right.scale(s));
-            let pos = pilot.pos.add(up.scale((time * 2.2).sin() * 0.28));
+            let mut pos = pilot.pos.add(up.scale((time * 2.2).sin() * 0.28));
+            if let Some(st)=pilot.autopilot.as_ref()
+                .filter(|ap|ap.stage==yorunge_core::flight::AutopilotStage::Docking)
+                .and_then(|ap|ap.target_station_id.as_deref())
+                .and_then(|sid|sys.stations.iter().find(|st|st.id==sid)) {
+                let port=st.docking_port();
+                let t=((pilot.pos.z-port.origin.z)/(20.*port.scale)).clamp(0.,1.);
+                let settle=t*t*(3.-2.*t);
+                let floor=if st.under_construction {-7.85}else{-8.};
+                let hull=self.meshes[id].ship_bounds.expect("player hull bounds");
+                let landed_y=port.origin.y+(floor+1.2)*port.scale-hull.min.y*scale;
+                pos.y=pos.y*(1.-settle)+landed_y*settle;
+            }
             add(
                 2,
                 id,
@@ -2448,8 +2513,8 @@ impl World {
                 }
             };
 
-            // 1) Player ship when self.orbit.is_some()
-            if let Some(orbit) = &self.orbit {
+            // 1) Player ship when self.orbit.is_some(), outside final docking
+            if let Some(orbit) = self.orbit.as_ref().filter(|_| pilot.flight_status()!=yorunge_core::flight::FlightStatus::Docking) {
                 let id = pilot.ship.spec().id;
                 let scale = player_ship_scale(id);
                 let b = pilot.basis;

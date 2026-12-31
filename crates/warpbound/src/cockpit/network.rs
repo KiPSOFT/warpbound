@@ -590,6 +590,10 @@ impl Network {
                 {
                     return true;
                 }
+                if cmd["cmd"] == "start_autopilot" {
+                    let p = s.pilot.pos;
+                    cmd["pos"] = json!([p.x,p.y,p.z]);
+                }
                 "action"
             }
             _ => return false,
@@ -727,6 +731,7 @@ impl Network {
                 let mut update = json!({
                     "cmd": "sync_from_server",
                     "remote_players": data["remote_players"],
+                    "hangars": data["hangars"],
                     "server_unix": data["server_unix"],
                     "active_event": data["active_event"],
                     "active_hazards": data["active_hazards"],

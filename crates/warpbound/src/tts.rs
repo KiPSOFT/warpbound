@@ -39,6 +39,7 @@ pub struct Tts {
     pending_dock_announcement: Option<String>,
     last_status: Option<FlightStatus>,
     was_autopilot: bool,
+    tower_target: Option<String>,
     last_shield: f64,
     was_hull_critical: bool,
     was_fuel_critical: bool,
@@ -108,6 +109,12 @@ impl Tts {
         let docked = a.docked_station_id.is_some();
         let status = a.flight_status();
         let ap = a.autopilot.is_some();
+        let tower_target = a.autopilot.as_ref()
+            .filter(|route| !docked && route.target_system_id==a.system_id
+                && matches!(status,FlightStatus::Autopilot|FlightStatus::Docking))
+            .and_then(|route| route.target_station_id.clone());
+        let tower_changed = tower_target.is_some() && tower_target != self.tower_target;
+        self.tower_target = tower_target;
         let hull_crit = a.hull / a.ship.max_hull().max(1.) <= 0.30;
         let fuel_crit = !docked && a.fuel / a.ship.max_fuel().max(1.) <= 0.15;
         let cargo_used = a.cargo_used();
@@ -153,8 +160,18 @@ impl Tts {
 
             let comp = if en { "Ship Computer" } else { "Gemi Bilgisayarı" };
 
+            // A local station's clearance is an NPC radio transmission, not
+            // the generic ship computer. It fires once on accepted autopilot,
+            // never on a rejected button press or a distant warp target.
+            if tower_changed {
+                let speaker = if en { "Station Control" } else { "İstasyon Kulesi" };
+                let tr_line = "Yanaşma izni verildi. Hangar girişine yönelin.";
+                let en_line = "Docking clearance granted. Proceed to the hangar entrance.";
+                self.recorded_hails.push((VoiceRole::Npc,speaker.into(),tr_line.into(),en_line.into()));
+                phrase = Some((VoiceRole::Npc,speaker.into(),if en {en_line} else {tr_line}.into(),true));
+            }
             // 1. Docking / Undocking
-            if docked != self.was_docked {
+            else if docked != self.was_docked {
                 if docked {
                     self.pending_dock_announcement = a.docked_station_id.clone();
                 } else {
@@ -747,6 +764,24 @@ impl Drop for Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tower_grants_clearance_once_for_local_station_autopilot() {
+        for en in [false,true] {
+            let mut sim=Simulation::new();
+            let mut tts=Tts::default();
+            tts.update(&sim,false,true,en);
+            sim.start_autopilot("merkez",Some("yorunge_pazari"),None).unwrap();
+            tts.update(&sim,false,true,en);
+            let comm=tts.active_comms.as_ref().unwrap();
+            assert_eq!(comm.role,VoiceRole::Npc);
+            assert_eq!(comm.speaker,if en {"Station Control"} else {"İstasyon Kulesi"});
+            assert!(comm.text.contains(if en {"Docking clearance"} else {"Yanaşma izni"}));
+            assert_eq!(tts.drain_recorded_hails().len(),1);
+            tts.update(&sim,false,true,en);
+            assert!(tts.drain_recorded_hails().is_empty());
+        }
+    }
 
     #[test]
     fn docking_confirmation_waits_for_hangar_entry_or_skip_in_both_languages() {

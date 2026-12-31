@@ -56,7 +56,60 @@ pub struct Station {
     pub description: String,
 }
 
+/// Fixed authored entrance, shared by flight, renderer and the Worker route.
+#[derive(Clone, Copy, Debug)]
+pub struct DockingPort {
+    pub origin: Vec3,
+    pub scale: f64,
+    pub mouth: f64,
+    pub approach: Vec3,
+    pub berth: Vec3,
+}
 impl Station {
+    pub fn hangar_capacity(&self) -> u32 {
+        if self.under_construction { 2 } else { 6 }
+    }
+    pub fn docking_port(&self) -> DockingPort {
+        let (front, width, height, offset) = if self.under_construction {
+            (-0.91_f64, 1.84_f64, 0.84_f64, 0.10_f64)
+        } else {
+            match self.kind {
+                StationKind::TradeHub => (-0.57, 0.49, 0.30, 0.),
+                StationKind::Research => (-0.54, 0.39, 0.27, 0.),
+                StationKind::Outpost => (-0.91818, 0.35107, 0.24305, 0.),
+                StationKind::MiningPost => (-0.50, 0.40, 0.28, 0.),
+                StationKind::Refinery => (-0.72, 0.41, 0.29, 0.),
+                StationKind::Shipyard => (-0.77, 0.36, 0.25, 0.),
+            }
+        };
+        let mouth = if self.under_construction { -45. } else { -92.5 };
+        let model_scale = if self.under_construction { 65. } else { (38. / width).max(28. / height) };
+        let exterior = self.radius * 1.18;
+        let scale = exterior / model_scale;
+        let origin = self.pos.sub(Vec3::new(0., offset * exterior, mouth * scale - front * exterior));
+        // The outer approach is clear even when arriving from the wrong side;
+        // the final corridor is straight along the actual authored port axis.
+        let approach = Vec3::new(origin.x, origin.y, self.pos.z - self.radius * 1.38 - 180.);
+        let berth = origin.add(Vec3::new(0., -1., 20.).scale(scale));
+        DockingPort { origin, scale, mouth, approach, berth }
+    }
+    pub fn in_docking_approach_lane(&self, from: Vec3) -> bool {
+        let port=self.docking_port();
+        let front=port.origin.z+port.mouth*port.scale;
+        Vec3::new(from.x-port.origin.x,from.y-port.origin.y,0.).len()<=75.
+            && from.z<front-20.
+    }
+    pub fn docking_approach_from(&self, from: Vec3) -> Vec3 {
+        let port=self.docking_port();
+        let front=port.origin.z+port.mouth*port.scale;
+        // Do not send a pilot already in front of the door backwards to a
+        // distant preset point. Merge gently onto the lane at their distance,
+        // but never begin the final run from inside the station shell.
+        let z=if self.in_docking_approach_lane(from) {
+            from.z.clamp(port.approach.z,front-80.)
+        } else {port.approach.z};
+        Vec3::new(port.origin.x,port.origin.y,z)
+    }
     pub(crate) fn from_server(st: &Json, system_id: &str) -> Option<Self> {
         let id = st.get("id")?.as_str().filter(|s| !s.is_empty())?;
         let kind = match st.get("kind").and_then(Json::as_str) {

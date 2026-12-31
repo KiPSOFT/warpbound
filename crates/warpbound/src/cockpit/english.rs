@@ -12,6 +12,9 @@ pub fn name<'a>(en: bool, id: &str, original: &'a str) -> &'a str {
         .unwrap_or(original)
 }
 pub fn message(text: &str) -> String {
+    if text.starts_with("Hangar dolu.") {
+        return "Hangar full. Docking clearance denied; wait outside until a berth is available.".into();
+    }
     if let Some(s) = EN["messages"][text].as_str() {
         return s.to_owned();
     }

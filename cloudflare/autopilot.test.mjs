@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
-import { navigablePath, sampleFlight } from "./autopilot-path.js";
+import { navigablePath, sampleFlight, flightTrack, dockingPort } from "./autopilot-path.js";
 import worker from "./worker.js";
 
 test("a blocking planet adds a real, sphere-clear detour", () => {
@@ -169,4 +169,77 @@ test("authenticated zero-hull loss ends autopilot and retries cannot charge reco
     assert.equal(deniedRetry.pilot.credits,700);
     assert.deepEqual(deniedRetry.pilot.pos,denied.pilot.pos);
   } finally { sql.close(); }
+});
+
+
+test("station routes approach the same fixed entrance from front, sides and rear before landing", () => {
+  for (const kind of ["hub","outpost","research","refinery","mining","shipyard","construction"]) {
+    const station = {id:"port",kind,pos:[100,50,300],radius:220,under_construction:kind==="construction"};
+    const port = dockingPort(station);
+    for(const offset of [[0,0,-500],[500,0,0],[-500,0,0],[0,0,500],[0,500,0]]) {
+      const start=station.pos.map((p,i)=>p+offset[i]);
+      const track=flightTrack({from:"test",start,destination:station.pos,sameSystem:true,bodies:[],speed:350,station,now:10});
+      assert.ok(track,kind+" "+offset);
+      assert.deepEqual(track.points.at(-2),port.approach);
+      assert.deepEqual(track.points.at(-1),port.berth);
+      const dockStart=track.arrive_unix-track.dock_seconds;
+      for(let i=0;i<100;i++) {
+        const p=sampleFlight(track,10+(dockStart-10)*i/100);
+        assert.ok(Math.hypot(...p.pos.map((x,j)=>x-station.pos[j]))>=station.radius*1.18-0.001,kind);
+      }
+      const before=sampleFlight(track,dockStart-.00001).pos;
+      const after=sampleFlight(track,dockStart+.00001).pos;
+      assert.ok(Math.hypot(...before.map((x,j)=>x-after[j]))<.02);
+      assert.equal(sampleFlight(track,dockStart+.1).stage,"docking");
+      assert.deepEqual(sampleFlight(track,track.arrive_unix).pos,port.berth);
+    }
+  }
+});
+
+
+test("hangar clearance counts active berths and atomically reserves the last space", async () => {
+  const {sql,DB}=fixture();
+  const oldClock=Date.now;
+  const now=1820025000; Date.now=()=>now*1000;
+  const st="yorunge_pazari";
+  const insert=sql.prepare("INSERT INTO pilots(pilot_name,token,pass_hash,system_id,pos_x,pos_y,pos_z,fuel,docked_station_id,last_seen_unix) VALUES (?,?,'','merkez',4200,240,6900,95,?,?)");
+  const post=async(token,body)=> {
+    const res=await worker.fetch(new Request("https://test.invalid/api/action",{method:"POST",body:JSON.stringify({token,...body})}),{DB});
+    return {status:res.status,data:await res.json()};
+  };
+  try {
+    // Five active dockmates. An abandoned character from yesterday does not
+    // take up the sixth live berth.
+    for(let i=0;i<5;i++) insert.run("Dock "+i,String(i).repeat(64),st,now);
+    insert.run("Old dock","7".repeat(64),st,now-86400);
+    const a="a".repeat(64),b="b".repeat(64);
+    insert.run("Arrival A",a,null,now);insert.run("Arrival B",b,null,now);
+    const cmd={cmd:"start_autopilot",system_id:"merkez",station_id:st};
+    const both=await Promise.all([post(a,cmd),post(b,cmd)]);
+    assert.deepEqual(both.map(x=>x.status).sort(),[200,409]);
+    const win=both.find(x=>x.status===200);
+    assert.equal(win.data.sync.hangars[st].capacity,6);
+    assert.equal(win.data.sync.hangars[st].free,0);
+    const loss=both.find(x=>x.status===409);
+    assert.equal(loss.data.code,"hangar_full");
+    const winner=both[0].status===200?a:b, loser=winner===a?b:a;
+    assert.equal((await post(winner,{cmd:"cancel_autopilot"})).status,200);
+    const cleared=await post(loser,cmd);
+    assert.equal(cleared.status,200);
+    assert.equal(cleared.data.sync.hangars[st].free,0);
+  } finally {Date.now=oldClock;sql.close();}
+});
+
+
+test("a pilot already in front of the entrance is not sent back to the preset waypoint", () => {
+  const st={id:"near",kind:"outpost",pos:[4200,240,7400],radius:190};
+  const start=[4200,267,7108],port=dockingPort(st);
+  const track=flightTrack({from:"test",start,destination:st.pos,sameSystem:true,bodies:[],speed:350,station:st,now:10});
+  assert.ok(track);
+  assert.ok(track.points.at(-2)[2]>=start[2]-8);
+  assert.deepEqual(track.points.at(-1),port.berth);
+  for(let i=0;i<=100;i++) {
+    const t=10+(track.arrive_unix-10)*i/100;
+    assert.ok(sampleFlight(track,t).pos[2]>=start[2]-8);
+  }
 });

@@ -174,9 +174,8 @@ layout(set=0,binding=2) uniform sampler texSampler;
     }
 
 void main(){
-  // In the docking cinematic only, remove the closed low-poly pressure
-  // door and any shell faces in the existing detailed hangar's flight lane.
-  // Normal flight still renders the original complete station model.
+  // Fixed authored port: the detailed hangar and flight lane are present
+  // in world space, not substituted after the approach.
   if (uRingColor.x > 0.5) {
     vec2 port = vLocalPos.xy * uScale + uRingColor.yz;
     // Cut the complete flight channel, including any terminal skin in

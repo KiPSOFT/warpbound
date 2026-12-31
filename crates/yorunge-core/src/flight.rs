@@ -87,6 +87,7 @@ pub struct ServerFlightTrack {
     pub server_clock: f64,
     pub duration: f64,
     pub station: bool,
+    pub dock_seconds: f64,
     pub warp: bool,
     pub offset: Vec3,
 }
@@ -112,21 +113,37 @@ impl ServerFlightTrack {
         Some(Self {
             id, points, length, playhead:elapsed, server_clock:elapsed, duration,
             station:value.get("station").and_then(|v| v.as_bool()).unwrap_or(false),
+            dock_seconds:value.get("dock_seconds").and_then(|v| v.as_f64()).filter(|v| v.is_finite()).unwrap_or(0.).clamp(0.,duration),
             warp:value.get("warp").and_then(|v| v.as_bool()).unwrap_or(false),
             offset:Vec3::ZERO,
         })
     }
 
     pub fn point_at(&self, elapsed: f64) -> Option<Vec3> {
-        let mut left = (elapsed / self.duration).clamp(0.0,1.0) * self.length;
-        for pair in self.points.windows(2) {
+        let mut points = self.points.as_slice();
+        let mut duration = self.duration;
+        let mut length = self.length;
+        if self.dock_seconds > 0. && points.len() >= 2 {
+            let start = self.duration - self.dock_seconds;
+            let a = points[points.len()-2];
+            let b = points[points.len()-1];
+            if elapsed >= start {
+                let t = ((elapsed-start)/self.dock_seconds).clamp(0.,1.);
+                return Some(a.lerp(b, 1. - (1.-t).powf(1.6)));
+            }
+            length -= a.dist(b);
+            duration = start.max(0.001);
+            points = &points[..points.len()-1];
+        }
+        let mut left = (elapsed / duration).clamp(0.0,1.0) * length;
+        for pair in points.windows(2) {
             let segment = pair[0].dist(pair[1]);
             if segment > 1e-6 && left <= segment {
                 return Some(pair[0].lerp(pair[1],left/segment));
             }
             left -= segment;
         }
-        self.points.last().copied()
+        points.last().copied()
     }
 }
 

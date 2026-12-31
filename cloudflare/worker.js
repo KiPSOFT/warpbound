@@ -24,7 +24,7 @@ import { campaignConfig, campaignSnapshot, ensureKragorCampaign, kragorCampaignA
 const campaignSettings = new WeakMap();
 const configForCampaign = db => campaignSettings.get(db) || campaignConfig();
 
-import { flightTrack, sampleFlight, flightWire } from "./autopilot-path.js";
+import { flightTrack, sampleFlight, flightWire, dockingPort } from "./autopilot-path.js";
 import { relocateFrontierStations } from "./frontier-station-layout.js";
 import { ensurePilotEmailSchema, emailPreferences, handlePilotEmailLink, registerPilotEmail,
   runPilotEmailTick, setEmailPreferences, resendVerification } from "./pilot-email.js";
@@ -97,6 +97,10 @@ async function recordMissionCompletion(db, p, mission, reward, now) {
       p.exploration_json = JSON.stringify(exp);
       p._firstFlightCompletion = params;
     }
+    return;
+  }
+  if (p._hangarTarget) {
+    (p._hangarCompletions ||= []).push(params);
     return;
   }
   await db.prepare(MISSION_COMPLETION_SQL + " VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)").bind(...params).run();
@@ -770,14 +774,22 @@ async function advancePilotTimers(db, pilotRow) {
       const dynWorld = await loadDynamicUniverse(db, BASE_WORLD);
       const requestedStation = ap.target_station_id ? dynWorld.allStations[ap.target_station_id] : null;
       const deniedDock = deniesSafeDock(pilotRow.wanted_until, requestedStation, now);
-      const st = deniedDock ? null : requestedStation;
+      // An inbound route owns a reservation already. Recheck only in case
+      // another parked pilot returned online or guest presence changed.
+      const fullDock = requestedStation && !deniedDock && await hangarFull(db,requestedStation,pilotRow.pilot_name,now);
+      const st = deniedDock || fullDock ? null : requestedStation;
       const tb = ap.target_body_id ? dynWorld.allBodies[ap.target_body_id] : null;
       if (st) {
+        pilotRow._hangarTarget=st;
         pilotRow.pos_x = st.pos[0];
         pilotRow.pos_y = st.pos[1];
         pilotRow.pos_z = st.pos[2];
         pilotRow.docked_station_id = st.id;
         pilotRow.last_notice = `${st.name} istasyonuna başarıyla yanaşıldı.`;
+      } else if (fullDock) {
+        [pilotRow.pos_x,pilotRow.pos_y,pilotRow.pos_z]=dockingPort(requestedStation).approach;
+        pilotRow.docked_station_id=null;
+        pilotRow.last_notice="Hangar dolu. Yanaşma izni verilmedi; boş yer açılmasını bekleyin.";
       } else if (deniedDock) {
         pilotRow.pos_x = requestedStation.pos[0];
         pilotRow.pos_y = requestedStation.pos[1] + (requestedStation.dock_r || 620) + 500;
@@ -856,12 +868,45 @@ async function advancePilotTimers(db, pilotRow) {
   return true;
 }
 
+// The capacity counts active guest/docked pilots plus already-cleared
+// inbound registered pilots. Old parked accounts do not reserve a live slot.
+const hangarCapacity = st => st.under_construction ? 2 : 6;
+const HANGAR_OCCUPANTS = `
+  SELECT docked_station_id AS station_id,pilot_name AS occupant FROM pilots
+    WHERE docked_station_id IS NOT NULL AND last_seen_unix >= ?1
+  UNION
+  SELECT json_extract(autopilot_json,'$.target_station_id'),pilot_name FROM pilots
+    WHERE autopilot_json IS NOT NULL
+      AND json_extract(autopilot_json,'$.target_station_id') IS NOT NULL
+      AND json_extract(autopilot_json,'$.arrive_unix') >= ?1
+  UNION
+  SELECT docked_station_id,guest_id FROM guests
+    WHERE docked_station_id IS NOT NULL AND last_seen_unix >= ?1
+`;
+async function hangarSnapshot(db,world,now,exclude=null) {
+  const {results} = await db.prepare(`SELECT station_id,COUNT(*) AS n FROM (${HANGAR_OCCUPANTS})
+    WHERE occupant<>COALESCE(?2,'') GROUP BY station_id`).bind(now-PRESENCE_TTL_SEC,exclude).all();
+  const counts = Object.fromEntries((results||[]).map(row=>[row.station_id,Number(row.n)]));
+  return Object.fromEntries(Object.values(world.allStations).map(st=>{
+    const capacity=hangarCapacity(st),used=counts[st.id]||0;
+    return [st.id,{capacity,used,free:Math.max(0,capacity-used)}];
+  }));
+}
+async function hangarFull(db,st,pilot,now) {
+  const row=await db.prepare(`SELECT COUNT(*) AS n FROM (${HANGAR_OCCUPANTS})
+    WHERE station_id=?2 AND occupant<>?3`).bind(now-PRESENCE_TTL_SEC,st.id,pilot).first();
+  return Number(row?.n||0)>=hangarCapacity(st);
+}
+const fullHangarResponse=()=>jsonResp({ok:false,error:"Hangar dolu. Yanaşma izni verilmedi; boş yer açılmasını bekleyin.",
+  error_en:"Hangar full. Docking clearance denied; wait outside until a berth is available.",code:"hangar_full"},409);
+
 async function savePilot(db, p, create = false) {
   const maxHull = (SHIPS[p.ship_id] && SHIPS[p.ship_id].base_hull) || 100;
   const hullVal = typeof p.hull === "number" && Number.isFinite(p.hull) ? Math.max(0, Math.min(maxHull, p.hull)) : maxHull;
   // A gameplay request that read the pilot before a construction delivery committed
   // may not write an old cargo balance (or credit total) over that delivery.
   // Record both the new and pre-purchase balances atomically with the save.
+  const capacityGuard = !create && p._hangarTarget;
   const stmt = db.prepare(
     `INSERT ${create ? "" : "OR REPLACE"} INTO pilots (
       pilot_name, email, pass_hash, token, system_id, pos_x, pos_y, pos_z,
@@ -873,7 +918,9 @@ async function savePilot(db, p, create = false) {
     ${create ? "" : `WHERE COALESCE((SELECT MAX(seq) FROM station_delivery_receipts WHERE pilot_name = ?1), 0) = ?24
       AND COALESCE((SELECT MAX(seq) FROM convoy_raids WHERE pilot_name = ?1), 0) = ?25
       AND EXISTS (SELECT 1 FROM pilots WHERE pilot_name=?1 AND token=?4 AND pass_hash=?3
-        AND COALESCE(json_extract(exploration_json,'$.first_flight_job'),0)=?26)`}`
+        AND COALESCE(json_extract(exploration_json,'$.first_flight_job'),0)=?26)
+      ${capacityGuard ? `AND (SELECT COUNT(*) FROM (${HANGAR_OCCUPANTS.replaceAll("?1","?27")})
+           WHERE station_id=?28 AND occupant<>?1) < ?29` : ""}`}`
   );
   const params = [
     p.pilot_name, p.email || "", p.pass_hash, p.token, p.system_id, p.pos_x, p.pos_y, p.pos_z,
@@ -882,14 +929,20 @@ async function savePilot(db, p, create = false) {
     p.exploration_json, p.last_notice || "", p.last_seen_unix || nowUnix(),
   ];
   if (!create) params.push(p.delivery_seq, p.piracy_seq || 0, p.first_flight_seq || 0);
+  if (capacityGuard) params.push(p.last_seen_unix-PRESENCE_TTL_SEC,capacityGuard.id,hangarCapacity(capacityGuard));
   const write = stmt.bind(...params);
-  const [result] = p._firstFlightCompletion
-    ? await db.batch([write, db.prepare(MISSION_COMPLETION_SQL +
-      " SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 WHERE changes()=1").bind(...p._firstFlightCompletion)])
+  const completions=[...(p._hangarCompletions||[]),...(p._firstFlightCompletion?[p._firstFlightCompletion]:[])];
+  // The slot, cargo/credits and mission receipts commit together. In a
+  // last-berth race, a rejected clearance cannot record a delivery.
+  const [result] = completions.length
+    ? await db.batch([write,...completions.map(params=>db.prepare(MISSION_COMPLETION_SQL +
+      " SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10 WHERE changes()=1").bind(...params))])
     : [await write.run()];
   if (result.meta.changes === 1) {
     p.first_flight_seq = Number(parseJsonSafe(p.exploration_json, {}).first_flight_job) || 0;
     delete p._firstFlightCompletion;
+    delete p._hangarTarget;
+    delete p._hangarCompletions;
     return true;
   }
   return false;
@@ -1128,6 +1181,7 @@ async function buildSyncPayload(db, p, forcePose = false, world = null) {
     force_pose: Boolean(forcePose),
     email_preferences: await emailPreferences(db,p.pilot_name),
     station_delivery_receipts: true,
+    hangars: await hangarSnapshot(db,dynWorld,now),
     pilot: {
       pilot_name: p.pilot_name,
       system_id: mySystem,
@@ -1454,6 +1508,7 @@ export default {
       return jsonResp({
         ok: true,
         self_name: gid,
+        hangars: await hangarSnapshot(db,dynWorld,now),
         remote_players: remotePlayers,
         docked_pilots: dockedPilots,
         station_chat: (stChatRes.results || []).reverse(),
@@ -1824,6 +1879,8 @@ export default {
         if (deniesSafeDock(p.wanted_until, st, now)) {
           return jsonResp({ok:false, error:"Merkez güvenliği yanaşmayı reddetti: aranıyorsunuz.", error_en:"Merkez security denied docking: you are wanted."}, 400);
         }
+        if (await hangarFull(db,st,p.pilot_name,now)) return fullHangarResponse();
+        p._hangarTarget=st;
         p.docked_station_id = st.id;
         [p.pos_x, p.pos_y, p.pos_z] = st.pos;
         p.autopilot_json = null;
@@ -2207,6 +2264,10 @@ export default {
           return jsonResp({ ok: false, error: "Yakıt tükendi! Otopilot başlatılamaz. Acil ikmal çağırın." }, 400);
         }
         const lowFuelWarn = p.fuel + 1e-6 < fuelCost;
+        if (tSt) {
+          if (await hangarFull(db,tSt,p.pilot_name,now)) return fullHangarResponse();
+          p._hangarTarget=tSt;
+        }
         p.docked_station_id = null;
         [p.pos_x, p.pos_y, p.pos_z] = startPos;
         const targetName = tSt ? tSt.name : (tBody ? tBody.name : tSys.name);
@@ -2248,7 +2309,7 @@ export default {
         const track = flightTrack({
           from:p.system_id,start:curPos,destination:targetPos,sameSystem:true,
           bodies:Object.values(allBodies).filter(b=>b.system_id===p.system_id),speed:cruiseSpeed,
-          station:ap.target_station_id,now:Date.now()/1000,
+          station:ap.target_station_id ? allStations[ap.target_station_id] : null,now:Date.now()/1000,
         });
         if (!track) return jsonResp({ok:false,error:"Güvenli turbo rotası bulunamadı.",error_en:"No safe turbo approach was found."},400);
         const eta = Math.ceil(track.arrive_unix-track.start_unix);
@@ -2479,7 +2540,10 @@ export default {
         syncExp.visited_systems.push(p.system_id);
         p.exploration_json = JSON.stringify(syncExp);
       }
-      if (!await savePilot(db, p)) return conflictResponse();
+      if (!await savePilot(db, p)) {
+        if (p._hangarTarget && await hangarFull(db,p._hangarTarget,p.pilot_name,now)) return fullHangarResponse();
+        return conflictResponse();
+      }
       if (cmd === "emergency_refuel" && emergencyShortfall >= caps.maxFuel * 0.30 && !p.docked_station_id) {
         await recordStationServiceSignal(db, p, "emergency_refuel", now).catch(() => {});
       }

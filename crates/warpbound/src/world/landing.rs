@@ -335,6 +335,53 @@ mod tests {
     }
 
     #[test]
+    fn world_space_final_approach_clears_authored_hangar() {
+        use yorunge_core::{Simulation,universe::StationKind::*};
+        macro_rules! assets {
+            ($($id:literal),*) => { [$(($id, &include_bytes!(concat!("../../assets/", $id, ".mesh"))[..])),*] }
+        }
+        let ships = assets!("mekik","madenci","yuk_gemisi","poyraz","siper","atlas","kesif");
+        let station_meshes = assets!("hub","research","outpost","mining","refinery","shipyard","construction_station");
+        let sim=Simulation::new();
+        let mut st=sim.universe.find_station("yorunge_pazari").unwrap().1.clone();
+        // Minimum authored station radius; larger ports have more clearance.
+        let bay=triangles(include_bytes!("../../assets/bay.mesh"),Vec3::ZERO,1.);
+        let hangar=triangles(include_bytes!("../../assets/shuttlebay.mesh"),Vec3::ZERO,1.);
+        let gallery=triangles(include_bytes!("../../assets/pedestrian_gallery.mesh"),Vec3::ZERO,1.);
+        let construction=triangles(include_bytes!("../../assets/construction_hangar.mesh"),Vec3::ZERO,1.);
+        for ((name,mesh),kind) in station_meshes.into_iter().zip([TradeHub,Research,Outpost,MiningPost,Refinery,Shipyard,Outpost]) {
+            st.kind=kind;
+            st.under_construction=name=="construction_station";
+            let port=st.docking_port();
+            let (origin,scale,_)=exterior(name);
+            let shell=triangles(mesh,origin,scale);
+            let a=port.approach.sub(port.origin).scale(1./port.scale);
+            let b=port.berth.sub(port.origin).scale(1./port.scale);
+            for (id,hull) in ships {
+                let n=u32::from_le_bytes(hull[..4].try_into().unwrap()) as usize;
+                let hull=Bounds::from_vertices(&hull[4..4+n*40]);
+                for i in 0..=96 {
+                    let t=i as f64/96.;
+                    let mut pos=a.lerp(b,t);
+                    let size=player_ship_scale(id)/port.scale;
+                    let settle=(pos.z/20.).clamp(0.,1.);
+                    let settle=settle*settle*(3.-2.*settle);
+                    let floor=if st.under_construction {-7.85}else{-8.};
+                    pos.y=pos.y*(1.-settle)+(floor+1.2-hull.min.y*size)*settle;
+                    let shot=Shot{ship:pos,axes:Basis::identity(),scale:size,
+                        eye:pos.sub(Vec3::new(0.,-3.5,43.8).scale(1./port.scale)),
+                        camera:Basis::identity(),shadow_radius:0.,shadow:Vec3::ZERO};
+                    let bounds=hull_box(hull,shot);
+                    assert!(!intersects(&shell,bounds,true),"{name}/{id} shell {i}: {:?}",pos);
+                    let inner=if st.under_construction {intersects(&construction,bounds,false)}
+                        else {intersects(&bay,bounds,false)||intersects(&hangar,bounds,false)||intersects(&gallery,bounds,false)};
+                    assert!(!inner,"{name}/{id} runway {i}: {:?}",pos);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pedestrian_geometry_and_body_envelopes_are_separate_from_flight_deck() {
         use crate::world::crew::{gallery_routes, pose, GALLERY_FLOOR};
         let gallery = triangles(include_bytes!("../../assets/pedestrian_gallery.mesh"), Vec3::ZERO, 1.);

@@ -86,26 +86,58 @@ function samplePath(points, progress) {
   return last;
 }
 
+// Keep in sync with Station::docking_port (authored meshes face -Z).
+export function dockingPort(st) {
+  const dims = {hub:[-.57,.49,.30],trade_hub:[-.57,.49,.30],research:[-.54,.39,.27],
+    outpost:[-.91818,.35107,.24305],mining:[-.50,.40,.28],mining_post:[-.50,.40,.28],
+    refinery:[-.72,.41,.29],shipyard:[-.77,.36,.25]};
+  const [front,width,height] = st.under_construction ? [-.91,1.84,.84] : (dims[st.kind] || dims.outpost);
+  const mouth = st.under_construction ? -45 : -92.5;
+  const radius = st.radius || 220, exterior = 1.18*radius;
+  const scale = exterior / (st.under_construction ? 65 : Math.max(38/width,28/height));
+  const origin = sub(st.pos,[0,st.under_construction ? .1*exterior : 0,mouth*scale-front*exterior]);
+  return {origin, scale, mouth, approach:[origin[0],origin[1],st.pos[2]-radius*1.38-180],
+    berth:add(origin,[0,-scale,20*scale])};
+}
+
 export function flightTrack({from,start,destination,sameSystem,bodies,speed,warpSeconds,station,now}) {
+  const port = station && typeof station === "object" ? dockingPort(station) : null;
+  let goal = port ? port.approach : destination;
+  if(port && sameSystem) {
+    const front=port.origin[2]+port.mouth*port.scale;
+    if(Math.hypot(start[0]-port.origin[0],start[1]-port.origin[1])<=75 && start[2]<front-20) {
+      goal=[port.origin[0],port.origin[1],clamp(start[2],port.approach[2],front-80)];
+    }
+  }
+  // Never take the shortcut through the outer station hull when arriving from
+  // the side/back. The only permitted penetration is the final entrance lane.
+  const obstacles = port ? [...bodies,{id:"docking_hull",kind:"body",pos:station.pos,
+    radius:(station.radius || 220)*1.18}] : bodies;
   let points;
   if(sameSystem) {
-    points = navigablePath(start,destination,bodies);
+    points = navigablePath(start,goal,obstacles);
   } else {
-    // Near-port emergence is intentional, and happens once, during warp.
     const offsets = [[0,45,-1850],[0,45,1850],[1850,45,0],[-1850,45,0],[0,1850,0]];
     for(const offset of offsets) {
-      points = navigablePath(add(destination,offset),destination,bodies);
+      points = navigablePath(add(goal,offset),goal,obstacles);
       if(points) break;
     }
   }
   if(!points) return null;
-  const cruise = Math.max(2,Math.ceil(lengthOfPath(points)/Math.max(95,speed)+(station?1.3:0)));
+  const cruise = Math.max(1,Math.ceil(lengthOfPath(points)/Math.max(95,speed)));
+  let dockSeconds = 0;
+  if (port) {
+    const finalPath = navigablePath(goal,port.berth,bodies);
+    if (!finalPath || finalPath.length!==2) return null;
+    dockSeconds = Math.max(4, Math.ceil(distance(goal,port.berth)/130));
+    points.push(port.berth);
+  }
+  const duration = port ? cruise+dockSeconds : Math.max(2,Math.ceil(lengthOfPath(points)/Math.max(95,speed)+(station?1.3:0)));
   return {
-    id:crypto.randomUUID(),
-    source_system_id:from, start_pos:start,
+    id:crypto.randomUUID(), source_system_id:from, start_pos:start,
     start_unix:now, approach_unix:now+(sameSystem?0:warpSeconds),
-    arrive_unix:now+(sameSystem?0:warpSeconds)+cruise, points,
-    station:Boolean(station), warp:!sameSystem,
+    arrive_unix:now+(sameSystem?0:warpSeconds)+duration, points,
+    station:Boolean(station), warp:!sameSystem, dock_seconds:dockSeconds,
   };
 }
 
@@ -117,11 +149,16 @@ export function sampleFlight(track, now) {
   }
   const duration = track.arrive_unix-track.approach_unix;
   const elapsed = clamp(now-track.approach_unix,0,duration);
-  const linear = elapsed/duration;
-  // Both client and server sample the same arc-length along the safe path.
-  return { pos:samplePath(track.points,linear),
-    stage:track.warp && elapsed<1.1 ? "warp_arrival" :
-      track.station && duration-elapsed<1.3 ? "docking" : "cruising" };
+  const dockSeconds = track.dock_seconds || 0;
+  const dockStart = duration-dockSeconds;
+  const entering = dockSeconds>0 && elapsed>=dockStart;
+  const pos = entering
+    ? (elapsed>=duration ? track.points.at(-1) : add(track.points.at(-2),scale(sub(track.points.at(-1),track.points.at(-2)),
+        1-Math.pow(1-clamp((elapsed-dockStart)/dockSeconds,0,1),1.6))))
+    : samplePath(dockSeconds>0 ? track.points.slice(0,-1) : track.points,
+        elapsed / Math.max(.001,dockStart));
+  return { pos, stage:track.warp && elapsed<1.1 ? "warp_arrival" :
+      track.station && (entering || (!dockSeconds && duration-elapsed<1.3)) ? "docking" : "cruising" };
 }
 
 export function flightWire(ap, now) {
@@ -130,6 +167,6 @@ export function flightWire(ap, now) {
   const t=now-track.approach_unix;
   return {
     id:track.id, elapsed:t, duration:track.arrive_unix-track.approach_unix,
-    points:t>=0 ? track.points : [], station:track.station, warp:track.warp,
+    points:t>=0 ? track.points : [], station:track.station, warp:track.warp, dock_seconds:track.dock_seconds || 0,
   };
 }

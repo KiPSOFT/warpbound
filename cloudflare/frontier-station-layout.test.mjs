@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
 import worker from "./worker.js";
+import { dockingPort } from "./autopilot-path.js";
 import { BASE_WORLD } from "./world-data.js";
 import { FRONTIER_STATION_RELOCATIONS, relocateFrontierStations } from "./frontier-station-layout.js";
 import { stationPositionIsClear, stationServicePosition } from "./station-demand.js";
@@ -65,7 +66,7 @@ test("legacy Frontier ports, docked pilots and approaching routes are migrated o
     assert.match(inFlight.pilot.notice,/İstasyon taşındı/);
     const newTrack = await post("action",{token:approachingToken,cmd:"start_autopilot",system_id:"sinir",station_id:mine.id});
     assert.equal(newTrack.ok,true, JSON.stringify(newTrack).slice(0,300));
-    assert.deepEqual(newTrack.sync.pilot.autopilot.track.points.at(-1),mine.pos);
+    assert.deepEqual(newTrack.sync.pilot.autopilot.track.points.at(-1),dockingPort({kind:"mining",pos:mine.pos,radius:220}).berth);
     await relocateFrontierStations(DB); // another isolate warming up must not cancel this new track
     assert.ok(sql.prepare("SELECT autopilot_json FROM pilots WHERE token=?").get(approachingToken).autopilot_json);
     seconds += Math.ceil(newTrack.sync.pilot.autopilot.eta_sec) + 2;

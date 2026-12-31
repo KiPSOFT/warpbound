@@ -658,6 +658,16 @@ fn tab_contents(
                                 )
                             };
                             ui.label(RichText::new(detail).size(12.).color(DIM));
+                            if kind=="stations" {
+                                if let Some((cap,free))=v["id"].as_str().and_then(|id|s.hangar_availability(id)) {
+                                    let label=if free==0 {
+                                        tr(en,"Hangar dolu","Hangar full").to_owned()
+                                    } else {
+                                        format!("{}: {free}/{cap}",tr(en,"Boş hangar yeri","Free berths"))
+                                    };
+                                    ui.label(RichText::new(label).size(12.).color(if free==0 {RED} else {CYAN}));
+                                }
+                            }
                         },
                         |ui| {
                             if !stars
