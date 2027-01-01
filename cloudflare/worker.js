@@ -1911,9 +1911,7 @@ export default {
         const st = p.docked_station_id ? allStations[p.docked_station_id] : null;
         p.docked_station_id = null;
         if (st) {
-          p.pos_x = st.pos[0];
-          p.pos_y = st.pos[1] + 25;
-          p.pos_z = st.pos[2] - ((st.radius || 220) + 280);
+          [p.pos_x,p.pos_y,p.pos_z]=dockingPort(st).approach;
         }
         msg = st ? `${st.name} istasyonundan ayrılındı.` : "İstasyondan ayrılındı.";
       } else if (cmd === "refuel") {
@@ -2222,8 +2220,7 @@ export default {
         const departurePort = p.docked_station_id && allStations[p.docked_station_id];
         if (departurePort) {
           // Use the same outside-hangar position as an ordinary departure.
-          startPos = [departurePort.pos[0], departurePort.pos[1] + 25,
-            departurePort.pos[2] - ((departurePort.radius || 220) + 280)];
+          startPos = dockingPort(departurePort).approach;
         }
         if (!p.docked_station_id && Array.isArray(body.pos) && body.pos.length === 3) {
           const cp = body.pos.map(Number);

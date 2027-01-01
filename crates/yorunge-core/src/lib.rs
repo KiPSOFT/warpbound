@@ -1748,8 +1748,8 @@ impl Simulation {
     pub fn undock(&mut self) {
         if let Some(st_id) = self.pilot.docked_station_id.take() {
             if let Some((_sys, st)) = self.universe.find_station(&st_id) {
-                self.pilot.pos = st.pos.add(Vec3::new(0.0, 20.0, -(st.dock_radius + 140.0)));
-                self.pilot.basis = Basis::from_forward(Vec3::new(0.0, 0.0, 1.0));
+                self.pilot.pos = st.docking_port().approach;
+                self.pilot.basis = Basis::from_forward(Vec3::new(0.0, 0.0, -1.0));
                 self.pilot.vel = Vec3::ZERO;
                 self.pilot.last_notice = format!("{} istasyonundan ayrılındı.", st.name);
             }
@@ -2255,7 +2255,9 @@ impl Simulation {
                 }
             }
             if let Some(docked) = p.get("docked_station_id") {
+                let departed=self.pilot.docked_station_id.is_some() && docked.as_str().is_none();
                 self.pilot.docked_station_id = docked.as_str().map(str::to_string);
+                if departed { self.pilot.basis=Basis::from_forward(Vec3::new(0.,0.,-1.)); self.pilot.vel=Vec3::ZERO; }
             }
             if let Some(notice) = p.get("notice").and_then(|v| v.as_str()) {
                 if !notice.is_empty() {

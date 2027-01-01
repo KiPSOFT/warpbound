@@ -161,7 +161,7 @@ impl Interface {
         hover: (f64, f64),
     ) -> f32 {
         // Keep the third-person landing shot free of cockpit instruments.
-        if self.docked && (self.entry.is_some() || self.inspect_bay) { return 0.; }
+        if self.docked && (self.entry.is_some() || self.inspect_bay || self.parking.is_some() || self.departing.is_some() || self.departure_sent.is_some()) { return 0.; }
         let a = &s.pilot;
         let (eye, cam) = orbit.map_or((a.pos, a.basis), |o| o.camera(a));
         let center = r.center();

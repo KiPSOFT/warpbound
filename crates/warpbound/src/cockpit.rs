@@ -85,6 +85,11 @@ struct Interface {
     entry: Option<f64>,
     approach_station: Option<String>,
     dock_fade: Option<f64>,
+    park_slot: Option<(String,usize)>,
+    parking: Option<f64>,
+    departing: Option<(f64,Value)>,
+    departure_sent: Option<f64>,
+    motion_time: f64,
     loss: loss::Transition,
     mouse_blocked: bool,
     last_hull: Option<f64>,
@@ -171,8 +176,15 @@ impl Cockpit {
         }
         approach::progress(self.ui.entry, self.state.egui_ctx().input(|i| i.time))
     }
+    pub fn park_slot(&self) -> Option<usize> { self.ui.park_slot.as_ref().map(|(_,slot)|*slot) }
+    pub fn parking_motion(&self) -> Option<(f64,bool)> {
+        let now=self.ui.motion_time;
+        self.ui.departing.as_ref().map(|(start,_)|(((now-start)/approach::DEPART_DURATION).clamp(0.,1.),true))
+            .or_else(||self.ui.departure_sent.map(|_|(1.,true)))
+            .or_else(||self.ui.parking.map(|start|(((now-start)/(approach::PARK_DURATION-0.7)).clamp(0.,1.),false)))
+    }
     pub fn entry_active(&self) -> bool {
-        self.ui.entry.is_some() || self.ui.dock_fade.is_some()
+        self.ui.entry.is_some() || self.ui.dock_fade.is_some() || self.parking_motion().is_some()
     }
     pub fn entry_phase(&self) -> u8 {
         self.ui.entry.map_or(0, |start| {
@@ -255,7 +267,7 @@ impl Cockpit {
             self.ui.reset_touch_flight();
             return true;
         }
-        if !self.menu() && self.ui.entry.is_none() && DeckWalk::available(&s.pilot)
+        if !self.menu() && self.ui.entry.is_none() && self.parking_motion().is_none() && DeckWalk::available(&s.pilot)
             && self.ui.docked == s.pilot.docked_station_id.is_some() {
             self.ui.reset_touch_flight();
             self.ui.inspect_bay = false;
@@ -289,6 +301,7 @@ impl Cockpit {
             || self.ui.quick_chat.open
             || self.ui.net.session_replaced
             || self.ui.entry.is_some()
+            || self.parking_motion().is_some()
     }
     pub fn guide_active(&self) -> bool {
         self.ui.guide_open || self.ui.net.session_replaced
@@ -373,6 +386,7 @@ impl Cockpit {
             }
             return;
         }
+        if ui.parking.is_some() || ui.departing.is_some() || ui.departure_sent.is_some() { return; }
         if ui.entry.is_some() {
             if matches!(k, Escape | KeyM) {
                 ui.entry = None;
@@ -592,6 +606,11 @@ impl Interface {
             entry: None,
             approach_station: None,
             dock_fade: None,
+            park_slot: None,
+            parking: None,
+            departing: None,
+            departure_sent: None,
+            motion_time: 0.,
             loss: loss::Transition::default(),
             mouse_blocked: false,
             last_hull: None,
@@ -658,7 +677,43 @@ impl Interface {
             self.until = s.time_sec + 5.;
         }
     }
-    fn command(&mut self, s: &mut Simulation, mut cmd: Value) {
+    fn select_park_slot(&mut self,s:&Simulation, fresh:bool) {
+        let Some(id)=s.pilot.docked_station_id.as_deref() else {self.park_slot=None;return;};
+        if self.park_slot.as_ref().is_some_and(|(sid,_)|sid==id) && !fresh {return;}
+        let Some((_,station))=s.universe.find_station(id) else{return;};
+        let cap=station.hangar_capacity() as usize;
+        let occupied=s.remote_players.iter().filter(|p|p.docked_station_id.as_deref()==Some(id)
+            && s.time_sec-p.last_sync_sec<45.).count();
+        let saved=if fresh {None} else { storage::read("warpbound_park_slot")
+            .and_then(|v|serde_json::from_str::<Value>(&v).ok())
+            .filter(|v|v["station"].as_str()==Some(id))
+            .and_then(|v|v["slot"].as_u64()).map(|n|n as usize).filter(|&n|n<cap) };
+        let slot=saved.unwrap_or(occupied.min(cap-1));
+        self.park_slot=Some((id.to_owned(),slot));
+        if self.net.persistent {
+            storage::write("warpbound_park_slot",Some(&json!({"station":id,"slot":slot}).to_string()));
+        }
+    }
+    fn command(&mut self, s: &mut Simulation, cmd: Value) {
+        if self.parking.is_some() || self.departing.is_some() || self.departure_sent.is_some() { return; }
+        if matches!(cmd["cmd"].as_str(),Some("undock"|"start_autopilot")) && s.pilot.docked_station_id.is_some() {
+            // Validate a requested onward route before leaving the berth.
+            if cmd["cmd"]=="start_autopilot" {
+                if let Some(id)=cmd["station_id"].as_str() {
+                    if s.pilot.docked_station_id.as_deref()!=Some(id) && s.hangar_availability(id).is_some_and(|(_,free)|free==0) {
+                        self.toast=tr(self.en,"Hangar dolu. Yanaşma izni verilmedi.","Hangar full. Docking clearance denied.").into();
+                        self.until=s.time_sec+4.;return;
+                    }
+                }
+            }
+            self.select_park_slot(s,false);
+            self.departing=Some((s.time_sec,cmd));
+            self.menu=false;self.inspect_bay=false;self.manual_cruise=false;self.reset_touch_flight();
+            return;
+        }
+        self.execute_command(s,cmd);
+    }
+    fn execute_command(&mut self, s: &mut Simulation, mut cmd: Value) {
         if cmd["cmd"] == "dock" {
             if s.pilot.autopilot.is_some() || self.net.autopilot_pending() { return; }
             if let Some(st) = s.nearby_docking_target() {
@@ -804,6 +859,7 @@ impl Interface {
             if self.deck_walk.take().is_some() { self.walk_exit_pending = true; }
             self.reset_touch_flight();
             self.entry = None;
+            self.parking=None; self.departing=None;self.departure_sent=None;self.park_slot=None;
             self.menu = false;
             self.guide_open = false;
             self.inspect_bay = false;
@@ -834,6 +890,21 @@ impl Interface {
         let en = self.en;
         let was_online = self.net.online();
         self.tick_network(s);
+        self.motion_time=s.time_sec;
+        if let Some((start,_))=&self.departing {
+            if s.time_sec-*start>=approach::DEPART_DURATION {
+                let (_,cmd)=self.departing.take().unwrap();
+                if s.pilot.docked_station_id.is_some() {
+                    self.execute_command(s,cmd);
+                    if s.pilot.docked_station_id.is_none() {self.dock_fade=Some(ctx.input(|i|i.time));}
+                    if s.pilot.docked_station_id.is_some() && self.net.online() {self.departure_sent=Some(s.time_sec);}
+                }
+            }
+        }
+        if self.departure_sent.is_some_and(|start|s.pilot.docked_station_id.is_none()||s.time_sec-start>8.) {
+            self.departure_sent=None;
+            self.dock_fade=Some(ctx.input(|i|i.time));
+        }
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
         let mobile = mobile::Layout::new(rect, self.touch_ui);
@@ -1033,8 +1104,9 @@ impl Interface {
             self.refresh = 0.;
             self.entry = None;
             if docked {
+                self.select_park_slot(s,true);
                 if self.approach_station.as_deref() == s.pilot.docked_station_id.as_deref() {
-                    self.dock_fade = Some(now);
+                    self.parking=Some(s.time_sec);
                 } else {
                     self.entry = Some(now);
                 }
@@ -1043,6 +1115,12 @@ impl Interface {
                 self.tab = 2;
                 *orbit = None;
             }
+        }
+        if docked {self.select_park_slot(s,false);} else {
+            self.park_slot=None;self.parking=None;self.departing=None;self.departure_sent=None;
+        }
+        if self.parking.is_some_and(|start|s.time_sec-start>=approach::PARK_DURATION) {
+            self.parking=None;self.dock_fade=Some(now);
         }
         self.approach_station = s.pilot.autopilot.as_ref()
             .filter(|ap| ap.target_system_id == s.pilot.system_id)
@@ -1074,6 +1152,24 @@ impl Interface {
         let mut command = None;
         let painter = ctx.layer_painter(LayerId::background());
         let height = self.paint(&painter, rect, s, orbit.as_ref(), hover);
+        if self.parking.is_some() || self.departing.is_some() || self.departure_sent.is_some() {
+            self.mouse_blocked=true;
+            let (label,p)=if let Some((start,_))=&self.departing {
+                (tr(en,"PARK ALANINDAN AYRILIYOR","DEPARTING BERTH"),((s.time_sec-start)/approach::DEPART_DURATION).clamp(0.,1.))
+            } else if self.departure_sent.is_some() {
+                (tr(en,"KULE ONAYI BEKLENİYOR","AWAITING CLEARANCE"),1.)
+            } else {
+                (tr(en,"PARK ALANINA YERLEŞİYOR","MOVING TO BERTH"),((s.time_sec-self.parking.unwrap_or(s.time_sec))/approach::PARK_DURATION).clamp(0.,1.))
+            };
+            let at=pos2(rect.center().x,rect.bottom()-height-35.);
+            let slot=self.park_slot.as_ref().map_or(1,|(_,i)|i+1);
+            let box_r=Rect::from_center_size(at,vec2((rect.width()-20.).min(350.),48.));
+            painter.rect_filled(box_r,6.,Color32::from_black_alpha(210));
+            text(&painter,at-vec2(0.,5.),format!("{} · {}",label,slot),12.,CYAN);
+            let left=box_r.left_bottom()+vec2(10.,-6.);
+            painter.line_segment([left,left+vec2((box_r.width()-20.)*p as f32,0.)],Stroke::new(2_f32,GOLD));
+            return;
+        }
         if let Some(start) = self.entry {
             self.mouse_blocked = true;
             let t = ((now - start) / approach::DURATION) as f32;
@@ -2013,6 +2109,9 @@ impl Interface {
                         self.menu = true;
                     }
                     if docked {
+                        if let Some((_,slot))=&self.park_slot {
+                            notice(ui,DIM,format!("{} {}",tr(en,"PARK ALANI","BERTH"),slot+1));
+                        }
                         if nav::frontier::docked_status(ui, s, &self.net, en, true) {
                             self.tab = 2;
                             self.menu = true;
@@ -3041,7 +3140,12 @@ mod tests {
             &mut s,
             json!({"cmd":"start_autopilot","system_id":"merkez","station_id":"yorunge_pazari"}),
         );
-        assert!(s.pilot.autopilot.is_some() && !ui.menu);
+        assert!(ui.departing.is_some() && s.pilot.docked_station_id.is_some() && s.pilot.autopilot.is_none());
+        let berth=ui.park_slot.clone();
+        s.time_sec+=approach::DEPART_DURATION+0.1;
+        let _=ctx.run(RawInput::default(),|ctx|ui.show(ctx,&mut s,&mut orbit,(0.,0.)));
+        assert!(s.pilot.autopilot.is_some() && !ui.menu && s.pilot.docked_station_id.is_none());
+        assert!(berth.is_some() && ui.departing.is_none());
         ui.command(&mut s, json!({"cmd":"cancel_autopilot"}));
         assert!(s.pilot.autopilot.is_none());
     }

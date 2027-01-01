@@ -203,23 +203,23 @@ fn remote_ship_mesh(ship_name: &str) -> (&'static str, f64) {
 
 // Retain every original pad, walkway and ship model. Only real occupied
 // pilot berths get a parked hull; the other pads remain visibly empty.
-fn parked_hangar_ships(sim: &Simulation, station_id: &str) -> Vec<(&'static str,Vec3,f64,Vec3)> {
+fn parked_hangar_ships(sim: &Simulation, station_id: &str, building:bool, own_slot:Option<usize>, meshes:&HashMap<&'static str,Mesh>) -> Vec<(&'static str,Vec3,f64,Vec3)> {
     let mut pilots: Vec<_> = sim.remote_players.iter()
-        .filter(|p|p.docked_station_id.as_deref()==Some(station_id)).collect();
+        .filter(|p|p.docked_station_id.as_deref()==Some(station_id) && sim.time_sec-p.last_sync_sec<45.).collect();
     pilots.sort_by(|a,b|a.pilot_name.cmp(&b.pilot_name));
-    let pads = [
-        (-11.5,-6.55,21.,0.65,0.76),(-10.5,-6.45,36.5,0.55,0.84),
-        (-10.,-6.40,47.,0.42,0.91),(11.5,-6.30,21.,-0.65,0.76),
-        (10.5,-6.55,36.5,-0.55,0.84),(10.,-6.45,47.,-0.42,0.91),
-    ];
-    pilots.into_iter().zip(pads).map(|(pilot,(x,y,z,dx,dz))| {
+    let pads = (0..if building {2}else{6}).filter(|i|Some(*i)!=own_slot);
+    pilots.into_iter().zip(pads).map(|(pilot,slot)| {
         let (mesh,_)=remote_ship_mesh(&pilot.ship_name);
-        (mesh,Vec3::new(x,y,z),player_ship_scale(mesh)*0.16,Vec3::new(dx,0.,dz))
+        let bounds=meshes[mesh].ship_bounds.expect("remote hull bounds");
+        let (pos,basis,scale)=landing::parked_pose(bounds,player_ship_scale(mesh),building,slot);
+        (mesh,pos,scale,basis.forward)
     }).collect()
 }
 
 pub struct World {
     pub bay_progress: f64,
+    pub park_slot: Option<usize>,
+    pub parking_motion: Option<(f64,bool)>,
     pub bay_camera: Option<(f64, f64)>,
     pub bay_look: (f64, f64),
     pub orbit: Option<crate::orbit::Orbit>,
@@ -787,6 +787,8 @@ impl World {
         });
         Self {
             bay_progress: 1.,
+            park_slot: None,
+            parking_motion: None,
             bay_camera: None,
             bay_look: (0., 0.),
             orbit: None,
@@ -1043,17 +1045,22 @@ impl World {
         if let Some((_, st)) = pilot.docked_station_id.as_deref().and_then(|id| sim.universe.find_station(id)) {
             let id = pilot.ship.spec().id;
             let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
-            let landed = landing::sample(bounds, player_ship_scale(id), 1., 16./9., st.under_construction);
-            let size = bounds.max.sub(bounds.min).scale(landed.scale);
+            let (ship,axes,scale)=if let Some(slot)=self.park_slot {
+                landing::parked_pose(bounds,player_ship_scale(id),st.under_construction,slot)
+            } else {
+                let shot=landing::sample(bounds,player_ship_scale(id),1.,16./9.,st.under_construction);
+                (shot.ship,shot.axes,shot.scale)
+            };
+            let size = bounds.max.sub(bounds.min).scale(scale);
             // Mesh reaches wall frames at +/- width, length and from -2 to 32.
             // Fit all three dimensions with a small clearance from the hull.
             let scale = (size.x / (2.*(walk.layout.half_width + 2.)))
                 .min(size.z / (2.*(walk.layout.half_length + 2.)))
                 .min(size.y / 36.) * 0.94;
-            let center = bounds.max.add(bounds.min).scale(0.5 * landed.scale);
-            let origin = landed.ship.add(landed.axes.local_to_world(
+            let center = bounds.max.add(bounds.min).scale(0.5 * size.z/(bounds.max.z-bounds.min.z));
+            let origin = ship.add(axes.local_to_world(
                 Vec3::new(center.x, center.y - 15.*scale, center.z)));
-            (origin, landed.axes, scale.max(0.001))
+            (origin, axes, scale.max(0.001))
         } else {
             (pilot.pos, pilot.basis, 1.)
         }
@@ -1098,12 +1105,18 @@ impl World {
             .orbit
             .as_ref()
             .map_or((pilot.pos, pilot.basis), |o| o.camera(pilot));
-        let landing = berth.filter(|_| self.bay_progress < 1. && self.bay_camera.is_none())
-            .map(|station| {
-                let id = pilot.ship.spec().id;
-                let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
-                landing::sample(bounds, player_ship_scale(id), self.bay_progress, aspect, station.under_construction)
-            });
+        let landing = berth.and_then(|station| {
+            let id=pilot.ship.spec().id;
+            let bounds=self.meshes[id].ship_bounds.expect("player hull has bounds");
+            if let (Some(slot),Some((t,departing)))=(self.park_slot,self.parking_motion) {
+                let port=station.docking_port();
+                return Some(landing::parking_shot(bounds,player_ship_scale(id),station.under_construction,slot,t,
+                    departing,(port.approach.z-port.origin.z)/port.scale,port.scale,aspect));
+            }
+            if self.bay_progress<1. && self.bay_camera.is_none() {
+                Some(landing::sample(bounds,player_ship_scale(id),self.bay_progress,aspect,station.under_construction))
+            } else {None}
+        });
         let deck_walk = self.deck_walk.clone().filter(|walk| walk.valid_for(pilot) && landing.is_none());
         if berth.is_some() || deck_walk.is_some()
             || pilot.flight_status() == yorunge_core::flight::FlightStatus::WarpTransit
@@ -1117,8 +1130,16 @@ impl World {
             walk.camera_in(origin, basis, scale)
         } else if let Some(shot) = landing {
             (shot.eye, shot.camera)
-        } else if berth.is_some() {
-            (Vec3::ZERO, self.bay_basis(aspect))
+        } else if let Some(st)=berth {
+            if let Some(slot)=self.park_slot {
+                let id=pilot.ship.spec().id;
+                let bounds=self.meshes[id].ship_bounds.expect("player hull has bounds");
+                let (ship,axes,scale)=landing::parked_pose(bounds,player_ship_scale(id),st.under_construction,slot);
+                let eye=ship.add(axes.local_to_world(Vec3::new(0.,bounds.max.y*scale+0.5,bounds.max.z*scale*0.75)));
+                let look=self.bay_basis(aspect);
+                let cam=Basis{right:axes.local_to_world(look.right),up:axes.local_to_world(look.up),forward:axes.local_to_world(look.forward)};
+                (eye,cam)
+            } else { (Vec3::ZERO,self.bay_basis(aspect)) }
         } else {
             (eye, cam)
         };
@@ -1323,7 +1344,7 @@ impl World {
                 MiningPost => Vec3::new(1., 0.69, 0.07),
                 Shipyard => Vec3::new(0.22, 0.69, 1.),
             };
-            let gate = landing::gate_open(self.bay_progress);
+            let gate = if self.parking_motion.is_some() {1.} else {landing::gate_open(self.bay_progress)};
             let bay_origin = if deck_walk.is_some() { zero }
             else if let Some((horizontal, vertical)) = self.bay_camera {
                 Vec3::new(
@@ -1361,9 +1382,13 @@ impl World {
                     6, "construction_hangar", bay_origin, 1., shadow_radius, 1., shadow,
                     Vec3::new(1., 0.47, 0.07), identity,
                 );
+                for (mesh_id,pos,scale,dir) in parked_hangar_ships(sim,&st.id,true,self.park_slot,&self.meshes) {
+                    let fwd=dir.norm();let side=y.cross(fwd).norm();
+                    add(2,mesh_id,pos,scale,0.,0.,bay_light,zero,[side,fwd.cross(side),fwd]);
+                }
                 return;
             }
-            if landing.is_some() || deck_walk.is_some() {
+            if landing.is_some() || deck_walk.is_some() || self.park_slot.is_some() {
                 add(6, "bay", bay_origin, 1., 0., 0., zero, accent, identity);
             }
             add(6, "shuttlebay", bay_origin, 1., shadow_radius, 1., shadow, accent, identity);
@@ -1372,7 +1397,7 @@ impl World {
             // the pedestrian-only level from the active flight deck below.
             add(6, "pedestrian_gallery", bay_origin, 1., 0., 1., zero, accent, identity);
             // Real pilot berths stay separate from the landing lane.
-            for (mesh_id, pos, scale, dir) in parked_hangar_ships(sim,&st.id) {
+            for (mesh_id, pos, scale, dir) in parked_hangar_ships(sim,&st.id,false,self.park_slot,&self.meshes) {
                 let fwd = dir.norm();
                 let side = y.cross(fwd).norm();
                 let up = fwd.cross(side).norm();
@@ -1582,7 +1607,7 @@ impl World {
                         }
                     }
                     if eye.dist(st.pos)<1050. {
-                        for (mesh,pos,size,dir) in parked_hangar_ships(sim,&st.id) {
+                        for (mesh,pos,size,dir) in parked_hangar_ships(sim,&st.id,false,None,&self.meshes) {
                             let fwd=dir.norm();
                             let right=y.cross(fwd).norm();
                             add(2,mesh,port.origin.add(pos.scale(k)),size*k,0.,0.,

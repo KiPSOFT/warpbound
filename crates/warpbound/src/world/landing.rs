@@ -162,6 +162,80 @@ pub(super) fn sample(
     }
 }
 
+/// The existing six painted pads, in the same order used for parked visitors.
+pub(crate) fn parking_pad(building: bool, slot: usize) -> (Vec3, Basis) {
+    if building {
+        return (Vec3::new(if slot == 0 {-3.55} else {3.55}, -7.85, if slot==0 {11.} else {34.}), Basis::identity());
+    }
+    let pads = [(-11.5,21.,0.65,0.76),(-9.8,36.5,0.55,0.84),(-9.3,47.,0.42,0.91),
+                (11.5,21.,-0.65,0.76),(9.8,36.5,-0.55,0.84),(9.3,47.,-0.42,0.91)];
+    let (x,z,dx,dz)=pads[slot.min(5)];
+    (Vec3::new(x,-7.78,z),Basis::from_forward(Vec3::new(dx,0.,dz)))
+}
+
+pub(super) fn parked_pose(bounds: Bounds, scale: f64, building: bool, slot:usize) -> (Vec3,Basis,f64) {
+    let (mut pos,basis)=parking_pad(building,slot);
+    let half_x=bounds.min.x.abs().max(bounds.max.x.abs());
+    let half_z=bounds.min.z.abs().max(bounds.max.z.abs());
+    let width=half_x*basis.right.x.abs()+half_z*basis.forward.x.abs();
+    let depth=half_x*basis.right.z.abs()+half_z*basis.forward.z.abs();
+    let scale=(scale*0.16).min(1.83/width).min(2.25/depth);
+    pos.y += -bounds.min.y*scale+0.05;
+    (pos,basis,scale)
+}
+
+/// A real local hangar movement, rather than replaying the approach from
+/// outside the station. Translate on the lit runway, slide over the marked
+/// berth and settle; lift out of exactly that berth on departure.
+pub(super) fn parking_shot(bounds:Bounds, flight_scale:f64, building:bool,slot:usize,
+    progress:f64, departure:bool, exit_z:f64, approach_scale:f64, aspect:f64) -> Shot {
+    let t=progress.clamp(0.,1.);
+    let (pad,park_axes,park_scale)=parked_pose(bounds,flight_scale,building,slot);
+    let entry_scale=flight_scale/approach_scale.max(0.1);
+    // Match the last world-space final-approach hull height exactly.
+    let floor=if building {-7.85}else{-8.};
+    let center=Vec3::new(0.,floor+1.2-bounds.min.y*entry_scale,20.);
+    let taxi=Vec3::new(0.,-1.,pad.z);
+    let hover=Vec3::new(pad.x,-1.,pad.z);
+    let (ship,axes,scale,eye)=if !departure {
+        let p=if t<0.38 {center.lerp(taxi,ease(t/0.38))}
+            else if t<0.77 { taxi.lerp(hover,ease((t-0.38)/0.39)) }
+            else {hover.lerp(pad,ease((t-0.77)/0.23))};
+        let orient=ease((t-0.38)/0.55);
+        let axes=Basis::from_forward(Vec3::new(0.,0.,1.).lerp(park_axes.forward,orient));
+        let scale=entry_scale*(1.-ease(t/0.65))+park_scale*ease(t/0.65);
+        // The camera stays in a clear central corridor rather than sliding
+        // through the pedestrian gallery alongside the parked ship.
+        // Move closer along the clear lane and follow the taxi lateral motion.
+        // The reduced hangar-local model stays readable instead of vanishing.
+        let eye=Vec3::new(p.x*0.56,0.8,p.z-(scale*4.0).max(6.5));
+        (p,axes,scale,eye)
+    } else {
+        let p=if t<0.19 {pad.lerp(hover,ease(t/0.19))}
+            else if t<0.42 {hover.lerp(taxi,ease((t-0.19)/0.23))}
+            else if t<0.57 {taxi}
+            else {taxi.lerp(Vec3::new(0.,0.,exit_z),ease((t-0.57)/0.43))};
+        let a=park_axes.forward.x.atan2(park_axes.forward.z);
+        let angle=a*(1.-ease((t-0.19)/0.23))+std::f64::consts::PI*ease((t-0.42)/0.15);
+        let axes=Basis::from_forward(Vec3::new(angle.sin(),0.,angle.cos()));
+        let scale=park_scale*(1.-ease((t-0.57)/0.43))+entry_scale*ease((t-0.57)/0.43);
+        // Sweep around the hull while it turns toward the door, remaining
+        // on the runway. After rotation keep behind it until clear of the port.
+        let cam_turn=ease((t-0.42)/0.15);
+        let cam_distance=(scale*4.0).max(6.5);
+        let eye=Vec3::new(p.x*0.56+5.*(std::f64::consts::PI*cam_turn).sin(),1.4,
+            p.z-cam_distance*(std::f64::consts::PI*cam_turn).cos());
+        (p,axes,scale,eye)
+    };
+    let center=ship.add(axes.local_to_world(bounds.max.add(bounds.min).scale(scale*0.5)));
+    let camera=Basis::from_forward(center.sub(eye).norm());
+    let half=bounds.max.sub(bounds.min).scale(scale*0.5);
+    // Pull the camera back for very narrow viewports, along the lane.
+    let eye=eye.sub(camera.forward.scale((1./aspect.max(0.45)-1.).max(0.)*3.));
+    Shot{ship,axes,scale,eye,camera,shadow_radius:(half.x*half.z).sqrt()*1.27,
+        shadow:Vec3::new(center.x,center.z,(0.68-(ship.y-pad.y).max(0.)*0.065).max(0.05))}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +341,53 @@ mod tests {
     fn eye_box(eye: Vec3) -> Bounds {
         let margin = Vec3::new(0.2, 0.2, 0.2);
         Bounds { min: eye.sub(margin), max: eye.add(margin) }
+    }
+
+    #[test]
+    fn parking_and_departure_share_one_berth_and_avoid_geometry() {
+        macro_rules! assets { ($($id:literal),*) => { [$(($id,&include_bytes!(concat!("../../assets/",$id,".mesh"))[..])),*] } }
+        let ships=assets!("mekik","madenci","yuk_gemisi","poyraz","siper","atlas","kesif");
+        let bay=triangles(include_bytes!("../../assets/bay.mesh"),Vec3::ZERO,1.);
+        let hangar=triangles(include_bytes!("../../assets/shuttlebay.mesh"),Vec3::ZERO,1.);
+        let gallery=triangles(include_bytes!("../../assets/pedestrian_gallery.mesh"),Vec3::ZERO,1.);
+        let construction=triangles(include_bytes!("../../assets/construction_hangar.mesh"),Vec3::ZERO,1.);
+        let sim=yorunge_core::Simulation::new();
+        let mut st=sim.universe.find_station("yorunge_pazari").unwrap().1.clone();
+        for building in [false,true] {
+            st.under_construction=building;
+            let port=st.docking_port();let exit=(port.approach.z-port.origin.z)/port.scale;
+            for (id,mesh) in ships {
+                let n=u32::from_le_bytes(mesh[..4].try_into().unwrap()) as usize;
+                let hull=Bounds::from_vertices(&mesh[4..4+n*40]);
+                let scale=player_ship_scale(id);
+                for slot in 0..st.hangar_capacity() as usize {
+                    let arrival=parking_shot(hull,scale,building,slot,1.,false,exit,port.scale,16./9.);
+                    let depart=parking_shot(hull,scale,building,slot,0.,true,exit,port.scale,16./9.);
+                    assert!(arrival.ship.dist(depart.ship)<1e-6);
+                    assert!(arrival.axes.forward.dist(depart.axes.forward)<1e-6);
+                    assert!((arrival.scale-depart.scale).abs()<1e-6);
+                    let end=parking_shot(hull,scale,building,slot,1.,true,exit,port.scale,16./9.);
+                    assert!(end.ship.dist(Vec3::new(0.,0.,exit))<1e-6&&end.axes.forward.z < -0.99);
+                    for leaving in [false,true] { for frame in 0..=64 {
+                        let shot=parking_shot(hull,scale,building,slot,frame as f64/64.,leaving,exit,port.scale,16./9.);
+                        let b=hull_box(hull,shot);
+                        let hit=if building {intersects(&construction,b,false)} else {
+                            intersects(&bay,b,false)||intersects(&hangar,b,false)||intersects(&gallery,b,false)
+                        };
+                        if hit {
+                            for (name,g) in [("bay",&bay),("hangar",&hangar),("gallery",&gallery),("construction",&construction)] {
+                                if let Some(tri)=g.iter().find(|tri|intersects(std::slice::from_ref(*tri),b,false)) { eprintln!("{name} {:?}",tri.bounds); }
+                            }
+                        }
+                        assert!(!hit,"{} slot {} building={} leaving={} frame {} hull {:?}",id,slot,building,leaving,frame,b);
+                        let camera=eye_box(shot.eye);
+                        assert!(!(if building {intersects(&construction,camera,false)} else {
+                            intersects(&bay,camera,false)||intersects(&hangar,camera,false)||intersects(&gallery,camera,false)
+                        }),"{id} slot {slot} building={building} leaving={leaving} frame {frame} camera {:?}",shot.eye);
+                    }}
+                }
+            }
+        }
     }
 
     #[test]

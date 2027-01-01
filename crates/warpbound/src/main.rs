@@ -389,6 +389,8 @@ impl Renderer {
         self.world.bay_look = self.cockpit.bay_look();
         self.world.bay_camera = self.cockpit.bay_camera();
         self.world.bay_progress = self.cockpit.bay_progress();
+        self.world.park_slot = self.cockpit.park_slot();
+        self.world.parking_motion = self.cockpit.parking_motion();
         self.cockpit.ensure_walk_available(sim);
         self.world.deck_walk = self.cockpit.walk().cloned();
         if self.world.deck_walk.is_some() { self.world.orbit = None; }
@@ -470,7 +472,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..4, 0..stars);
         }
-        let show_reticle = self.world.deck_walk.is_none()
+        let show_reticle = self.world.deck_walk.is_none() && self.world.parking_motion.is_none()
             && !(sim.pilot.docked_station_id.is_some() && self.world.bay_progress < 1.);
         self.post.resolve_with_overlay(&mut encoder, &view, |pass| {
             if show_reticle {
