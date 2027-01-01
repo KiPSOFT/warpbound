@@ -238,6 +238,10 @@ function jsonResp(obj, status = 200) {
 // Cache by binding, not process: preview fixtures and workers can use
 // distinct D1 databases while sharing this module.
 const ensuredSchemas = new WeakSet();
+// Bump this revision whenever runtime schema initialization changes.
+const RUNTIME_SCHEMA_VERSION = 1;
+const schemaMarkerSQL = "CREATE TABLE IF NOT EXISTS runtime_schema_revision (id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL)";
+
 
 const BLOCKED_NAME_TERMS = [
   "fuck", "shit", "bitch", "cunt", "nigger", "nigga", "faggot", "retard", "whore", "slut",
@@ -608,6 +612,10 @@ async function convoyContacts(db, cfg, world, now, systemId, pilotName = null) {
 
 async function ensureSeedData(db) {
   if (!ensuredSchemas.has(db)) {
+    const marker=await (async()=>{try{return await db.prepare("SELECT version FROM runtime_schema_revision WHERE id=1").first();}catch{return null;}})();
+    if (Number(marker?.version) === RUNTIME_SCHEMA_VERSION) {
+      ensuredSchemas.add(db);
+    } else {
     await ensureKragorCampaign(db);
     await db.prepare(
       `CREATE TABLE IF NOT EXISTS station_projects (
@@ -654,10 +662,13 @@ async function ensureSeedData(db) {
     await ensurePilotRankSchema(db);
     await relocateFrontierStations(db);
     await ensurePilotEmailSchema(db);
+    await db.prepare(schemaMarkerSQL).run();
+    await db.prepare("INSERT OR REPLACE INTO runtime_schema_revision(id,version) VALUES(1,?1)").bind(RUNTIME_SCHEMA_VERSION).run();
     ensuredSchemas.add(db);
+    }
   }
-  const mCount = await db.prepare("SELECT COUNT(*) as c FROM board_missions").first();
-  if (!mCount || mCount.c === 0) {
+  const seed=await db.prepare("SELECT EXISTS(SELECT 1 FROM board_missions) AS missions, EXISTS(SELECT 1 FROM markets) AS markets").first();
+  if (!seed?.missions) {
     const now = nowUnix();
     for (const m of DEFAULT_MISSIONS) {
       await db.prepare(
@@ -670,8 +681,7 @@ async function ensureSeedData(db) {
       ).run();
     }
   }
-  const mkCount = await db.prepare("SELECT COUNT(*) as c FROM markets").first();
-  if (!mkCount || mkCount.c === 0) {
+  if (!seed?.markets) {
     for (const st of Object.values(STATIONS)) {
       for (const c of Object.values(COMMODITIES)) {
         await db.prepare("INSERT OR IGNORE INTO markets (station_id, commodity_id, stock) VALUES (?1,?2,?3)")
@@ -1049,8 +1059,120 @@ function enrichGalaxyChat(rows, dynWorld) {
   });
 }
 
-async function buildSyncPayload(db, p, forcePose = false, world = null) {
+function pilotSyncWire(p,now,myRank) {
+  const caps=shipCaps(p), cargo=parseJsonSafe(p.cargo_json,[]),activeMissions=parseJsonSafe(p.active_missions_json,[]);
+  const ap=parseJsonSafe(p.autopilot_json,null),exp=parseJsonSafe(p.exploration_json,{});
+  const flightNow=ap?.track?Date.now()/1000:now;
+  const myFlight=ap?.track?sampleFlight(ap.track,flightNow):null;
+  const mySystem=ap?.track&&flightNow>=ap.track.approach_unix?ap.target_system_id:p.system_id;
+  const myPos=myFlight?.pos||[p.pos_x,p.pos_y,p.pos_z];
+  const maxHull=caps.spec.base_hull||100;
+  const curHull=typeof p.hull==="number"&&Number.isFinite(p.hull)?Math.max(0,Math.min(maxHull,p.hull)):maxHull;
+  return {
+      pilot_name: p.pilot_name,
+      system_id: mySystem,
+      pos: myPos,
+      credits: p.credits,
+      fuel: p.fuel,
+      hull: curHull,
+      max_hull: maxHull,
+      rank: myRank,
+      ship_id: p.ship_id,
+      owned_ships: getOwnedShips(exp, p.ship_id),
+      ship_locations: getShipLocations(exp, getOwnedShips(exp, p.ship_id), p.ship_id),
+      upgrades: { cargo_level: p.cargo_level || 0, fuel_level: p.fuel_level || 0, warp_level: p.warp_level || 0, weapon_level: p.weapon_level || 0 },
+      cargo,
+      docked_station_id: p.docked_station_id || null,
+      active_missions: activeMissions,
+      autopilot: ap ? {
+        target_name: ap.target_name,
+        target_system_id: ap.target_system_id,
+        target_station_id: ap.target_station_id || null,
+        target_body_id: ap.target_body_id || null,
+        stage_code: myFlight?.stage || (ap.stage_code === "warp_transit" && ap.start_unix && (now - ap.start_unix) < 2
+          ? "warp_charging"
+          : (ap.stage_code || "cruising")),
+        eta_sec: Math.max(0, (ap.arrive_unix || flightNow) - flightNow),
+        turbo: Boolean(ap.turbo),
+        ...(ap.track ? { track: flightWire(ap, flightNow) } : {}),
+      } : null,
+      notice: p.last_notice || "",
+    };
+}
+// Cache only plain snapshot data scoped to a D1 binding, pilot and current
+// session; no pending Promise, request or response crosses invocations. The
+// short TTL amortizes large galaxy/UI snapshots, never authority or actions.
+const SYNC_METADATA_TTL = 8;
+const SYNC_METADATA = new WeakMap();
+function syncCacheKey(p) {
+  const exp=parseJsonSafe(p.exploration_json,{});
+  return p.pilot_name+"\0"+String(exp.active_session_id||"");
+}
+function invalidateSync(db,p) { SYNC_METADATA.get(db)?.delete(syncCacheKey(p)); }
+function cacheSnapshot(p,dynWorld,uniCfg,payload,now,db) {
+  let cache=SYNC_METADATA.get(db);
+  if(!cache){cache=new Map();SYNC_METADATA.set(db,cache);}
+  for(const [key,entry] of cache) if(now>=entry.expires) cache.delete(key);
+  while(cache.size>=32) cache.delete(cache.keys().next().value);
+  cache.set(syncCacheKey(p),{world:dynWorld,config:uniCfg,data:payload,expires:now+SYNC_METADATA_TTL,
+    system:p.system_id,docked:p.docked_station_id||null});
+}
+function lookupSnapshot(p,now,db) {
+  const k=syncCacheKey(p),cache=SYNC_METADATA.get(db),entry=cache?.get(k);
+  if (!entry || now>=entry.expires||entry.system!==p.system_id||entry.docked!==(p.docked_station_id||null)) {
+    if(entry)cache.delete(k);return null;
+  }
+  return entry;
+}
+async function fastSyncPayload(db,p,entry,now,compact=false) {
+  // Keep live contacts, berth availability and authoritative pilot state
+  // refreshed on every poll. Map/market/chat/campaign metadata can be up to
+  // eight seconds old, but a gameplay action always returns a fresh snapshot.
+  const [world,config]=entry?[entry.world,entry.config]:
+    await Promise.all([loadDynamicUniverse(db,BASE_WORLD),getUniverseaConfig(db)]);
+  const pilot=pilotSyncWire(p,now,entry?.data.pilot.rank);
+  const caps=shipCaps(p);
+  const [other,guests,hangars,npc_convoys]=await Promise.all([
+    db.prepare("SELECT pilot_name,ship_id,system_id,pos_x,pos_y,pos_z,docked_station_id,last_seen_unix,autopilot_json FROM pilots WHERE pilot_name!=?1 AND (system_id=?2 OR autopilot_json IS NOT NULL)").bind(p.pilot_name,p.system_id).all(),
+    db.prepare("SELECT guest_id,ship_name,system_id,pos_x,pos_y,pos_z,docked_station_id FROM guests WHERE system_id=?1 AND last_seen_unix>=?2").bind(p.system_id,now-PRESENCE_TTL_SEC).all(),
+    hangarSnapshot(db,world,now),
+    convoyContacts(db,config,world,now,p.system_id,p.pilot_name)
+  ]);
+  const remote_players=[];
+  for(const op of other.results||[]) {
+    if(now-(op.last_seen_unix||0)>PRESENCE_TTL_SEC&&!op.autopilot_json)continue;
+    const proj=projectRemotePilotPose(op,world,now);
+    if(proj.system_id!==p.system_id)continue;
+    const d=dist3(pilot.pos,proj.pos);
+    remote_players.push({pilot_name:op.pilot_name,ship_name:(SHIPS[op.ship_id]||SHIPS.mekik).name,system_id:proj.system_id,
+      pos:proj.pos,vel:proj.vel,dir:proj.dir,docked_station_id:proj.docked_station_id,dist_m:Math.round(d),in_sensor_range:d<=caps.spec.sensor_range});
+  }
+  for(const g of guests.results||[]) {
+    const pos=[g.pos_x,g.pos_y,g.pos_z],d=dist3(pilot.pos,pos);
+    remote_players.push({pilot_name:g.guest_id,ship_name:g.ship_name,system_id:g.system_id,pos,
+      docked_station_id:g.docked_station_id||null,dist_m:Math.round(d),in_sensor_range:d<=caps.spec.sensor_range});
+  }
+  const exp=parseJsonSafe(p.exploration_json,{});
+  const data=entry?.data||{};
+  const active_event=config.active_event&&(!config.active_event.expires_unix||config.active_event.expires_unix>now)?config.active_event:null;
+  const live={ok:true,force_pose:false,pilot,remote_players,hangars,npc_convoys,server_unix:now,
+    active_event,sky_observation:skyObservation(active_event,world,now),
+    active_hazards:(config.active_hazards||[]).filter(h=>!h.expires_unix||h.expires_unix>now),
+    kragor_zones:(config.kragor_zones||[]).filter(z=>!z.expires_unix||z.expires_unix>now),
+    kragor_drops:(Array.isArray(exp.kragor_drops)?exp.kragor_drops:[]).filter(d=>d.until>now).map(d=>({...d,ttl:d.until-now})),
+    piracy:{wanted_seconds:Math.max(0,(Number(p.wanted_until)||0)-now),raid_range:RAID_RANGE,hail_range:HAIL_RANGE,max_tons:RAID_MAX_TONS},
+    exploration:{visited_systems:exp.visited_systems||["merkez"],scanned_bodies:exp.scanned_bodies||[],
+      charted_routes:exp.charted_routes||[],pending_data:exp.pending_data||[]}};
+  if(compact)return {...live,partial_sync:true};
+  return {...data,...live,exploration:{...data.exploration,...live.exploration}};
+}
+
+async function buildSyncPayload(db, p, forcePose = false, world = null, cacheable = false, compact = false) {
   const now = nowUnix();
+  if (cacheable && !forcePose) {
+    const entry=lookupSnapshot(p,now,db);
+    if(entry||compact) return fastSyncPayload(db,p,entry,now,compact);
+  }
   const caps = shipCaps(p);
   const cargo = parseJsonSafe(p.cargo_json, []);
   const activeMissions = parseJsonSafe(p.active_missions_json, []);
@@ -1176,42 +1298,13 @@ async function buildSyncPayload(db, p, forcePose = false, world = null) {
     };
   });
 
-  return {
+  const payload = {
     ok: true,
     force_pose: Boolean(forcePose),
     email_preferences: await emailPreferences(db,p.pilot_name),
     station_delivery_receipts: true,
     hangars: await hangarSnapshot(db,dynWorld,now),
-    pilot: {
-      pilot_name: p.pilot_name,
-      system_id: mySystem,
-      pos: myPos,
-      credits: p.credits,
-      fuel: p.fuel,
-      hull: curHull,
-      max_hull: maxHull,
-      rank: myRank,
-      ship_id: p.ship_id,
-      owned_ships: getOwnedShips(exp, p.ship_id),
-      ship_locations: getShipLocations(exp, getOwnedShips(exp, p.ship_id), p.ship_id),
-      upgrades: { cargo_level: p.cargo_level || 0, fuel_level: p.fuel_level || 0, warp_level: p.warp_level || 0, weapon_level: p.weapon_level || 0 },
-      cargo,
-      docked_station_id: p.docked_station_id || null,
-      active_missions: activeMissions,
-      autopilot: ap ? {
-        target_name: ap.target_name,
-        target_system_id: ap.target_system_id,
-        target_station_id: ap.target_station_id || null,
-        target_body_id: ap.target_body_id || null,
-        stage_code: myFlight?.stage || (ap.stage_code === "warp_transit" && ap.start_unix && (now - ap.start_unix) < 2
-          ? "warp_charging"
-          : (ap.stage_code || "cruising")),
-        eta_sec: Math.max(0, (ap.arrive_unix || flightNow) - flightNow),
-        turbo: Boolean(ap.turbo),
-        ...(ap.track ? { track: flightWire(ap, flightNow) } : {}),
-      } : null,
-      notice: p.last_notice || "",
-    },
+    pilot: pilotSyncWire(p,now,myRank),
     board_missions: boardMissions,
     completed_missions: completedMissions,
     global_notices: (gnRes.results || []).reverse(),
@@ -1253,9 +1346,11 @@ async function buildSyncPayload(db, p, forcePose = false, world = null) {
       namable_bodies: namableBodies,
     },
   };
+  cacheSnapshot(p,dynWorld,uniCfg,payload,now,db);
+  return payload;
 }
 
-export default {
+const worker = {
   async scheduled(event, env, ctx) {
     try {
       const now = nowUnix();
@@ -1832,10 +1927,14 @@ export default {
         p.exploration_json = JSON.stringify(syncExp);
         await db.prepare("UPDATE pilots SET exploration_json=json_set(exploration_json, '$.visited_systems', json(?1)) WHERE pilot_name=?2").bind(JSON.stringify(syncExp.visited_systems), p.pilot_name).run();
       }
-      return jsonResp(await buildSyncPayload(db, p, isInitial || isResuming || apJustArrived));
+      const compact=body.compact_sync===true && body.snapshot_system_id===p.system_id
+        && (body.snapshot_docked_station_id||null)===(p.docked_station_id||null);
+      const legacyOrCompact=body.compact_sync===undefined||compact;
+      return jsonResp(await buildSyncPayload(db, p, isInitial || isResuming || apJustArrived, null, legacyOrCompact,compact));
     }
 
     if (path === "/api/action") {
+      invalidateSync(db,p);
       const cmd = String(body.cmd || "");
       if (cmd === "email_preferences") {
         if (!await setEmailPreferences(db,p,body,now)) return jsonResp({ok:false,error:"Geçerli e-posta adresi gerekli.",error_en:"A valid email address is required."},400);
@@ -2549,4 +2648,21 @@ export default {
 
     return jsonResp({ ok: false, error: "Bilinmeyen uç nokta" }, 404);
   },
+};
+
+// Failed API requests should still return a JSON error where possible.
+// Cloudflare resource-limit terminations occur outside JavaScript and are
+// handled by the client timeout/backoff instead.
+export default {
+  scheduled:worker.scheduled,
+  async fetch(request,env,ctx) {
+    try {return await worker.fetch(request,env,ctx);}
+    catch(error) {
+      const pathname=new URL(request.url).pathname;
+      console.error("Warpbound API exception",pathname,String(error?.name||"Error"));
+      if(pathname.startsWith("/api/")) return jsonResp({ok:false,error:"Sunucu geçici olarak işlemi tamamlayamadı. Lütfen tekrar deneyin.",
+        error_en:"The server temporarily could not complete the request. Please try again.",code:"temporary_server_error"},503);
+      throw error;
+    }
+  }
 };

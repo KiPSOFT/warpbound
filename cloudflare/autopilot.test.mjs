@@ -18,8 +18,10 @@ test("a blocking planet adds a real, sphere-clear detour", () => {
 function fixture() {
   const sql = new DatabaseSync(":memory:");
   sql.exec(readFileSync(new URL("./schema.sql", import.meta.url), "utf8"));
+  let prepares=0;
   const DB = {
     prepare(query) {
+      prepares++;
       const stmt = sql.prepare(query);
       let args = [];
       const run = () => ({meta:{changes:Number(stmt.run(...args).changes)}});
@@ -45,7 +47,7 @@ function fixture() {
       }
     },
   };
-  return {sql,DB};
+  return {sql,DB,prepares:()=>prepares};
 }
 
 test("authenticated Worker streams one track from departure to dock, including destination approach", async () => {
@@ -242,4 +244,40 @@ test("a pilot already in front of the entrance is not sent back to the preset wa
     const t=10+(track.arrive_unix-10)*i/100;
     assert.ok(sampleFlight(track,t).pos[2]>=start[2]-8);
   }
+});
+
+
+test("regular compact sync preserves authoritative pilot/contacts and uses fewer queries, old client gets complete data",async()=>{
+  const {sql,DB,prepares}=fixture();
+  const token="c".repeat(64);
+  const post=async(body,db=DB)=>{
+    const r=await worker.fetch(new Request("https://test.invalid/api/sync",{method:"POST",body:JSON.stringify({token,client_session_id:"compact-test",...body})}),{DB:db});
+    const j=await r.json();assert.equal(r.status,200,JSON.stringify(j));return j;
+  };
+  sql.prepare("INSERT INTO pilots(pilot_name,token,pass_hash,system_id,pos_x,pos_y,pos_z,fuel) VALUES ('Compact',?,'','merkez',0,20,1120,95)").run(token);
+  try {
+    const initial=await post({initial:true}); assert.ok(initial.dynamic_systems&&initial.pilot.rank);
+    assert.equal(sql.prepare("SELECT version FROM runtime_schema_revision WHERE id=1").get().version,1);
+    const before=prepares();
+    const light=await post({compact_sync:true,snapshot_system_id:"merkez",snapshot_docked_station_id:null,pos:[100,20,1000],fuel:94,hull:90});
+    const lightQueries=prepares()-before;
+    assert.equal(light.partial_sync,true);assert.deepEqual(light.pilot.pos,[100,20,1000]);assert.equal(light.pilot.fuel,94);assert.equal(light.pilot.hull,90);
+    assert.ok(light.remote_players);assert.ok(light.hangars);assert.equal(light.dynamic_systems,undefined);
+    const old=await post({pos:[110,20,1000],fuel:93,hull:89});
+    assert.ok(old.dynamic_systems);assert.ok(old.board_missions);assert.equal(old.pilot.hull,89);
+    // A new D1 binding models a cold Worker; the persisted schema marker must
+    // prevent repeating DDL, and the client must still get a valid compact sync.
+    const cold={...DB};
+    const start=prepares();
+    const coldLight=await post({compact_sync:true,snapshot_system_id:"merkez",pos:[120,20,1000],fuel:92,hull:88},cold);
+    const coldQueries=prepares()-start;
+    assert.equal(coldLight.partial_sync,true);assert.equal(coldLight.pilot.hull,88);
+    const fullBefore=prepares();
+    const full=await post({initial:true},cold);
+    const fullQueries=prepares()-fullBefore;
+    assert.ok(full.dynamic_systems&&full.pilot.rank);
+    assert.ok(lightQueries<fullQueries*0.7,{lightQueries,fullQueries});
+    assert.ok(coldQueries<fullQueries,{coldQueries,fullQueries});
+    console.log("sync D1 prepared statements",JSON.stringify({lightQueries,coldQueries,fullQueries,lightBytes:JSON.stringify(light).length,fullBytes:JSON.stringify(full).length}));
+  }finally{sql.close();}
 });

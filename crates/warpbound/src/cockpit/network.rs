@@ -167,6 +167,7 @@ pub(super) struct Network {
     pub(super) first_flight_refueled: bool,
     refuel_in_flight: bool,
     autopilot_in_flight: bool,
+    last_full_sync: f64,
     // Reuse one opaque id for every retry of a particular lost ship.
     rescue_id: Option<String>,
     pub incoming_voice: VecDeque<(crate::tts::VoiceRole, String, String, String)>,
@@ -691,7 +692,7 @@ impl Network {
             {
                 self.delivery_retry = None;
             }
-            self.next = s.time_sec + 2.0;
+            self.next = s.time_sec + if path=="guest_sync" {4.0}else{2.0};
             self.connected = reply.is_ok();
             let sent_chat = if path.starts_with("chat/") { self.sent_chat.take() } else { None };
             let mut data = match reply {
@@ -796,6 +797,11 @@ impl Network {
                 data["sync"].take()
             };
             if sync["ok"] == true {
+                let partial=sync["partial_sync"]==true;
+                if !partial {self.last_full_sync=s.time_sec;}
+                if partial && sync["pilot"]["rank"].is_null() {
+                    sync["pilot"]["rank"]=self.data["pilot"]["rank"].clone();
+                }
                 let rescue_confirmed = s.awaiting_online_rescue && self.rescue_id.as_deref()
                     .is_some_and(|id| sync["rescue_id"].as_str() == Some(id));
                 let stale_for_rescue = s.awaiting_online_rescue && !rescue_confirmed;
@@ -858,7 +864,15 @@ impl Network {
                     }).collect();
                 }
                 self.ore = s.pilot.cargo_qty(Commodity::Cevher);
-                self.data = sync;
+                if partial {
+                    if let Some(fields)=sync.as_object() {
+                        for (k,v) in fields {
+                            if k=="exploration" {
+                                if let Some(exp)=v.as_object(){for (ek,ev) in exp{self.data["exploration"][ek]=ev.clone();}}
+                            } else {self.data[k]=v.clone();}
+                        }
+                    }
+                } else {self.data=sync;}
                 self.process_incoming_chat(s);
             }
             if path.starts_with("chat/") {
@@ -908,9 +922,11 @@ impl Network {
                 job
             } else if s.time_sec >= self.next {
                 let p = &s.pilot;
+                let compact=self.data["pilot"].is_object() && s.time_sec-self.last_full_sync<10.;
                 (
                     "sync",
-                    json!({"pos":[p.pos.x,p.pos.y,p.pos.z],"fuel":p.fuel,"hull":p.hull}),
+                    json!({"pos":[p.pos.x,p.pos.y,p.pos.z],"fuel":p.fuel,"hull":p.hull,
+                        "compact_sync":compact,"snapshot_system_id":p.system_id,"snapshot_docked_station_id":p.docked_station_id}),
                 )
             } else {
                 return None;
@@ -1324,4 +1340,31 @@ fn cockpit_hail_and_followup_fire_use_the_same_authoritative_contact() {
     sim.pilot.weapon_cd = 0.;
     ui.command(&mut sim, json!({"cmd":"fire_weapon"}));
     assert!(ui.net.queue.is_empty(), "cannot rapid-fire a convoy");
+}
+
+#[cfg(test)]
+#[test]
+fn compact_sync_updates_pilot_without_erasing_galaxy_or_board() {
+    let mut net=Network::default();
+    net.backup=Some(Box::new(Simulation::new()));
+    let mut s=Simulation::new();
+    let receive=|net:&mut Network, body| {
+        let (tx,rx)=mpsc::channel();tx.send(Ok(body)).unwrap();net.pending=Some(("sync",rx));
+    };
+    receive(&mut net,json!({"ok":true,"pilot":{"system_id":"merkez","credits":1200,"fuel":100,"hull":100,"rank":{"title":"Rookie"}},
+        "global_notices":[{"id":1,"text":"test"}],"board_missions":[],
+        "exploration":{"visited_systems":["merkez"],"shared_records":[{"id":"test-body","name":"Test","kind":"planet","first_discoverer":"Other"}]}}));
+    assert!(net.tick(&mut s).is_some());
+    assert_eq!(s.shared_exploration.records.len(),1);
+    s.time_sec=2.;
+    receive(&mut net,json!({"ok":true,"partial_sync":true,"pilot":{"system_id":"merkez","credits":1760,"fuel":93,"hull":99},"remote_players":[],
+        "exploration":{"visited_systems":["merkez"],"scanned_bodies":[],"charted_routes":[],"pending_data":[]}}));
+    assert!(net.tick(&mut s).is_some());
+    assert_eq!(s.pilot.credits,1760);
+    assert_eq!(s.pilot.hull,99.);
+    assert_eq!(net.data["pilot"]["rank"]["title"],"Rookie");
+    assert_eq!(net.data["global_notices"][0]["text"],"test");
+    assert!(net.data["board_missions"].is_array());
+    assert_eq!(s.shared_exploration.records.len(),1);
+    assert_eq!(net.last_full_sync,0.);
 }
