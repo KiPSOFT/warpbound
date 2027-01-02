@@ -84,7 +84,6 @@ struct Interface {
     bay_pitch: f64,
     entry: Option<f64>,
     approach_station: Option<String>,
-    dock_fade: Option<f64>,
     park_slot: Option<(String,usize)>,
     parking: Option<f64>,
     departing: Option<(f64,Value)>,
@@ -184,7 +183,7 @@ impl Cockpit {
             .or_else(||self.ui.parking.map(|start|(((now-start)/(approach::PARK_DURATION-0.7)).clamp(0.,1.),false)))
     }
     pub fn entry_active(&self) -> bool {
-        self.ui.entry.is_some() || self.ui.dock_fade.is_some() || self.parking_motion().is_some()
+        self.ui.entry.is_some() || self.parking_motion().is_some()
     }
     pub fn entry_phase(&self) -> u8 {
         self.ui.entry.map_or(0, |start| {
@@ -289,6 +288,14 @@ impl Cockpit {
     pub fn prepare_ship_loss(&mut self, s: &Simulation) -> bool {
         self.ui.observe_ship_loss(self.state.egui_ctx(), s);
         self.ui.loss.active
+    }
+
+    /// The simulation can finish the world-space approach before egui's
+    /// frame runs. Start the parking shot before drawing that first docked
+    /// frame, rather than flashing the default hangar camera for one frame.
+    pub fn prepare_docking_visuals(&mut self, s: &Simulation, orbit: &mut Option<Orbit>) {
+        self.ui.motion_time = s.time_sec;
+        if !self.ui.loss.active { self.ui.begin_approach_parking(s, orbit); }
     }
 
     pub fn ship_loss_active(&self) -> bool { self.ui.loss.active }
@@ -455,18 +462,7 @@ impl Cockpit {
         let input = self.paste.drain(&ctx, input);
         let mut out = ctx.run(input, |ctx| {
             self.ui.show(ctx, s, orbit, hover);
-            let now = ctx.input(|i| i.time);
-            let fade = if let Some(start) = self.ui.dock_fade {
-                (1.-(now-start)/0.65).clamp(0.,1.)
-            } else {
-                s.pilot.autopilot.as_ref()
-                    .filter(|ap| ap.stage == yorunge_core::flight::AutopilotStage::Docking)
-                    .map_or(0., |ap| (1.-ap.total_eta_sec/0.40).clamp(0.,1.))
-            };
-            if fade>0. && !self.ui.loss.active {
-                ctx.layer_painter(LayerId::new(Order::Tooltip, Id::new("docking-touchdown")))
-                    .rect_filled(ctx.screen_rect(), 0., Color32::from_black_alpha((fade*255.) as u8));
-            }
+
         });
         #[cfg(target_arch = "wasm32")]
         self.paste.sync_mobile_keyboard(&ctx, self.ui.touch_ui);
@@ -605,7 +601,6 @@ impl Interface {
             bay_pitch: 0.,
             entry: None,
             approach_station: None,
-            dock_fade: None,
             park_slot: None,
             parking: None,
             departing: None,
@@ -693,6 +688,22 @@ impl Interface {
         if self.net.persistent {
             storage::write("warpbound_park_slot",Some(&json!({"station":id,"slot":slot}).to_string()));
         }
+    }
+    fn begin_approach_parking(&mut self, s: &Simulation, orbit: &mut Option<Orbit>) -> bool {
+        if self.docked || s.pilot.docked_station_id.is_none()
+            || self.approach_station.as_deref() != s.pilot.docked_station_id.as_deref() {
+            return false;
+        }
+        self.docked = true;
+        self.refresh = 0.;
+        self.entry = None;
+        self.select_park_slot(s, true);
+        self.parking = Some(s.time_sec);
+        self.menu = false;
+        self.touch_cruise = false;
+        self.tab = 2;
+        *orbit = None;
+        true
     }
     fn command(&mut self, s: &mut Simulation, cmd: Value) {
         if self.parking.is_some() || self.departing.is_some() || self.departure_sent.is_some() { return; }
@@ -896,14 +907,12 @@ impl Interface {
                 let (_,cmd)=self.departing.take().unwrap();
                 if s.pilot.docked_station_id.is_some() {
                     self.execute_command(s,cmd);
-                    if s.pilot.docked_station_id.is_none() {self.dock_fade=Some(ctx.input(|i|i.time));}
                     if s.pilot.docked_station_id.is_some() && self.net.online() {self.departure_sent=Some(s.time_sec);}
                 }
             }
         }
         if self.departure_sent.is_some_and(|start|s.pilot.docked_station_id.is_none()||s.time_sec-start>8.) {
             self.departure_sent=None;
-            self.dock_fade=Some(ctx.input(|i|i.time));
         }
         self.first_flight.update(s, &mut self.net);
         let rect = ctx.screen_rect();
@@ -1099,17 +1108,14 @@ impl Interface {
             self.docked = docked;
             self.entry = None;
         }
+        self.begin_approach_parking(s, orbit);
         if docked != self.docked {
             self.docked = docked;
             self.refresh = 0.;
             self.entry = None;
             if docked {
                 self.select_park_slot(s,true);
-                if self.approach_station.as_deref() == s.pilot.docked_station_id.as_deref() {
-                    self.parking=Some(s.time_sec);
-                } else {
-                    self.entry = Some(now);
-                }
+                self.entry = Some(now);
                 self.menu = false;
                 self.touch_cruise = false;
                 self.tab = 2;
@@ -1120,14 +1126,11 @@ impl Interface {
             self.park_slot=None;self.parking=None;self.departing=None;self.departure_sent=None;
         }
         if self.parking.is_some_and(|start|s.time_sec-start>=approach::PARK_DURATION) {
-            self.parking=None;self.dock_fade=Some(now);
+            self.parking=None;
         }
         self.approach_station = s.pilot.autopilot.as_ref()
             .filter(|ap| ap.target_system_id == s.pilot.system_id)
             .and_then(|ap| ap.target_station_id.clone());
-        if self.dock_fade.is_some_and(|start| now-start>=0.65) {
-            self.dock_fade = None;
-        }
         if self
             .entry
             .is_some_and(|start| now - start >= approach::DURATION)
@@ -3099,6 +3102,24 @@ mod tests {
             assert_eq!(ui.entry.is_some(), entering);
             assert_eq!(ui.menu, menu);
         }
+    }
+    #[test]
+    fn approach_handoff_starts_parking_before_first_docked_render() {
+        let ctx = Context::default();
+        let mut ui = Interface::new(&ctx);
+        let mut sim = Simulation::new();
+        let mut orbit = Some(Orbit::default());
+        sim.pilot.docked_station_id = None;
+        ui.approach_station = Some("yorunge_pazari".into());
+        assert!(!ui.begin_approach_parking(&sim, &mut orbit));
+        sim.time_sec = 20.;
+        sim.pilot.docked_station_id = Some("yorunge_pazari".into());
+        assert!(ui.begin_approach_parking(&sim, &mut orbit));
+        assert_eq!(ui.parking, Some(20.));
+        assert!(ui.park_slot.is_some() && ui.entry.is_none() && orbit.is_none());
+        sim.time_sec += 1.;
+        assert!(!ui.begin_approach_parking(&sim, &mut orbit));
+        assert_eq!(ui.parking, Some(20.));
     }
     #[test]
     fn local_menus_and_commands() {

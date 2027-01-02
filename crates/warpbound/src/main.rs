@@ -386,6 +386,7 @@ impl Renderer {
         if self.cockpit.prepare_ship_loss(sim) {
             self.world.orbit = None;
         }
+        self.cockpit.prepare_docking_visuals(sim, &mut self.world.orbit);
         self.world.bay_look = self.cockpit.bay_look();
         self.world.bay_camera = self.cockpit.bay_camera();
         self.world.bay_progress = self.cockpit.bay_progress();

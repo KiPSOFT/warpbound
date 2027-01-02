@@ -1105,6 +1105,30 @@ impl World {
             .orbit
             .as_ref()
             .map_or((pilot.pos, pilot.basis), |o| o.camera(pilot));
+        // The final external approach and the first hangar-local parking
+        // shot use the same port coordinates. Ease into that shot before
+        // touchdown, so removing the old black overlay does not reveal a
+        // sudden zoom or a different camera direction at the seam.
+        let (eye, cam) = if berth.is_none() && self.orbit.is_some() {
+            pilot.autopilot.as_ref()
+                .filter(|ap| ap.stage == yorunge_core::flight::AutopilotStage::Docking)
+                .and_then(|ap| ap.target_station_id.as_deref())
+                .and_then(|id| sys.stations.iter().find(|st| st.id == id))
+                .map_or((eye, cam), |st| {
+                    let id = pilot.ship.spec().id;
+                    let port = st.docking_port();
+                    let bounds = self.meshes[id].ship_bounds.expect("player hull has bounds");
+                    let start = landing::parking_shot(bounds, player_ship_scale(id),
+                        st.under_construction, 0, 0., false,
+                        (port.approach.z-port.origin.z)/port.scale, port.scale, aspect);
+                    let local_z = (pilot.pos.z-port.origin.z)/port.scale;
+                    let t = ((local_z+12.)/32.).clamp(0.,1.);
+                    let blend = t*t*(3.-2.*t);
+                    let target = port.origin.add(start.eye.scale(port.scale))
+                        .add(pilot.pos.sub(port.berth));
+                    (eye.lerp(target, blend), Basis::from_forward(cam.forward.lerp(start.camera.forward, blend)))
+                })
+        } else { (eye, cam) };
         let landing = berth.and_then(|station| {
             let id=pilot.ship.spec().id;
             let bounds=self.meshes[id].ship_bounds.expect("player hull has bounds");
